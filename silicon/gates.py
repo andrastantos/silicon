@@ -316,7 +316,9 @@ class UnaryGate(Gate):
         op, op_precedence = self.generate_op(back_end)
         ret_val += f" {op} "
         input_expression, input_precedence = self.input_port_0.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
-        input_expression, _ = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        input_expression, input_precedence = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        # The operand of a unary operator must be a primary: '~ ~a' is not legal Verilog (Yosys accepts it, Icarus doesn't), it has to be '~ (~a)'
+        input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, op_precedence - 1)
         ret_val += input_expression
         return ret_val, op_precedence
 

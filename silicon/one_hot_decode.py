@@ -20,7 +20,9 @@ class OneHotDecode(Module):
         except AttributeError:
             int_value = int(value)
         if int_value not in self.decoders:
-            self.decoders[int_value] = self.create_named_port(f"output_for_{value}", port_type=Output, net_type=logic)
+            # For enums use the member name: str() would give 'Type.member', and a '.' isn't legal in a port name
+            port_suffix = value.name if isinstance(value, Enum) else value
+            self.decoders[int_value] = self.create_named_port(f"output_for_{port_suffix}", port_type=Output, net_type=logic)
         return self.decoders[int_value]
 
     def body(self):

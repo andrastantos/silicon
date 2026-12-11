@@ -827,8 +827,9 @@ class GenericLatch(GenericModule):
     def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, input_port: Junction, reset_value_port: Junction) -> str:
         assert back_end.language == "SystemVerilog"
 
+        # A latch holds state, which 'always_comb' forbids: tools (Yosys for one) refuse to infer latches from it
         if back_end.support_always_ff:
-            always = "always_comb"
+            always = "always_latch"
         else:
             always = "always @(*)"
 
@@ -914,24 +915,18 @@ class RSFlop(Module):
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
         return """
 module RSFlop (
-    input r
-    input s
-    output q
+    input logic r,
+    input logic s,
+    output logic q
 );
 
-    always @* begin
-        case({s,r})
-            2'b00:
-                q <= q;
-            2'b01:
-                q <= 0;
-            2'b10:
-                q <= 1;
-            2'b11:
-                q <= 1'bx;
-            default:
-                q <= 1'bx;
-        endcase
+    always_latch begin
+        if (s & r)
+            q = 1'bx;
+        else if (r)
+            q = 1'b0;
+        else if (s)
+            q = 1'b1;
     end
 endmodule
 """
