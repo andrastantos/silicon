@@ -402,6 +402,10 @@ def adjust_precision(input: 'Junction', expression: str, precedence: int, target
             # Need to add some bits --> concatenate
             ret_val, precedence = back_end.wrap_expression(ret_val, precedence, back_end.get_operator_precedence("{}"))
             ret_val = f"{{ {ret_val}, {target_precision - input.precision}'b0 }}"
+            # A concatenation is unsigned: restore the sign of signed inputs
+            if input.signed:
+                ret_val = back_end.signed_cast(ret_val)
+                precedence = 0
     return ret_val, precedence
 
 def adjust_precision_sim(input_value: Optional[int], input_precision: int, target_precision: int) -> int:

@@ -10,7 +10,7 @@ module top (
 	logic [1:0] u2_output_port;
 
 	always_ff @(posedge (clk1 & uin1[0])) u2_output_port <= uin1;
-	assign sout1 = u2_output_port;
+	assign sout1 = $signed({1'b0, u2_output_port});
 
 endmodule
 

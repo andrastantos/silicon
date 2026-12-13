@@ -22,9 +22,9 @@ module Top (
 	assign out_a = u_output_port;
 	assign out_b = u1_output_port;
 	assign out_c = u2_output_port;
-	assign out_d = u3_output_port;
-	assign out_e = u4_output_port;
-	assign out_f = u5_output_port;
+	assign out_d = $signed({1'b0, u3_output_port});
+	assign out_e = $signed({1'b0, u4_output_port});
+	assign out_f = $signed({1'b0, u5_output_port});
 
 	DecoratorModule u (
 		.output_port(u_output_port),
@@ -81,7 +81,7 @@ module DecoratorModule_4 (
 	input logic signed a
 );
 
-	assign output_port = a + 2'h2;
+	assign output_port = a + $signed({1'b0, 2'h2});
 
 endmodule
 
@@ -94,7 +94,7 @@ module DecoratorModule_3 (
 	input logic signed b
 );
 
-	assign output_port = 1'h1 + b;
+	assign output_port = $signed({1'b0, 1'h1}) + b;
 
 endmodule
 

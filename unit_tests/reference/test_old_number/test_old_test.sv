@@ -19,7 +19,7 @@ module top (
 	assign out_num = in_b & in_c;
 	assign out_b = {6'(1'h0), u5_out_a, in_a[3:1], c0};
 	assign out_d = {7'(1'h0), 4'({c0, in_b[0], in_a[4]})};
-	assign out_num_b = 5'h1f;
+	assign out_num_b = $signed({1'b0, 5'h1f});
 
 	test_old_test_test_old_number__locals__and_gate u (
 		.in_a(in_a[0]),

@@ -27,6 +27,52 @@ def _sim_value(arg: Any) -> Any:
     #    return arg.sim_value
     #return arg
 
+def _is_signed(port: 'Junction') -> bool:
+    if not port.is_specialized():
+        return False
+    return bool(getattr(port.get_net_type(), "signed", False))
+
+
+def get_operand_expression(
+    port: 'Junction',
+    back_end: 'BackEnd',
+    target_namespace: Module,
+    default_type: Optional['NetType'],
+    outer_precedence: Optional[int],
+    context_bits: Optional[int],
+    context_signed: bool = False
+) -> Tuple[str, int]:
+    """
+    Returns the RHS expression of 'port' for use as an operand of a Verilog operation that is 'context_bits' wide and
+    signed if 'context_signed' is set.
+
+    Verilog sizes most operators by their context, not by their operands: in 'a4 + b8' the expression 'a4' is evaluated
+    at 8 bits (or wider). For a plain name that's the zero- or sign-extension Silicon means, but for an expression such
+    as '~a4' it isn't: the inversion happens after the extension, so the extended bits become 1s. And if any operand of
+    an operation is unsigned, Verilog evaluates the whole operation as unsigned, zero-extending the signed operands.
+
+    So:
+    - an unsigned operand of a signed operation becomes '$signed({1'b0, x})': zero-extended, and signed.
+    - an operand narrower than the context that isn't a plain name is put in a concatenation: '{x}' (or '$signed({x})'),
+      whose operand is evaluated at its own width.
+    Anything else is returned as get_rhs_expression would (with parentheses as needed for 'outer_precedence').
+    """
+    from .number import is_number
+    braces_precedence = back_end.get_operator_precedence("{}")
+    expression, precedence = port.get_rhs_expression(back_end, target_namespace, default_type, braces_precedence)
+    if not port.is_specialized() or not is_number(port.get_net_type()):
+        return back_end.wrap_expression(expression, precedence, outer_precedence)
+    signed = _is_signed(port)
+    if context_signed and not signed:
+        return back_end.signed_cast(f"{{1'b0, {expression}}}"), 0
+    if context_bits is not None and port.get_num_bits() < context_bits and precedence > back_end.get_operator_precedence("()"):
+        expression = f"{{{expression}}}"
+        if signed:
+            expression = back_end.signed_cast(expression)
+        return expression, 0
+    return back_end.wrap_expression(expression, precedence, outer_precedence)
+
+
 class Gate(Module):
     output_port = Output()
 
@@ -63,6 +109,18 @@ class Gate(Module):
 
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         raise NotImplementedError
+
+    def get_operand_context(self) -> Tuple[Optional[int], bool]:
+        """
+        Returns the bit-width and the signedness Verilog evaluates the operands of this gate's operation at
+        (see get_operand_expression). By default that's the widest of the output and the inputs, signed if any of them is.
+        """
+        ports = list(self.get_inputs().values())
+        if self.output_port.is_specialized():
+            ports.append(self.output_port)
+        bits = max((p.get_num_bits() for p in ports if p.is_specialized()), default=None)
+        signed = any(_is_signed(p) for p in ports)
+        return bits, signed
 
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
         raise SyntaxErrorException(f"Gates don't support 'outlining'.")
@@ -123,11 +181,12 @@ class NInputGate(Gate):
         ret_val = ""
         first = True
         op, op_precedence = self.generate_op(back_end)
+        context_bits, context_signed = self.get_operand_context()
         for input in self.get_inputs().values():
             if not first:
                 ret_val += f" {op} "
             first = False
-            input_expression, input_precedence = input.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
+            input_expression, input_precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
             input_expression, _ = self.adjust_fractional(input, input_expression, input_precedence, back_end)
             ret_val += input_expression
         final_op, final_precedence = self.generate_final_op(back_end)
@@ -315,7 +374,9 @@ class UnaryGate(Gate):
         ret_val = ""
         op, op_precedence = self.generate_op(back_end)
         ret_val += f" {op} "
-        input_expression, input_precedence = self.input_port_0.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
+        # The operation happens at the output's width and signedness: '-a' of an unsigned 'a' is a signed negation
+        context_bits, context_signed = self.get_operand_context()
+        input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
         input_expression, input_precedence = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
         # The operand of a unary operator must be a primary: '~ ~a' is not legal Verilog (Yosys accepts it, Icarus doesn't), it has to be '~ (~a)'
         input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, op_precedence - 1)
@@ -334,7 +395,12 @@ class not_gate(UnaryGate):
         input_val = _sim_value(input)
         if input_val is None:
             return None
-        return Number.NetValue(input_val).invert(self.output_port.get_num_bits())
+        bits = self.output_port.get_num_bits()
+        ret_val = Number.NetValue(input_val).invert(bits)
+        # invert() returns the bit pattern as an unsigned number: a signed output needs its two's complement value
+        if _is_signed(self.output_port) and ret_val is not None and ret_val >= 1 << (bits - 1):
+            ret_val = ret_val - (1 << bits)
+        return ret_val
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "~", back_end.get_operator_precedence("~", back_end.UNARY)
@@ -367,9 +433,12 @@ class abs_gate(UnaryGate):
         assert back_end.language == "SystemVerilog"
         q_op_precedence = back_end.get_operator_precedence("?:", None)
         op_precedence = max(q_op_precedence, back_end.get_operator_precedence(">", True))
-        input_expression, input_precedence = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
-        input_expression, _ = self.adjust_fractional(self.input_port, input_expression, input_precedence, back_end)
-        return f"{input_expression} > 1'b0 ? {input_expression} : -{input_expression}", q_op_precedence
+        context_bits, context_signed = self.get_operand_context()
+        input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
+        input_expression, _ = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        # The zero must be signed: comparing with an unsigned 1'b0 makes the comparison unsigned, and a negative input 'greater'
+        zero = "1'sb0" if _is_signed(self.input_port_0) else "1'b0"
+        return f"{input_expression} > {zero} ? {input_expression} : -{input_expression}", q_op_precedence
     def get_operation_str(self) -> str:
         return "ABS"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -390,8 +459,9 @@ class bool_gate(UnaryGate):
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         op_precedence = back_end.get_operator_precedence("==", True)
-        input_expression, _ = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
-        return f"{input_expression} == 1'b0", op_precedence
+        input_expression, _ = self.input_port_0.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
+        # True for any non-zero value, as in simulation (sim_op returns bool(input))
+        return f"{input_expression} != 1'b0", op_precedence
 
 
 
@@ -419,14 +489,17 @@ class BinaryGate(Gate):
         ret_val = ""
         first = True
         op, op_precedence = self.generate_op(back_end)
-        for input in self.get_inputs().values():
+        for idx, input in enumerate(self.get_inputs().values()):
             if not first:
                 ret_val += f" {op} "
             first = False
-            input_expression, input_precedence = input.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
+            context_bits, context_signed = self.get_input_operand_context(idx)
+            input_expression, input_precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
             input_expression, _ = self.adjust_fractional(input, input_expression, input_precedence, back_end)
             ret_val += input_expression
         return ret_val, op_precedence
+    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
+        return self.get_operand_context()
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
         raise NotImplementedError
     def simulate(self) -> TSimEvent:
@@ -468,6 +541,11 @@ class lshift_gate(BinaryGate):
             return "<<", back_end.get_operator_precedence("<<", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "SHL"
+    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
+        # Only the shifted operand is sized by the context (and keeps its own signedness); the shift amount is self-determined
+        if idx == 0:
+            return max(self.output_port.get_num_bits(), self.input_port_0.get_num_bits()), False
+        return None, False
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         return input_expression, input_precedence
     def get_verilog_bit_width(self) -> int:
@@ -494,6 +572,11 @@ class rshift_gate(BinaryGate):
         return ret_val, op_precedence
     def get_operation_str(self) -> str:
         return "SHR"
+    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
+        # Only the shifted operand is sized by the context (and keeps its own signedness); the shift amount is self-determined
+        if idx == 0:
+            return max(self.output_port.get_num_bits(), self.input_port_0.get_num_bits()), False
+        return None, False
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         return input_expression, input_precedence
     def get_verilog_bit_width(self) -> int:

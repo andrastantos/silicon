@@ -288,7 +288,7 @@ module RoundRobinArbiter (
 	logic use_masked_selector;
 	logic [1:0] unmasked_selector;
 
-	assign next_mask = mask[0] ? 1'h0 : mask >> 1'h1 | 3'h4;
+	assign next_mask = mask[0] ? 1'h0 : {mask >> 1'h1} | 3'h4;
 	always_ff @(posedge clk) mask <= rst ? 3'h0 : restart ? 1'h0 : advance ? next_mask : mask;
 	assign masked_requestors = requestors &  ~ ({mask, 1'h0});
 	assign use_masked_selector = masked_requestors[3] ? 1'h1 : masked_requestors[2] ? 1'h1 : masked_requestors[1] ? 1'h1 : masked_requestors[0] ? 1'h1 : 1'h0;

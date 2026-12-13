@@ -13,7 +13,7 @@ module Top (
 	logic [9:0] prod;
 
 	assign o = 14'(i2 * i1 + 16'b0 >> i3);
-	assign o2 = 14'((i2 * i1 + 16'b0) * i3 + 18'b0 >> i3);
+	assign o2 = 14'({i2 * i1 + 16'b0} * i3 + 18'b0 >> i3);
 	assign prod = i2 * i3;
 	assign o3 = 14'(prod * i1 + 18'b0 >> i3);
 

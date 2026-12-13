@@ -10,7 +10,7 @@ module Top (
 
 	logic [15:0] pix2;
 
-	assign pix2 = in2 * (8'hff - alpha);
+	assign pix2 = in2 * {8'hff - alpha};
 	assign outp = pix2[15:8];
 
 endmodule

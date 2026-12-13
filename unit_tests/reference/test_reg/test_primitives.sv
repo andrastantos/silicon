@@ -30,10 +30,10 @@ module top (
 	initial reset_reg <= 2'h3;
 	always_ff @(posedge clk1) reset_reg2 <= u8_reset_port ? 2'h2 : uin1;
 	initial reset_reg2 <= 2'h2;
-	assign sout1 = u_output_port;
-	assign registered_1 = registered;
-	assign uout2 = u8_output_port;
-	assign uout3 = u9_output_port;
+	assign sout1 = $signed({1'b0, u_output_port});
+	assign registered_1 = $signed({1'b0, registered});
+	assign uout2 = $signed({1'b0, u8_output_port});
+	assign uout3 = $signed({1'b0, u9_output_port});
 
 	assign uout4 = 5'hx;
 	assign u8_reset_port = uin2[0];

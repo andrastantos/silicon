@@ -7,7 +7,7 @@ module top (
 	output logic signed [7:0] output2
 );
 
-	assign output2 = 1'h0;
+	assign output2 = $signed({1'b0, 1'h0});
 	assign output1 = input_port;
 
 endmodule

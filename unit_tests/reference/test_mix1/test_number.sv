@@ -20,7 +20,7 @@ module top (
 	assign out_c = {in_a[0], in_b[0], c0, c0, in_b[0]};
 	assign out_b = {6'(1'h0), u5_out_a, in_a[2:0], c0};
 	assign out_d = {7'(1'h1), 4'({c0, in_b[0], in_a[4]})};
-	assign out_num_b = 5'h1f;
+	assign out_num_b = $signed({1'b0, 5'h1f});
 
 	test_number_and_gate u (
 		.in_a(in_a[0]),

@@ -1,0 +1,295 @@
+#!/usr/bin/python3
+"""
+Checks that the generated SystemVerilog computes what Silicon's simulator computes.
+
+The RTL tests compare generated code against reference files and only compile it. Verilog's sizing rules, however, can
+make textually reasonable code compute something else: most operators are evaluated at the width of their context
+(so '~a' of a 4-bit 'a' inside an 8-bit operation has its upper bits set), and a single unsigned operand makes a
+whole operation unsigned. These tests run each case in Silicon's simulator and, through Icarus Verilog, on the
+generated code with the same inputs, and compare the results bit for bit.
+
+Needs 'iverilog' and 'vvp' on the PATH; skipped otherwise.
+"""
+import random
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Callable, Dict, Sequence
+
+import pytest
+
+import silicon
+from silicon import *
+
+U, S = Unsigned, Signed
+
+OUTPUT_DIR = Path(__file__).resolve().parent / "output" / "test_verilog_semantics"
+
+requires_iverilog = pytest.mark.skipif(
+    shutil.which("iverilog") is None or shutil.which("vvp") is None,
+    reason="Icarus Verilog (iverilog, vvp) not found"
+)
+
+CASES: Dict[str, tuple] = {}
+
+
+def case(name: str, inputs: Dict[str, type], outputs: Sequence[str] = ("o",)):
+    def register(body: Callable):
+        CASES[name] = (inputs, tuple(outputs), body)
+        return body
+    return register
+
+
+# An inverted (or negated) operand narrower than the operation it takes part in
+@case("not_and_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a & s.b
+@case("not_or_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a | s.b
+@case("not_xor_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a ^ s.b
+@case("not_add_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a + s.b
+@case("not_eq_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a == s.b
+@case("not_lt_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= ~s.a < s.b
+@case("not_mul", {"a": U(4), "b": U(4)})
+def _(s): s.o <<= ~s.a * s.b
+@case("not_shl_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= (~s.a << 2) | s.b
+@case("neg_add_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= -s.a + s.b
+@case("neg_signed_add", {"a": U(4), "b": S(8)})
+def _(s): s.o <<= -s.a + s.b
+
+# Selects with narrower values or an expression as selector
+@case("selectone_not_value", {"c": logic, "a": U(4), "b": U(8)})
+def _(s): s.o <<= SelectOne(s.c, ~s.a, ~s.c, s.b)
+@case("select2_not_value", {"c": logic, "a": U(4), "b": U(8)})
+def _(s): s.o <<= Select(s.c, ~s.a, s.b)
+@case("select3_not_value", {"sel": U(2), "a": U(4), "b": U(8), "c": U(8)})
+def _(s): s.o <<= Select(s.sel, ~s.a, s.b, s.c)
+@case("select3_not_selector", {"sel": U(2), "a": U(4), "b": U(4), "c": U(4)})
+def _(s): s.o <<= Select(~s.sel, s.a, s.b, s.c)
+@case("select4_not_selector", {"sel": U(2), "a": U(4), "b": U(4), "c": U(4), "d": U(4), "m": U(4)})
+def _(s): s.o <<= Select(~s.sel, s.a, s.b, s.c, s.d) & s.m
+@case("select4_sum_selector", {"x": U(1), "y": U(1), "a": U(4), "b": U(4), "c": U(4), "d": U(4), "m": U(4)})
+def _(s): s.o <<= Select(s.x + s.y, s.a, s.b, s.c, s.d) & s.m
+@case("selectfirst_not_value", {"c": logic, "d": logic, "a": U(4), "b": U(8)})
+def _(s): s.o <<= SelectFirst(s.c, ~s.a, s.d, s.b, default_port=s.b)
+
+# Carries kept by padding the expression
+@case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
+def _(s): s.o <<= (s.a + s.b) == s.c
+@case("sum_shr", {"a": U(4), "b": U(4)})
+def _(s): s.o <<= (s.a + s.b) >> 1
+@case("sum_and", {"a": U(4), "b": U(4), "m": U(5)})
+def _(s): s.o <<= (s.a + s.b) & s.m
+@case("shl_eq", {"a": U(4), "b": U(6)})
+def _(s): s.o <<= (s.a << 2) == s.b
+@case("sub_unsigned", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= s.a - s.b
+
+# Signed operands, alone and mixed with unsigned ones
+@case("signed_add", {"a": S(4), "b": S(8)})
+def _(s): s.o <<= s.a + s.b
+@case("signed_lt", {"a": S(4), "b": S(8)})
+def _(s): s.o <<= s.a < s.b
+@case("signed_unsigned_add", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a + s.b
+@case("signed_unsigned_lt", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a < s.b
+@case("signed_not_add", {"a": S(4), "b": S(8)})
+def _(s): s.o <<= ~s.a + s.b
+@case("signed_sum_padding", {"a": S(4), "b": S(4), "c": S(8)})
+def _(s): s.o <<= (s.a + s.b) < s.c
+@case("signed_narrow_expr", {"a": S(4), "b": S(4), "c": S(8)})
+def _(s): s.o <<= (s.a - s.b) + s.c
+@case("sub_into_signed_add", {"a": U(4), "b": U(4), "c": S(8)})
+def _(s): s.o <<= (s.a - s.b) + s.c
+@case("signed_shr", {"a": S(8), "b": U(3)})
+def _(s): s.o <<= s.a >> s.b
+@case("unsigned_to_signed_wire", {"a": U(4), "b": S(8)})
+def _(s):
+    t = Wire(S(8))
+    t <<= s.a
+    s.o <<= t + s.b
+@case("signed_bit_slice", {"a": S(1)})
+def _(s):
+    t = Wire(S(8))
+    t <<= s.a[0]
+    s.o <<= t
+@case("fractional_signed_add", {"a": Number(length=6, signed=True, precision=2), "b": Number(length=6, signed=True, precision=0)})
+def _(s): s.o <<= s.a + s.b
+
+# Gates with their own expressions
+@case("bool_nonzero", {"a": U(4)})
+def _(s): s.o <<= bool_gate(s.a)
+@case("abs_signed", {"a": S(4)})
+def _(s): s.o <<= abs(s.a)
+
+# Self-determined contexts: these were always fine
+@case("concat_not", {"a": U(4), "b": U(4)})
+def _(s): s.o <<= concat(~s.a, s.b)
+@case("not_same_width", {"a": U(8), "b": U(8)})
+def _(s): s.o <<= ~s.a & s.b
+
+
+def make_dut(name: str, inputs: Dict[str, type], outputs: Sequence[str], body: Callable) -> type:
+    attrs = {k: Input(t) for k, t in inputs.items()}
+    attrs.update({k: Output() for k in outputs})
+    attrs["body"] = body
+    return type(name, (Module,), attrs)
+
+
+def make_vectors(inputs: Dict[str, type], count: int = 48) -> list:
+    """Edge values for every input, rotated against each other, then random ones. Plus, for (a: 4 bits, b: 8 bits)
+    unsigned pairs, every b == ~a so that comparisons for equality actually hit."""
+    def edges(t):
+        if t.min_val < 0:
+            return [0, -1, t.min_val, t.max_val]
+        return [0, 1, t.max_val, max(t.max_val - 1, 0)]
+    rnd = random.Random(1)
+    names = list(inputs)
+    vectors = [{k: edges(inputs[k])[(i + j) % 4] for j, k in enumerate(names)} for i in range(4)]
+    vectors += [{k: rnd.randint(t.min_val, t.max_val) for k, t in inputs.items()} for _ in range(count)]
+    if set(names) == {"a", "b"} and inputs["a"].length == 4 and inputs["b"].length == 8 and not inputs["a"].signed:
+        vectors += [{"a": a, "b": (~a) & 15} for a in range(16)]
+    return vectors
+
+
+def raw_bits(value, precision: int) -> int:
+    """Silicon simulates fractional numbers by value; Verilog holds them as scaled integers"""
+    return int(round(float(value) * (1 << precision)))
+
+
+def simulate_silicon(dut: type, inputs, outputs, vectors, work_dir: Path):
+    results, widths, precisions = [], {}, {}
+
+    class SimTop(Module):
+        def body(self):
+            self.ins = {k: Wire(t) for k, t in inputs.items()}
+            self.outs = {k: Wire() for k in outputs}
+            d = dut()
+            for k in inputs:
+                getattr(d, k).__ilshift__(self.ins[k])
+            for k in outputs:
+                self.outs[k] <<= getattr(d, k)
+
+        def simulate(self):
+            for o in outputs:
+                widths[o] = self.outs[o].get_num_bits()
+                precisions[o] = self.outs[o].precision
+            for vector in vectors:
+                for k, value in vector.items():
+                    self.ins[k] <<= value
+                yield 10
+                results.append({
+                    o: None if self.outs[o].sim_value is None else raw_bits(self.outs[o].sim_value, precisions[o])
+                    for o in outputs
+                })
+
+    with Netlist().elaborate() as netlist:
+        SimTop()
+    netlist.simulate(str(work_dir / f"{dut.__name__}.vcd"))
+    return results, widths
+
+
+def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path):
+    name = dut.__name__
+    sv_file = work_dir / f"{name}.sv"
+    with Netlist().elaborate() as netlist:
+        dut()
+    netlist.generate(SystemVerilog(), file_names=str(sv_file))
+
+    lines = ["module tb;"]
+    lines += [f"  logic [{t.length - 1}:0] {k};" for k, t in inputs.items()]
+    lines += [f"  logic [{widths[o] - 1}:0] {o};" for o in outputs]
+    ports = ", ".join(f".{k}({k})" for k in list(inputs) + list(outputs))
+    lines.append(f"  {name} dut({ports});")
+    lines.append("  initial begin")
+    for vector in vectors:
+        for k, value in vector.items():
+            bits = inputs[k].length
+            lines.append(f"    {k} = {bits}'d{raw_bits(value, inputs[k].precision) & ((1 << bits) - 1)};")
+        lines.append("    #1;")
+        lines.append('    $display("' + " ".join("%0d" for _ in outputs) + '", ' + ", ".join(outputs) + ");")
+    lines += ["  end", "endmodule"]
+    tb_file = work_dir / f"{name}_tb.sv"
+    tb_file.write_text("\n".join(lines) + "\n")
+
+    vvp_file = work_dir / f"{name}.vvp"
+    compile_result = subprocess.run(["iverilog", "-g2012", "-o", str(vvp_file), str(tb_file), str(sv_file)], capture_output=True, text=True)
+    assert compile_result.returncode == 0, f"iverilog failed on {sv_file}:\n{compile_result.stdout}{compile_result.stderr}"
+    run_result = subprocess.run(["vvp", "-n", str(vvp_file)], capture_output=True, text=True)
+    rows = [l.split() for l in run_result.stdout.splitlines() if l and not l.startswith("VCD")]
+    return [{o: int(x) if x.isdigit() else None for o, x in zip(outputs, row)} for row in rows], sv_file
+
+
+@requires_iverilog
+@pytest.mark.parametrize("name", list(CASES))
+def test_verilog_matches_simulation(name: str):
+    inputs, outputs, body = CASES[name]
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    vectors = make_vectors(inputs)
+
+    expected, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    got, sv_file = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+
+    assert len(got) == len(expected), f"Verilog simulation produced {len(got)} results instead of {len(expected)}"
+    mismatches = []
+    for vector, exp, act in zip(vectors, expected, got):
+        for o in outputs:
+            if exp[o] is None:
+                continue
+            mask = (1 << widths[o]) - 1
+            if act[o] is None or (exp[o] & mask) != (act[o] & mask):
+                mismatches.append(f"{vector}: Silicon {o}={exp[o] & mask}, Verilog {o}={act[o]}")
+    assert not mismatches, f"{len(mismatches)} of {len(vectors)} vectors differ (see {sv_file}):\n" + "\n".join(mismatches[:5])
+
+
+@requires_iverilog
+def test_latch_with_inverted_enable():
+    """
+    A latch whose enable is an expression ('~en'). It used to be generated as 'if ((~en) == 1)', which is never true:
+    '==' evaluates '~en' at 32 bits.
+    """
+    class LatchTop(Module):
+        d = Input(Unsigned(4))
+        en = Input(logic)
+        q = Output(Unsigned(4))
+
+        def body(self):
+            latch = HighLatch()
+            latch.input_port <<= self.d
+            latch.latch_port <<= ~self.en
+            self.q <<= latch.output_port
+
+    work_dir = OUTPUT_DIR / "latch_with_inverted_enable"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    sv_file = work_dir / "LatchTop.sv"
+    with Netlist().elaborate() as netlist:
+        LatchTop()
+    netlist.generate(SystemVerilog(), file_names=str(sv_file))
+
+    # (d, en) -> expected q: transparent while en is low, holding while it's high
+    steps = [(3, 0, 3), (5, 0, 5), (5, 1, 5), (9, 1, 5), (12, 1, 5), (12, 0, 12), (7, 0, 7), (7, 1, 7), (1, 1, 7)]
+    lines = ["module tb;", "  logic [3:0] d; logic en; logic [3:0] q;", "  LatchTop dut(.d(d), .en(en), .q(q));", "  initial begin"]
+    for d, en, _ in steps:
+        lines += [f"    en = 1'b{en}; #1; d = 4'd{d}; #1;", '    $display("%0d", q);']
+    lines += ["  end", "endmodule"]
+    tb_file = work_dir / "LatchTop_tb.sv"
+    tb_file.write_text("\n".join(lines) + "\n")
+    vvp_file = work_dir / "LatchTop.vvp"
+    result = subprocess.run(["iverilog", "-g2012", "-o", str(vvp_file), str(tb_file), str(sv_file)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = [l for l in subprocess.run(["vvp", "-n", str(vvp_file)], capture_output=True, text=True).stdout.splitlines() if l and not l.startswith("VCD")]
+    assert [int(x) for x in out] == [q for _, _, q in steps]
+
+
+if __name__ == "__main__":
+    for case_name in CASES:
+        test_verilog_matches_simulation(case_name)
+    test_latch_with_inverted_enable()

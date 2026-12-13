@@ -372,7 +372,9 @@ class Number(NetTypeFactory):
             # Pythons binary negation operator is pretty lame: it apparently computes -x-1,
             # which is not quite the same when doing fixed-width binary numbers
             all_ones = (1 << length) - 1
-            return Number.NetValue(self.value ^ all_ones, self.precision)
+            # Mask first: for a negative value, Python's xor would give a negative result (-8 ^ 15 == -9). This returns
+            # the inverted bit pattern as an unsigned number; callers with a signed result convert it.
+            return Number.NetValue((self.value & all_ones) ^ all_ones, self.precision)
 
 
         #def __complex__(self) -> Any:
@@ -706,6 +708,11 @@ class Number(NetTypeFactory):
                     ret_val = back_end.signed_cast(ret_val)
                 else:
                     ret_val = back_end.unsigned_cast(ret_val)
+            # Unsigned to (wider) signed: the value must stay positive, and the expression must become signed, or Verilog
+            # treats every operation it takes part in as unsigned
+            if not self.input_port.signed and self.output_port.signed and not need_int_size_cast:
+                ret_val = back_end.signed_cast(f"{{1'b0, {ret_val}}}")
+                precedence = 0
 
             if back_end.support_cast or (not need_int_size_cast and not need_sign_cast):
                 yield InlineExpression(self.output_port, ret_val, precedence)

@@ -114,7 +114,9 @@ class XNet(object):
                 return name, 0
             op_prec = back_end.get_operator_precedence("+", False)
             expr, _ = back_end.wrap_expression(expr, precedence, op_prec)
-            expr = f"{expr} + {self.get_num_bits()}'b0"
+            # A signed expression must be padded with a signed 0: an unsigned one would make the whole expression unsigned
+            signed = bool(getattr(self.get_net_type(), "signed", False))
+            expr = f"{expr} + {self.get_num_bits()}'{'s' if signed else ''}b0"
             return expr, op_prec
         else:
             # We are going to return a name. We have to make sure that an eventual assignment to that name is made
