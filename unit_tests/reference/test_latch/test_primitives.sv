@@ -8,7 +8,7 @@ module top (
 	input logic rst
 );
 
-	always_latch if (rst) out1 = 8'h0; else if (latch == 0) out1 = in1;
+	always_latch if (rst) out1 = 8'h0; else if (!latch) out1 = in1;
 
 endmodule
 

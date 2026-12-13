@@ -837,10 +837,13 @@ class GenericLatch(GenericModule):
         output_name = output_port.get_lhs_name(back_end, target_namespace)
         assert output_name is not None
         latch, _ = self.latch_port.get_rhs_expression(back_end, target_namespace, None, back_end.get_operator_precedence("()")) # Get parenthesis around the expression if it's anything complex
+        # Test the enable on its own, not with '== level': that comparison sizes its operands to 32 bits, so '(~clk) == 1'
+        # is never true ('~' inverts the zero-extended bits as well). The condition of an 'if' is evaluated at its own width.
+        latch_test = latch if self.latch_level else f"!{latch}"
         input_expression, input_precedence = input_port.get_rhs_expression(back_end, target_namespace)
         if not self.reset_port.has_driver():
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("<="))
-            ret_val = f"{always} if ({latch} == {self.latch_level}) {output_name} = {input_expression};\n"
+            ret_val = f"{always} if ({latch_test}) {output_name} = {input_expression};\n"
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
@@ -850,7 +853,7 @@ class GenericLatch(GenericModule):
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))
             rst_sensitivity_expression, _ = back_end.wrap_expression(rst_expression, rst_precedence, back_end.get_operator_precedence("()"))
             rst_test_expression, _ = back_end.wrap_expression(rst_expression, rst_precedence, back_end.get_operator_precedence("?:"))
-            ret_val = f"{always} if ({rst_test_expression}) {output_name} = {rst_val_expression}; else if ({latch} == {self.latch_level}) {output_name} = {input_expression};\n"
+            ret_val = f"{always} if ({rst_test_expression}) {output_name} = {rst_val_expression}; else if ({latch_test}) {output_name} = {input_expression};\n"
         if self.reset_value_port.is_specialized():
             ret_val += f"initial {output_name} <= {rst_val_expression};\n"
         return ret_val
