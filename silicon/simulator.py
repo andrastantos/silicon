@@ -107,6 +107,7 @@ class Simulator(object):
     @staticmethod
     def _process_yield(generator: Generator, yielded_value: Any, sim_context: 'SimulatorContext', now: int) -> None:
         if isinstance(yielded_value, int):
+            Simulator._stop_waiting(generator, sim_context)
             next_trigger_time = now + yielded_value
             sim_context.schedule_generator(generator, next_trigger_time)
         else:
@@ -127,8 +128,21 @@ class Simulator(object):
                 listener_sets = Simulator._get_listener_sets(ports, sim_context)
                 # Also store the ports: that makes sure that their ids don't get re-used
                 sim_context.sensitivity_lists[key] = (listener_sets, ports)
+            # Only the net that woke the generator forgot about it. If it waits for something else now, remove it from the others.
+            # Most generators wait for the same thing all the time though, in which case there's nothing to remove.
+            if sim_context.waiting_generators.get(generator) is not listener_sets:
+                Simulator._stop_waiting(generator, sim_context)
+                sim_context.waiting_generators[generator] = listener_sets
             for listeners in listener_sets:
                 listeners.add(generator)
+
+    @staticmethod
+    def _stop_waiting(generator: Generator, sim_context: 'SimulatorContext') -> None:
+        """
+        Removes the generator from the listeners of all the nets it was waiting for
+        """
+        for listeners in sim_context.waiting_generators.pop(generator, ()):
+            listeners.discard(generator)
 
     @staticmethod
     def _invalid_yield(value: Any) -> SimulationException:
@@ -215,10 +229,8 @@ class Simulator(object):
                             sensitivity_list = generator.send(now)
                             Simulator._process_yield(generator, sensitivity_list, sim_context, now)
                         except StopIteration:
-                            # FIXME: the generator could be sitting in several other sensitivity lists and can still be called again.
-                            #        We should go through all sensitivity lists and prune them from this generator.
-                            #        That is expensive though without some more thinking but luckily it doesn't happen all that often.
-                            pass # The generator decided not to yield again: simply don't schedule it
+                            # The generator decided not to yield again: don't schedule it and make sure that nothing else wakes it up either
+                            Simulator._stop_waiting(generator, sim_context)
                     # The previous loop re-populated value_changes with new things, so let's apply those changes (which will trigger a bunch of listeners, added to the generators)
                     for xnet, value in self.value_changes.items():
                         xnet.sim_state.set_value(value,now, sim_context.delta+1)
@@ -238,6 +250,7 @@ class Simulator(object):
             self._last_now = None
             self._delta = 0
             self.sensitivity_lists: Dict[Union[int, Tuple[int]], Tuple] = {} # See Simulator._process_yield
+            self.waiting_generators: Dict[Generator, Tuple[Set[Generator]]] = {} # The 'listeners' sets each generator was last added to
 
         def _setup(self) -> None:
             """

@@ -316,6 +316,52 @@ def test_sim_sensitivity_lists(wait_for, expected):
     netlist.simulate(os.devnull)
     assert tuple(inst.wakes) == expected
 
+@pytest.mark.parametrize("wait_for, expected", [
+    # The testbench waits for these, one after the other. 'a' changes at 10, 30, 50, 'b' at 20, 40, 60
+    (lambda t: [(t.a, t.b), 100, 5],                [10, 110, 115]),   # A delay is not cut short
+    (lambda t: [(t.a, t.b), 15, 100],               [10, 25, 125]),
+    (lambda t: [(t.a, t.b), t.a, t.a],              [10, 30, 50]),     # Not woken by a port it doesn't wait for anymore
+    (lambda t: [(t.a, t.b), (t.a, ), t.b],          [10, 30, 40]),
+    (lambda t: [(t.a, t.b), t.b, t.a],              [10, 20, 30]),     # Still woken by a port it keeps waiting for
+    (lambda t: [(t.a, t.b), (t.b, t.a), (t.a, t.b)], [10, 20, 30]),
+    (lambda t: [(t.a, t.b), 5, (t.a, t.b), 5],      [10, 15, 20, 25]), # Can wait for the same ports again
+    (lambda t: [(t.a, t.b)],                        [10]),             # Can finish while the other port still changes
+    (lambda t: [(t.a, t.b), 5],                     [10, 15]),
+    (lambda t: [(t.a, t.b), (t.a, t.b)],            [10, 20]),
+])
+def test_sim_leftover_wakeups(wait_for, expected):
+    """
+    When one of several ports wakes a testbench, it doesn't wait for the others anymore
+    """
+    class Driver(Module):
+        a = Output(Unsigned(8))
+        b = Output(Unsigned(8))
+
+        def simulate(self):
+            for idx in range(3):
+                for port in (self.a, self.b):
+                    yield 10
+                    port <<= idx
+
+    class top(Module):
+        a = Output(Unsigned(8))
+        b = Output(Unsigned(8))
+
+        def body(self):
+            self.driver = Driver()
+            self.a <<= self.driver.a
+            self.b <<= self.driver.b
+
+        def simulate(self):
+            self.wakes = []
+            for item in wait_for(self):
+                self.wakes.append((yield item))
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert inst.wakes == expected
+
 @pytest.mark.parametrize("bad_value", [None, 1.5, "ab", (1, 2)])
 def test_sim_bad_yield(bad_value):
     class top(Module):
