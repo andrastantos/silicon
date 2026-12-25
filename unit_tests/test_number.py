@@ -760,7 +760,7 @@ def test_bitwise_gates_with_unknown_inputs():
     SF12 = Number(length=3, signed=True, precision=2)
     SF22 = Number(length=4, signed=True, precision=2)
     combinations = (
-        (U2, U2), (U1, U3), (U3, U1), (S2, S3), (S3, S2), (U2, S3), (F02, F12), (F12, F22), (F12, SF22), (SF12, SF22),
+        (U2, U2), (U1, U3), (U3, U1), (S2, S3), (S3, S2), (U2, S3), (S2, U3), (U3, S3), (F02, F12), (F12, F22), (F12, SF22), (SF12, SF22), (SF12, F22),
         (U2, U2, U2), (U1, U2, U3), (S2, U2, S3),
     )
 

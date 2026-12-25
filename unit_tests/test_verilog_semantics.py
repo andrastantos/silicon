@@ -234,6 +234,26 @@ def _(s): s.o <<= nor_gate(s.a, s.b)
 @case("nor_fract", {"a": SF42, "b": SF42})
 def _(s): s.o <<= nor_gate(s.a, s.b)
 
+# Mixed signs, with the unsigned operand being at least as long as the signed one: the result needs an extra bit
+@case("mixed_long_unsigned_or", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a | s.b
+@case("mixed_long_unsigned_and", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a & s.b
+@case("mixed_long_unsigned_xor", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a ^ s.b
+@case("mixed_long_unsigned_nand", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= nand_gate(s.a, s.b)
+@case("mixed_long_unsigned_nor", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= nor_gate(s.a, s.b)
+@case("mixed_same_length_or", {"a": S(4), "b": U(4)})
+def _(s): s.o <<= s.a | s.b
+@case("mixed_three_inputs", {"a": S(4), "b": U(4), "c": S(3)})
+def _(s): s.o <<= or_gate(s.a, s.b, s.c)
+@case("mixed_long_unsigned_nested", {"a": S(4), "b": U(6), "c": S(8)})
+def _(s): s.o <<= (~s.a ^ s.b) + s.c
+@case("mixed_long_unsigned_fract", {"a": SF42, "b": Number(length=6, signed=False, precision=2)})
+def _(s): s.o <<= s.a ^ s.b
+
 # Operations on the bit-pattern of fractional numbers. Some of the test vectors are integers, which must get the right precision
 @case("fractional_not", {"a": F42})
 def _(s): s.o <<= ~s.a

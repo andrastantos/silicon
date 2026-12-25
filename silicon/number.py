@@ -1300,10 +1300,8 @@ class Number(NetTypeFactory):
                         raise SyntaxErrorException("Can't determine union type unless all constituents have the same precision")
                 assert not all_signed or not all_unsigned
                 if not all_signed and not all_unsigned:
-                    # FIXME: If some ports are signed and some are unsigned, we might have to sign-extend the result by an extra bit
-                    #        in case the longest input was unsigned. However I'm not sure that's what we want to do. For now, leave it as-is
-                    #max_len = max(max_len, max_unsigned_len + 1)
-                    pass
+                    # The result is signed, so the unsigned inputs need an extra bit for the sign
+                    max_len = max(max_len, max_unsigned_len + 1)
                 ret_val = Number(length=max_len, signed=final_signed, precision=precision)
                 #print(f"------ returning {ret_val} for inputs: " + ",".join(str(net_type) for net_type in net_types))
                 return ret_val
