@@ -5,6 +5,22 @@ import sys
 
 TSimEvent = Generator[Union[int, Sequence['Port']], int, int]
 
+class EdgeTrigger(object):
+    """
+    Can be used in the sequence of ports that a 'simulate' method yields, to wait for only one edge of a port:
+
+        clock_edge = EdgeTrigger(self.clk, EdgeType.Positive)
+        while True:
+            yield (clock_edge, )
+
+    This is faster than waiting for the port and ignoring the other edge. Changes from or to X (EdgeType.Undefined) also
+    trigger, so 'get_sim_edge' still needs to be checked.
+    NOTE: create it only once, before the loop. The simulator remembers every one of these.
+    """
+    def __init__(self, port: 'Junction', edge: 'EdgeType'):
+        self.port = port
+        self.edge = edge
+
 # Only purpose to provide an easy way to check if something is a NetValue in convert_to_junction
 class NetValue(object):
     pass

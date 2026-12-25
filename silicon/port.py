@@ -902,11 +902,7 @@ class Junction(JunctionBase):
         assert not self.is_composite(), "Simulator should never ask for the value of compound types"
         if not self._xnet.sim_state.is_edge():
             return EdgeType.NoEdge
-        if self.previous_sim_value == 0 and self.sim_value == 1:
-            return EdgeType.Positive
-        if self.previous_sim_value == 1 and self.sim_value == 0:
-            return EdgeType.Negative
-        return EdgeType.Undefined
+        return self._xnet.sim_state.get_last_edge()
 
     @property
     def vcd_type(self) -> str:

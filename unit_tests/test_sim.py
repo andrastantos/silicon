@@ -9,6 +9,7 @@ from silicon import *
 from test_utils import *
 import inspect
 import os
+from silicon.utils import EdgeTrigger
 import pytest
 
 def test_sim_gates():
@@ -361,6 +362,76 @@ def test_sim_leftover_wakeups(wait_for, expected):
         inst = top()
     netlist.simulate(os.devnull)
     assert inst.wakes == expected
+
+@pytest.mark.parametrize("reg_type, expected", [
+    # The input is 5, 15, 25, ..., the clock changes in between, to these values:
+    #          1     0     1     0     X     1     0     X     0     1
+    (PosReg, [None, None,   25,   25, None, None, None, None, None,   95]),
+    (NegReg, [None,   15,   15,   35, None, None,   65, None, None, None]),
+])
+def test_sim_reg_edges(reg_type, expected):
+    """
+    Registers only change on their own clock edge, or if the clock is undefined
+    """
+    class top(Module):
+        clk = Input(logic)
+        d = Input(Unsigned(8))
+        q = Output(Unsigned(8))
+
+        def body(self):
+            self.q <<= reg_type(self.d)
+
+        def simulate(self):
+            self.values = []
+            for idx, clk in enumerate((1, 0, 1, 0, None, 1, 0, None, 0, 1)):
+                self.d <<= idx * 10 + 5
+                yield 10
+                self.clk <<= clk
+                yield 1
+                self.values.append(None if self.q.sim_value is None else int(self.q.sim_value))
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert inst.values == expected
+
+@pytest.mark.parametrize("edge, expected", [
+    # Changes from X (at 0 and 60) and to X (at 50) always trigger
+    (EdgeType.Positive, [0, 10, 30, 50, 60, 70]),
+    (EdgeType.Negative, [0, 20, 40, 50, 60]),
+])
+def test_sim_edge_trigger(edge, expected):
+    class Driver(Module):
+        clk = Output(logic)
+
+        def simulate(self):
+            self.clk <<= 0
+            for value in (1, 0, 1, 0, None, 0, 1):
+                yield 10
+                self.clk <<= value
+
+    class Watcher(Module):
+        clk = Input(logic)
+
+        def simulate(self):
+            self.wakes = []
+            trigger = EdgeTrigger(self.clk, edge)
+            while True:
+                self.wakes.append((yield (trigger, )))
+
+    class top(Module):
+        clk = Output(logic)
+
+        def body(self):
+            self.driver = Driver()
+            self.clk <<= self.driver.clk
+            self.watcher = Watcher()
+            self.watcher.clk <<= self.driver.clk
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert inst.watcher.wakes == expected
 
 @pytest.mark.parametrize("bad_value", [None, 1.5, "ab", (1, 2)])
 def test_sim_bad_yield(bad_value):

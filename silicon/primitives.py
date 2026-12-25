@@ -6,7 +6,7 @@ from .exceptions import FixmeException, SyntaxErrorException, SimulationExceptio
 from collections import OrderedDict
 from .utils import ScopedAttr, get_common_net_type, adjust_precision
 from .number import NumberMeta, logic, is_number
-from .utils import TSimEvent, is_module
+from .utils import TSimEvent, EdgeTrigger, is_module
 from .sil_enum import is_enum
 from .gates import get_operand_expression, restore_operand_sign, _is_signed
 
@@ -700,11 +700,14 @@ class GenericReg(GenericModule):
         has_reset = self.reset_port.has_driver()
         has_async_reset = not self.sync_reset and has_reset
         has_clk_en = self.clock_en.has_driver()
+        # There's nothing to do on the other edge of the clock, so don't even wake up for that
+        clock_edge = EdgeTrigger(self.clock_port, self.clk_edge)
+        if has_async_reset:
+            wait_for = (self.reset_port, clock_edge)
+        else:
+            wait_for = (clock_edge, )
         while True:
-            if has_async_reset:
-                yield (self.reset_port, self.clock_port)
-            else:
-                yield (self.clock_port, )
+            yield wait_for
             # Test for rising edge on clock
             if has_async_reset and self.reset_port.sim_value == 1:
                 reset()

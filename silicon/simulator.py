@@ -4,8 +4,8 @@ from vcd import VCDWriter
 from .netlist import Netlist, XNet
 from .ordered_set import OrderedSet
 from collections import OrderedDict
-from .port import is_junction_base
-from .utils import Context, raise_for_caller, profile
+from .port import is_junction_base, EdgeType
+from .utils import Context, EdgeTrigger, raise_for_caller, profile
 from .exceptions import SimulationException, SyntaxErrorException
 from pathlib import Path
 
@@ -41,6 +41,8 @@ class SimXNetState(object):
         # All the modules that registered to get call-backs on value-change of this port
         # NOTE: never replace this set with another one, only change its content: it's cached in SimulatorContext.sensitivity_lists
         self.listeners: Set[Generator] = set()
+        # The same for the ones that only want to know about one of the edges (see EdgeTrigger). Most nets have none of these.
+        self.edge_listeners: Dict[EdgeType, Set[Generator]] = {}
         net_type = parent_xnet.get_net_type()
         self.value: Any = net_type.get_unconnected_sim_value() if net_type is not None else None
         self.previous_value: Any = None # Previous value
@@ -58,6 +60,19 @@ class SimXNetState(object):
         """
         ret_val = self._last_changed == self.sim_context.now and self._last_changed_delta == self.sim_context.delta
         return ret_val
+
+    def get_last_edge(self) -> EdgeType:
+        """
+        Returns the kind of the last change, no matter when that happened
+        """
+        if self.previous_value == 0 and self.value == 1:
+            return EdgeType.Positive
+        if self.previous_value == 1 and self.value == 0:
+            return EdgeType.Negative
+        return EdgeType.Undefined
+
+    def get_edge_listeners(self, edge: EdgeType) -> Set[Generator]:
+        return self.edge_listeners.setdefault(edge, set())
 
     def set_value(self, new_value: Any, now: int, delta: int) -> None:
         #print(f"--- at {self.sim_context.now} {self.parent_xnet.get_diagnostic_name(self.sim_context.netlist)} setting value from {self.previous_value} to {new_value}, last changed at {self._last_changed}")
@@ -89,6 +104,14 @@ class SimXNetState(object):
                 #self.sim_context.schedule_generator(listener) # Schedule the action on all the modules that registered to this value change
                 self.sim_context.simulator.current_event.add_generator(listener)
             self.listeners.clear()
+
+            if self.edge_listeners:
+                last_edge = self.get_last_edge()
+                for edge, listeners in self.edge_listeners.items():
+                    if last_edge is edge or last_edge is EdgeType.Undefined:
+                        for listener in listeners:
+                            self.sim_context.simulator.current_event.add_generator(listener)
+                        listeners.clear()
 
     def get_last_changed(self) -> Optional[int]:
         return self._last_changed
@@ -156,16 +179,20 @@ class Simulator(object):
         if is_junction_base(ports):
             return (sim_context.netlist.get_xnet_for_junction(ports).sim_state.listeners, )
         # Several ports can belong to the same net, but we need every net only once
-        sim_states = OrderedDict()
+        listener_sets = OrderedDict()
         for port in ports:
+            if isinstance(port, EdgeTrigger):
+                listeners = sim_context.netlist.get_xnet_for_junction(port.port).sim_state.get_edge_listeners(port.edge)
+                listener_sets[id(listeners)] = listeners
+                continue
             if not is_junction_base(port):
                 raise Simulator._invalid_yield(port)
             for member_port in port.get_all_member_junctions(add_self=True):
                 if member_port.is_composite():
                     continue
-                sim_state = sim_context.netlist.get_xnet_for_junction(member_port).sim_state
-                sim_states[id(sim_state)] = sim_state
-        return tuple(sim_state.listeners for sim_state in sim_states.values())
+                listeners = sim_context.netlist.get_xnet_for_junction(member_port).sim_state.listeners
+                listener_sets[id(listeners)] = listeners
+        return tuple(listener_sets.values())
 
     class Event(object):
         """
