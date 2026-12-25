@@ -38,6 +38,12 @@ def _covers_unknown(value: Any, unknown: 'Junction', output: 'Junction') -> bool
     unknown_bits = (1 << (output if _is_signed(unknown) else unknown).get_num_bits()) - 1
     return unknown_bits & ~Number.NetValue(value).value == 0
 
+def _invert(value: Any, output: 'Junction') -> 'Number.NetValue':
+    """
+    Inverts all bits of 'value' (which is not X and has the precision of 'output'), in the type of 'output'.
+    """
+    return output.get_net_type().bits_to_net_value(~Number.NetValue(value).value)
+
 def _is_signed(port: 'Junction') -> bool:
     if not port.is_specialized():
         return False
@@ -191,6 +197,9 @@ class NInputGate(Gate):
         """
         return None
     def final_sim_op(self, output: Any) -> Any:
+        """
+        Computes the output from the combined value of all inputs, which is not X.
+        """
         return output
     def simulate(self) -> TSimEvent:
         while True:
@@ -213,7 +222,7 @@ class NInputGate(Gate):
                 if out_val is None:
                     break
                 out_val = self.sim_op_unknown(input, out_val)
-            self.output_port <<= self.final_sim_op(out_val)
+            self.output_port <<= None if out_val is None else self.final_sim_op(out_val)
     def generate_op(self, back_end: str) -> Tuple[str, int]:
         raise NotImplementedError
     def generate_final_op(self, back_end: str) -> Tuple[str, int]:
@@ -261,7 +270,7 @@ class nand_gate(NInputGate):
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
         return Number.NetValue(0) if partial_output == 0 else None
     def final_sim_op(self, output):
-        return output.invert(self.output_port.get_num_bits())
+        return _invert(output, self.output_port)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
@@ -295,7 +304,7 @@ class nor_gate(NInputGate):
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
         return partial_output if _covers_unknown(partial_output, unknown_input, self.output_port) else None
     def final_sim_op(self, output):
-        return output.invert(self.output_port.get_num_bits())
+        return _invert(output, self.output_port)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "|", back_end.get_operator_precedence("|", back_end.BINARY)
@@ -388,7 +397,7 @@ class not_gate(UnaryGate):
         input_val = _sim_value(input)
         if input_val is None or input_val.value is None:
             return None
-        return self.output_port.get_net_type().bits_to_net_value(~input_val.value)
+        return _invert(input_val, self.output_port)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "~", back_end.get_operator_precedence("~", back_end.UNARY)

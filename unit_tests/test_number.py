@@ -657,10 +657,10 @@ def test_sim_cast():
     test.simulation(Top, inspect.currentframe().f_code.co_name)
     assert len(checked) == 2 * 4 * 128
 
-def test_or_and_with_unknown_inputs():
+def test_bitwise_gates_with_unknown_inputs():
     """
     ORs and ANDs with some inputs being X. The result must never be known if it depends on the X input. For ORs, it must
-    be known if it doesn't.
+    be known if it doesn't. NORs and NANDs must be the inverse of these, and X when they are.
     """
     U1, U2, U3, S2, S3 = Unsigned(1), Unsigned(2), Unsigned(3), Signed(2), Signed(3)
     F12 = Number(length=3, signed=False, precision=2)
@@ -680,22 +680,36 @@ def test_or_and_with_unknown_inputs():
             self.ins = [[Wire(t) for t in types] for types in combinations]
             self.ors = [Wire() for _ in combinations]
             self.ands = [Wire() for _ in combinations]
-            for ins, or_out, and_out in zip(self.ins, self.ors, self.ands):
+            self.nors = [Wire() for _ in combinations]
+            self.nands = [Wire() for _ in combinations]
+            for ins, or_out, and_out, nor_out, nand_out in zip(self.ins, self.ors, self.ands, self.nors, self.nands):
                 or_out <<= or_gate(*ins)
                 and_out <<= and_gate(*ins)
+                nor_out <<= nor_gate(*ins)
+                nand_out <<= nand_gate(*ins)
 
         def simulate(self):
-            for types, ins, or_out, and_out in zip(combinations, self.ins, self.ors, self.ands):
+            def get_value(out):
+                value = out.sim_value
+                return None if value is None or value.value is None else (value.value, value.precision)
+
+            for types, ins, or_out, and_out, nor_out, nand_out in zip(combinations, self.ins, self.ors, self.ands, self.nors, self.nands):
                 results = {}
                 choices = [range(-1, len(all_values(t))) for t in types] # -1 stands for X
                 for choice in itertools.product(*choices):
                     for t, wire, idx in zip(types, ins, choice):
                         wire <<= None if idx < 0 else all_values(t)[idx]
                     yield 1
-                    results[choice] = tuple(
-                        None if out.sim_value is None or out.sim_value.value is None else (out.sim_value.value, out.sim_value.precision)
-                        for out in (or_out, and_out)
-                    )
+                    results[choice] = (get_value(or_out), get_value(and_out))
+                    for out, inverted_out in ((or_out, nor_out), (and_out, nand_out)):
+                        value, inverted = get_value(out), get_value(inverted_out)
+                        if value is None:
+                            assert inverted is None, f"{types} {choice}"
+                        else:
+                            max_sim_val = out.get_net_type().max_sim_val
+                            # For signed types ~x is -x-1, for unsigned ones, it's max-x
+                            expected = -value[0] - 1 if out.signed else max_sim_val - value[0]
+                            assert inverted == (expected, value[1]), f"{types} {choice}"
                 for choice, (or_result, and_result) in results.items():
                     completions = [results[c] for c in itertools.product(*(
                         range(len(all_values(t))) if idx < 0 else (idx,) for t, idx in zip(types, choice)
@@ -711,7 +725,7 @@ def test_or_and_with_unknown_inputs():
                 self.checked += 1
 
     # The gates of the library: this file has its own, logic-only ones
-    from silicon.gates import or_gate, and_gate
+    from silicon.gates import or_gate, and_gate, nor_gate, nand_gate
     Top.checked = 0
     with Netlist().elaborate() as netlist:
         top = Top()

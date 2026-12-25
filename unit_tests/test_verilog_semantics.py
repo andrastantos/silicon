@@ -189,8 +189,27 @@ def _(s): s.o <<= SelectOne(s.c, s.a, default_port=s.d)
 @case("fractional_selectfirst", {"c": logic, "d": logic, "a": F42, "b": SF53, "e": U(2)})
 def _(s): s.o <<= SelectFirst(s.c, s.a, s.d, s.b, default_port=s.e)
 
-# Operations on the bit-pattern of fractional numbers. Some of the test vectors are integers, which must get the right precision
 SF42 = Number(length=4, signed=True, precision=2)
+
+# Inverting gates
+@case("nand_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= nand_gate(s.a, s.b)
+@case("nand_signed", {"a": S(4), "b": S(8)})
+def _(s): s.o <<= nand_gate(s.a, s.b)
+@case("nand_mixed", {"a": U(4), "b": S(8)})
+def _(s): s.o <<= nand_gate(s.a, s.b)
+@case("nand_fract", {"a": SF42, "b": SF42})
+def _(s): s.o <<= nand_gate(s.a, s.b)
+@case("nor_wider", {"a": U(4), "b": U(8)})
+def _(s): s.o <<= nor_gate(s.a, s.b)
+@case("nor_signed", {"a": S(4), "b": S(8)})
+def _(s): s.o <<= nor_gate(s.a, s.b)
+@case("nor_mixed", {"a": U(4), "b": S(8)})
+def _(s): s.o <<= nor_gate(s.a, s.b)
+@case("nor_fract", {"a": SF42, "b": SF42})
+def _(s): s.o <<= nor_gate(s.a, s.b)
+
+# Operations on the bit-pattern of fractional numbers. Some of the test vectors are integers, which must get the right precision
 @case("fractional_not", {"a": F42})
 def _(s): s.o <<= ~s.a
 @case("fractional_signed_not", {"a": SF42})
