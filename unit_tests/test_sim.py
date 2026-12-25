@@ -8,6 +8,7 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import os
 import pytest
 
 def test_sim_gates():
@@ -259,6 +260,78 @@ def test_sim_vcd_end(ending, tmp_path):
         del expected[100]
         expected[200] = set()
     assert changes == expected
+
+@pytest.mark.parametrize("wait_for, expected", [
+    (lambda top: top.a, (10, 50, 90)),
+    (lambda top: (top.a, ), (10, 50, 90)),
+    (lambda top: top.p.x, (30, 70, 110)),
+    (lambda top: [top.b, top.p.y], (20, 40, 60, 80, 100, 120)),
+    (lambda top: top.p.get_all_member_junctions(add_self=True), (30, 40, 70, 80, 110, 120)),
+    (lambda top: (top.p, top.p.x, top.p), (30, 40, 70, 80, 110, 120)),
+    # Can only be iterated once
+    (lambda top: (port for port in (top.b, top.a)), (10, 20, 50, 60, 90, 100)),
+    # The same port, waited for in different ways
+    (lambda top: top.a if len(top.wakes) % 2 == 0 else (top.a, ), (10, 50, 90)),
+    # Different ports, one after the other
+    (lambda top: (top.a, top.b, top.p.x, top.p.y)[len(top.wakes) % 4], (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120)),
+    (lambda top: top.a if len(top.wakes) % 2 == 0 else 25, (10, 35, 50, 75, 90, 115)),
+])
+def test_sim_sensitivity_lists(wait_for, expected):
+    """
+    Wait for all kinds of things in a testbench
+    """
+    class Pair(Struct):
+        x = Unsigned(8)
+        y = Unsigned(8)
+
+    class Driver(Module):
+        a = Output(Unsigned(8))
+        b = Output(Unsigned(8))
+        p = Output(Pair)
+
+        def simulate(self):
+            for idx in range(3):
+                for port in (self.a, self.b, self.p.x, self.p.y):
+                    yield 10
+                    port <<= idx
+
+    class top(Module):
+        a = Output(Unsigned(8))
+        b = Output(Unsigned(8))
+        p = Output(Pair)
+
+        def body(self):
+            self.driver = Driver()
+            self.a <<= self.driver.a
+            self.b <<= self.driver.b
+            self.p <<= self.driver.p
+
+        def simulate(self):
+            self.wakes = []
+            while True:
+                self.wakes.append((yield wait_for(self)))
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert tuple(inst.wakes) == expected
+
+@pytest.mark.parametrize("bad_value", [None, 1.5, "ab", (1, 2)])
+def test_sim_bad_yield(bad_value):
+    class top(Module):
+        in_1 = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.out_1 <<= self.in_1
+
+        def simulate(self):
+            yield bad_value
+
+    with Netlist().elaborate() as netlist:
+        top()
+    with pytest.raises(SimulationException, match="can only yield"):
+        netlist.simulate(os.devnull)
 
 if __name__ == "__main__":
     #test_sim_gates()

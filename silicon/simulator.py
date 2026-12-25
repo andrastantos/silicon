@@ -38,7 +38,9 @@ class SimXNetState(object):
     A state object to be attached to each XNet in the system during simulation.
     """
     def __init__(self, sim_context: 'Simulator.SimulatorContext', parent_xnet: XNet):
-        self.listeners: Set[Generator] = set() # All the modules that registered to get call-backs on value-change of this port
+        # All the modules that registered to get call-backs on value-change of this port
+        # NOTE: never replace this set with another one, only change its content: it's cached in SimulatorContext.sensitivity_lists
+        self.listeners: Set[Generator] = set()
         net_type = parent_xnet.get_net_type()
         self.value: Any = net_type.get_unconnected_sim_value() if net_type is not None else None
         self.previous_value: Any = None # Previous value
@@ -49,9 +51,6 @@ class SimXNetState(object):
         self._last_changed_delta = None
         self._vcd_value_converter = None
         self.value_validator = net_type.validate_sim_value if net_type is not None else (lambda x, y: x)
-
-    def add_listener(self, listener: Generator) -> None:
-        self.listeners.add(listener)
 
     def is_edge(self) -> bool:
         """
@@ -111,22 +110,48 @@ class Simulator(object):
             next_trigger_time = now + yielded_value
             sim_context.schedule_generator(generator, next_trigger_time)
         else:
-            # for speed-up purposes, relax the checks and unroll some code:
-            # 1. Instead of checking for exact types, check simply for '_xnet' being an attribute
-            # 2. Don't double-check these, once for creating the tuple from a single value, then when iterating the same tuple
+            # Generators keep yielding the same few sensitivity lists, so we only look up the nets for each of them once.
+            # NOTE: the key must be the identity of the ports: comparing them would be a comparison in the simulated hardware.
             if is_junction_base(yielded_value):
-                xnet = sim_context.netlist.get_xnet_for_junction(yielded_value)
-                xnet.sim_state.add_listener(generator)
+                ports = yielded_value
+                key = id(yielded_value)
             else:
                 try:
-                    for port in yielded_value:
-                        for member_port in port.get_all_member_junctions(add_self=True):
-                            if member_port.is_composite():
-                                continue
-                            xnet = sim_context.netlist.get_xnet_for_junction(member_port)
-                            xnet.sim_state.add_listener(generator)
+                    ports = tuple(yielded_value)
                 except TypeError:
-                    raise SimulationException(f"The simulate method can only yield an integer, a Port or a sequence of Port objects. The type of the yielded value is {type(port)}", port)
+                    raise Simulator._invalid_yield(yielded_value)
+                key = tuple(map(id, ports))
+            try:
+                listener_sets = sim_context.sensitivity_lists[key][0]
+            except KeyError:
+                listener_sets = Simulator._get_listener_sets(ports, sim_context)
+                # Also store the ports: that makes sure that their ids don't get re-used
+                sim_context.sensitivity_lists[key] = (listener_sets, ports)
+            for listeners in listener_sets:
+                listeners.add(generator)
+
+    @staticmethod
+    def _invalid_yield(value: Any) -> SimulationException:
+        return SimulationException(f"The simulate method can only yield an integer, a Port or a sequence of Port objects. The type of the yielded value is {type(value)}")
+
+    @staticmethod
+    def _get_listener_sets(ports: Union['JunctionBase', Tuple['JunctionBase']], sim_context: 'SimulatorContext') -> Tuple[Set[Generator]]:
+        """
+        Returns the 'listeners' of all the nets that belong to a port, or to a sequence of ports (including the members of composites)
+        """
+        if is_junction_base(ports):
+            return (sim_context.netlist.get_xnet_for_junction(ports).sim_state.listeners, )
+        # Several ports can belong to the same net, but we need every net only once
+        sim_states = OrderedDict()
+        for port in ports:
+            if not is_junction_base(port):
+                raise Simulator._invalid_yield(port)
+            for member_port in port.get_all_member_junctions(add_self=True):
+                if member_port.is_composite():
+                    continue
+                sim_state = sim_context.netlist.get_xnet_for_junction(member_port).sim_state
+                sim_states[id(sim_state)] = sim_state
+        return tuple(sim_state.listeners for sim_state in sim_states.values())
 
     class Event(object):
         """
@@ -212,6 +237,7 @@ class Simulator(object):
             self.netlist = simulator.netlist # Cache the netlist object
             self._last_now = None
             self._delta = 0
+            self.sensitivity_lists: Dict[Union[int, Tuple[int]], Tuple] = {} # See Simulator._process_yield
 
         def _setup(self) -> None:
             """
