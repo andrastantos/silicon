@@ -267,16 +267,15 @@ class JunctionBase(object):
         return self._unary_op(gate, "__abs__")
 
     def __invert__(self) -> Any:
-        from .gates import not_gate as gate
-        context = Context.current()
-        if context == Context.simulation:
+        from .gates import not_gate as gate, _invert
+        from .number import is_number
+        if Context.current() == Context.simulation and is_number(self.get_net_type()):
+            # Values don't know their length, so they can't be inverted without knowing the type of the net
             my_val = self.sim_value
-            try:
-                return my_val.invert(self.get_num_bits())
-            except AttributeError:
-                return self._unary_op(gate, "__invert__")
-        else:
-            return self._unary_op(gate, "__invert__")
+            if my_val is None or my_val.value is None:
+                return None
+            return _invert(my_val, self)
+        return self._unary_op(gate, "__invert__")
 
 
     def __complex__(self) -> Any:

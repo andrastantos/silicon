@@ -692,6 +692,47 @@ def test_sim_cast():
     test.simulation(Top, inspect.currentframe().f_code.co_name)
     assert len(checked) == 2 * 4 * 128
 
+def test_sim_invert():
+    """
+    Inverting a net in a testbench must give the same result as inverting it in hardware
+    """
+    net_types = (
+        logic, Unsigned(4), Signed(4), Signed(1), Number(min_val=0, max_val=9), Number(min_val=-5, max_val=2),
+        Number(length=4, signed=False, precision=2), Number(length=4, signed=True, precision=2),
+    )
+    checked = []
+
+    class Top(Module):
+        def body(self):
+            self.ins = [Wire(t) for t in net_types]
+            self.outs = [Wire() for _ in net_types]
+            for i, o in zip(self.ins, self.outs):
+                o <<= ~i
+
+        def simulate(self):
+            for net_type, i, o in zip(net_types, self.ins, self.outs):
+                for value in range(net_type.min_sim_val, net_type.max_sim_val + 1):
+                    i <<= Number.NetValue(value, net_type.precision)
+                    yield 1
+                    inverted = ~i
+                    expected = -value - 1 if net_type.signed else (1 << net_type.length) - 1 - value
+                    assert (inverted.value, inverted.precision) == (expected, net_type.precision), f"{net_type} {value}"
+                    assert not inverted.is_different(o.sim_value), f"{net_type} {value}"
+                    # The result can be assigned to a net of the same type, if that uses the full range
+                    if net_type.min_val <= int(inverted) <= net_type.max_val:
+                        i <<= inverted
+                        yield 1
+                        assert not i.sim_value.is_different(inverted)
+                i <<= None
+                yield 1
+                assert ~i is None and o.sim_value is None
+                checked.append(net_type)
+
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(os.devnull)
+    assert len(checked) == len(net_types)
+
 def test_bitwise_gates_with_unknown_inputs():
     """
     ORs and ANDs with some inputs being X. The result must never be known if it depends on the X input. For ORs, it must
