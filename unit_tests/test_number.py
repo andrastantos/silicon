@@ -301,6 +301,33 @@ def test_additive_result_range(operation):
         assert result_type.precision == precision, names
         assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision), names
 
+@pytest.mark.parametrize("operation", ["SHL", "SHR"])
+def test_shift_result_range(operation):
+    """The type of a shift must cover the range of the possible results and nothing more. The binary point doesn't move."""
+    net_types = (
+        Number(length=4, signed=False),
+        Number(length=4, signed=True),
+        Number(min_val=2, max_val=5),
+        Number(min_val=-4, max_val=-2),
+        Number(length=4, signed=False, precision=2),
+        Number(length=4, signed=True, precision=2),
+        Number(min_val=1, max_val=2, precision=2),
+        Number(min_val=-4, max_val=-1, precision=2),
+    )
+    shift_types = (Number(min_val=0, max_val=3), Number(min_val=1, max_val=1), Number(min_val=1, max_val=3), Number(min_val=3, max_val=3))
+    for net_type in net_types:
+        for shift_type in shift_types:
+            result_type = net_type.result_type((net_type, shift_type), operation)
+            values = tuple(
+                value << shift if operation == "SHL" else value >> shift
+                for value in range(net_type.min_sim_val, net_type.max_sim_val + 1)
+                for shift in range(shift_type.min_val, shift_type.max_val + 1)
+            )
+            precision = net_type.precision
+            names = f"{operation} {net_type.__name__} {shift_type.__name__}"
+            assert result_type.precision == precision, names
+            assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision), names
+
 def test_closure():
     class top(Module):
         uout11 = Output(Unsigned(length=1))

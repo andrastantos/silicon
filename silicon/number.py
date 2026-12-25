@@ -1343,19 +1343,14 @@ class Number(NetTypeFactory):
                 if net_types[1].precision != 0:
                     raise SyntaxErrorException("Shift amount must be integer")
 
-                if net_types[0].min_val > 0:
-                    min_val = net_types[0].min_val << net_types[1].min_val
-                else:
-                    min_val = net_types[0].min_val << net_types[1].max_val
+                # The binary point doesn't move, just as for right-shifts. The lowest net_types[1].min_val fractional bits of the
+                # result are always 0, but removing them from the type would need a different shift amount in the RTL.
+                precision = net_types[0].precision
+                net_min, net_max = scaled_range(net_types[0], precision)
+                min_sim_val = net_min << (net_types[1].min_val if net_min > 0 else net_types[1].max_val)
+                max_sim_val = net_max << (net_types[1].max_val if net_max > 0 else net_types[1].min_val)
 
-                if net_types[0].max_val > 0:
-                    max_val = net_types[0].max_val << net_types[1].max_val
-                else:
-                    max_val = net_types[0].max_val << net_types[1].min_val
-
-                precision = max(net_types[0].precision - net_types[1].min_val, 0)
-
-                return Number(max_val=max_val, min_val=min_val, precision=precision)
+                return Number(max_val=max_sim_val >> precision, min_val=min_sim_val >> precision, precision=precision)
             elif operation == "SHR":
                 assert len(net_types) == 2
                 check_all_types_valid()

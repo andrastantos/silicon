@@ -226,6 +226,20 @@ def _(s): s.o <<= s.a * F53(1.125)
 @case("fractional_const_select", {"c": logic, "a": F53})
 def _(s): s.o <<= Select(s.c, s.a, F42(1.5))
 
+# Shifts of fractional numbers: the binary point stays where it is
+@case("fractional_shl", {"a": F42})
+def _(s): s.o <<= s.a << 1
+@case("fractional_signed_shl", {"a": SF42})
+def _(s): s.o <<= s.a << 3
+@case("fractional_variable_shl", {"a": SF42, "n": U(2)})
+def _(s): s.o <<= s.a << s.n
+@case("fractional_shl_add", {"a": F42, "b": F53})
+def _(s): s.o <<= (s.a << 1) + s.b
+@case("fractional_shr", {"a": F42})
+def _(s): s.o <<= s.a >> 1
+@case("fractional_variable_shr", {"a": SF42, "n": U(2)})
+def _(s): s.o <<= s.a >> s.n
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
