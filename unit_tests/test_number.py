@@ -23,6 +23,7 @@ from test_utils import *
 import inspect
 import itertools
 import os
+import pytest
 
 class and_gate(Module):
     in_a = Input(logic)
@@ -649,6 +650,20 @@ def test_type_cache():
             assert Unsigned(3).__name__ == "Unsigned(3)"
     finally:
         Number.instances = saved_instances
+
+def test_too_much_precision():
+    """
+    All bits can be fractional, except for the sign bit. Anything more than that isn't supported
+    """
+    for length, signed, precision in ((4, False, 4), (1, False, 1), (4, True, 3), (1, True, 0)):
+        net_type = Number(length=length, signed=signed, precision=precision)
+        assert (net_type.length, net_type.signed, net_type.precision) == (length, signed, precision)
+    for length, signed, precision in ((2, False, 4), (1, False, 2), (2, True, 4), (4, True, 4), (1, True, 1)):
+        with pytest.raises(SyntaxErrorException) as exc_info:
+            Number(length=length, signed=signed, precision=precision)
+        message = " ".join(str(exc_info.value).split())
+        assert "can't have more fractional bits than their length" in message
+        assert f"length is {length}, precision is {precision}" in message
 
 def test_sim_cast():
     """Casts in simulation must return what the same cast does in hardware, whether the value is a number or a net"""

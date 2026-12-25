@@ -80,6 +80,11 @@ class Number(NetTypeFactory):
                 kwargs["int_length"] = kwargs["length"] - kwargs["precision"]
                 if kwargs["signed"] is None:
                     raise SyntaxErrorException("For Number objects if length is specified, signed must be specified as well")
+                if kwargs["int_length"] < (1 if kwargs["signed"] else 0):
+                    raise SyntaxErrorException(
+                        f"Number types can't have more fractional bits than their length{', not counting the sign bit' if kwargs['signed'] else ''}: "
+                        f"length is {kwargs['length']}, precision is {kwargs['precision']}"
+                    )
                 if kwargs["signed"]:
                     len_max_val = 2 ** (kwargs["int_length"] - 1) - 1
                     len_min_val = -(2 ** (kwargs["int_length"] - 1))
