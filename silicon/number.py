@@ -1313,18 +1313,16 @@ class Number(NetTypeFactory):
                 for net_type in net_types:
                     if net_type is None:
                         continue
-                    max_val = max(
+                    # The extremes of the product are always products of the extremes. Both limits must be computed from the
+                    # *previous* range, so make sure we don't update one before we're done with the other.
+                    corners = (
                         max_val * net_type.max_val,
                         max_val * net_type.min_val,
                         min_val * net_type.max_val,
                         min_val * net_type.min_val
                     )
-                    min_val = min(
-                        max_val * net_type.max_val,
-                        max_val * net_type.min_val,
-                        min_val * net_type.max_val,
-                        min_val * net_type.min_val
-                    )
+                    max_val = max(corners)
+                    min_val = min(corners)
                 return Number(max_val=max_val, min_val=min_val, precision=prod(n.precision for n in net_types))
             elif operation == "SHL":
                 assert len(net_types) == 2

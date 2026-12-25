@@ -229,6 +229,26 @@ def test_binary_ops():
             self.ursh_out <<= self.uin1 >> self.uin1
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
+@pytest.mark.parametrize("ranges", [
+    ((-8, 7), (-8, 7)),
+    ((-8, 7), (0, 15)),
+    ((0, 15), (-8, 7)),
+    ((0, 15), (0, 15)),
+    ((-8, -3), (-5, -2)),
+    ((-8, -3), (2, 5)),
+    ((3, 6), (2, 5)),
+    ((-8, 7), (-8, 7), (-8, 7)),
+    ((-8, 7), (-3, 2), (1, 5)),
+])
+def test_product_range(ranges):
+    """The type of a product must cover the range of the possible results, and nothing more"""
+    from itertools import product
+    from math import prod
+    net_types = tuple(Number(min_val=min_val, max_val=max_val) for min_val, max_val in ranges)
+    result_type = net_types[0].result_type(net_types, "PROD")
+    values = tuple(prod(v) for v in product(*(range(min_val, max_val + 1) for min_val, max_val in ranges)))
+    assert (result_type.min_val, result_type.max_val) == (min(values), max(values))
+
 def test_closure():
     class top(Module):
         uout11 = Output(Unsigned(length=1))

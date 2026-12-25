@@ -122,6 +122,14 @@ def _(s):
 @case("fractional_signed_add", {"a": Number(length=6, signed=True, precision=2), "b": Number(length=6, signed=True, precision=0)})
 def _(s): s.o <<= s.a + s.b
 
+# Signed products: the type of the result is exactly as wide as the range of the product
+@case("signed_mul", {"a": S(4), "b": S(4)})
+def _(s): s.o <<= s.a * s.b
+@case("signed_unsigned_mul", {"a": S(4), "b": U(8)})
+def _(s): s.o <<= s.a * s.b
+@case("signed_mul3", {"a": S(4), "b": S(4), "c": S(4)})
+def _(s): s.o <<= s.a * s.b * s.c
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
