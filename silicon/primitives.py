@@ -4,11 +4,11 @@ from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
 from collections import OrderedDict
-from .utils import ScopedAttr, get_common_net_type
-from .number import NumberMeta, logic
+from .utils import ScopedAttr, get_common_net_type, adjust_precision
+from .number import NumberMeta, logic, is_number
 from .utils import TSimEvent, is_module
 from .sil_enum import is_enum
-from .gates import get_operand_expression, _is_signed
+from .gates import get_operand_expression, restore_operand_sign, _is_signed
 
 
 def _output_context(output_port: Junction) -> Tuple[Optional[int], bool]:
@@ -16,6 +16,26 @@ def _output_context(output_port: Junction) -> Tuple[Optional[int], bool]:
     if not output_port.is_specialized():
         return None, False
     return output_port.get_num_bits(), _is_signed(output_port)
+
+
+def _get_value_expression(
+    port: Junction,
+    back_end: 'BackEnd',
+    target_namespace: Module,
+    default_type: Optional['NetType'],
+    outer_precedence: Optional[int],
+    output_port: Junction
+) -> Tuple[str, int]:
+    """
+    Returns the expression for a value that is assigned or selected into 'output_port', adjusted to the width, signedness and
+    precision of it. Verilog knows nothing about precision: it would align the least significant bits, not the binary points.
+    """
+    context_bits, context_signed = _output_context(output_port)
+    operand, precedence = get_operand_expression(port, back_end, target_namespace, default_type, outer_precedence, context_bits, context_signed)
+    if not all(p.is_specialized() and is_number(p.get_net_type()) for p in (port, output_port)):
+        return operand, precedence
+    expression, precedence = adjust_precision(port, operand, precedence, output_port.precision, back_end)
+    return restore_operand_sign(port, operand, expression, precedence, back_end, context_signed)
 
 
 def _zero(output_port: Junction) -> str:
@@ -144,10 +164,10 @@ class Select(Module):
 
         for selector_idx in sorted(value_ports.keys()):
             value_port = value_ports[selector_idx]
-            value_expression, _ = get_operand_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), None, *_output_context(output_port))
+            value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
             ret_val += f"\t\t{selector_type.length}'d{selector_idx}: {output_name} = {value_expression};\n"
         if self.has_default():
-            default_expression, _ = get_operand_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), None, *_output_context(output_port))
+            default_expression, _ = _get_value_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
             ret_val += f"\t\tdefault: {output_name} = {default_expression};\n"
         else:
             ret_val += f"\t\tdefault: {output_name} = {output_type.get_unconnected_value(back_end)};\n"
@@ -162,7 +182,6 @@ class Select(Module):
 
         ret_val = ""
         zero = _zero(output_port)
-        value_context = _output_context(output_port)
         final_precedence = back_end.get_operator_precedence("?:",None)
         op_precedence = back_end.get_operator_precedence("?:",None)
         eq_precedence = back_end.get_operator_precedence("==",None)
@@ -171,8 +190,8 @@ class Select(Module):
         if len(value_ports) == 2 and self.selector_port.get_net_type().length == 1:
             # The selector is a condition here, which Verilog evaluates at its own width
             selector_expression, _ = self.selector_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), eq_precedence)
-            false_expression, _ = get_operand_expression(value_ports[0], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *value_context)
-            true_expression,  _ = get_operand_expression(value_ports[1], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *value_context)
+            false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{selector_expression} ? {true_expression} : {false_expression}"
         else:
             # The selector is compared against an unsized (32-bit) index
@@ -183,7 +202,7 @@ class Select(Module):
                     final_precedence = back_end.get_operator_precedence("|",False)
                 first = False
                 value_port = value_ports[selector_idx]
-                value_expression, _ = get_operand_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *value_context)
+                value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
                 ret_val += f"({selector_expression} == {selector_idx} ? {value_expression} : {zero})"
             # We don't add the default expression, because that's not the right thing to do: we would have to guard it with an 'else' clause, but that doesn't really exist in a series of and-or gates
             #default_expression, _ = self.default_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
@@ -369,7 +388,6 @@ class SelectOne(_SelectOneHot):
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         zero = _zero(output_port)
-        value_context = _output_context(output_port)
         # We have to be careful here: we do a bunch of or-s, and selects to 0. That works with bit-vectors, but doesn't work
         # with enums: those need a type-conversion.
         # TODO: this is a really hacky way to solve the problem, but the issue is that the type-conversion happens *for this partuclar primitive*
@@ -379,7 +397,7 @@ class SelectOne(_SelectOneHot):
         prefix = "\n\t" if len(selector_to_value_map) >= self.outline_limit else ""
         for selector, value in selector_to_value_map.items():
             selector_expression, _ = selector.get_rhs_expression(back_end, target_namespace, None, op_precedence)
-            value_expression, _ = get_operand_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *value_context)
+            value_expression, _ = _get_value_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({selector_expression} ? {value_expression} : {zero}) | "
         assert default_member is None or default_member.is_specialized()
         if default_member is not None:
@@ -391,7 +409,7 @@ class SelectOne(_SelectOneHot):
             # delete the last '&'
             assert default_selector[-3:] == " | "
             default_selector = default_selector[:-3]
-            default_expression, _ = get_operand_expression(default_member, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *value_context)
+            default_expression, _ = _get_value_expression(default_member, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({default_selector} ? {zero} : {default_expression})"
         else:
             assert ret_val[-2:] == "| "
@@ -467,9 +485,9 @@ class SelectFirst(_SelectOneHot):
             except:
                 raise SyntaxErrorException(f"SelectFirst is missing input value for index {idx}")
             selector_expression, _ = selector.get_rhs_expression(back_end, target_namespace, None, op_precedence)
-            value_expression, _ = get_operand_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *_output_context(self.output_port))
+            value_expression, _ = _get_value_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, self.output_port)
             ret_val += f"{selector_expression} ? {value_expression} : "
-        default_expression, _ = get_operand_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, *_output_context(self.output_port))
+        default_expression, _ = _get_value_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, self.output_port)
         ret_val += default_expression
         return ret_val, op_precedence
 
@@ -634,7 +652,7 @@ class GenericReg(GenericModule):
         output_name = output_port.get_lhs_name(back_end, target_namespace)
         assert output_name is not None
         clk, _ = self.clock_port.get_rhs_expression(back_end, target_namespace, None, back_end.get_operator_precedence("()")) # Get parenthesis around the expression if it's anything complex
-        input_expression, input_precedence = get_operand_expression(input_port, back_end, target_namespace, None, None, *_output_context(output_port))
+        input_expression, input_precedence = _get_value_expression(input_port, back_end, target_namespace, None, None, output_port)
         if (self.clk_edge == EdgeType.Negative):
             edge = "negedge"
         elif (self.clk_edge == EdgeType.Positive):
@@ -652,7 +670,7 @@ class GenericReg(GenericModule):
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = get_operand_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), *_output_context(output_port))
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))
@@ -858,14 +876,14 @@ class GenericLatch(GenericModule):
         # Test the enable on its own, not with '== level': that comparison sizes its operands to 32 bits, so '(~clk) == 1'
         # is never true ('~' inverts the zero-extended bits as well). The condition of an 'if' is evaluated at its own width.
         latch_test = latch if self.latch_level else f"!{latch}"
-        input_expression, input_precedence = get_operand_expression(input_port, back_end, target_namespace, None, None, *_output_context(output_port))
+        input_expression, input_precedence = _get_value_expression(input_port, back_end, target_namespace, None, None, output_port)
         if not self.reset_port.has_driver():
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("<="))
             ret_val = f"{always} if ({latch_test}) {output_name} = {input_expression};\n"
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = get_operand_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), *_output_context(output_port))
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))

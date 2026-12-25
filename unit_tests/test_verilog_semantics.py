@@ -164,6 +164,31 @@ def _(s): s.o <<= s.a < s.b
 @case("fractional_unsigned_signed_eq", {"a": U(2), "b": Number(length=3, signed=True, precision=1)})
 def _(s): s.o <<= s.a == s.b
 
+# Selects between values of different precision: the binary points must be aligned
+F42 = Number(length=4, signed=False, precision=2)
+F53 = Number(length=5, signed=False, precision=3)
+SF53 = Number(length=5, signed=True, precision=3)
+@case("fractional_select2", {"c": logic, "a": F42, "b": F53})
+def _(s): s.o <<= Select(s.c, s.a, s.b)
+@case("fractional_select2_mixed_sign", {"c": logic, "a": F42, "b": SF53, "m": Number(length=8, signed=True, precision=3)})
+def _(s): s.o <<= Select(s.c, s.a, s.b) + s.m
+@case("fractional_select2_sum", {"c": logic, "a": F42, "b": F42, "d": F53})
+def _(s): s.o <<= Select(s.c, s.a + s.b, s.d)
+@case("fractional_select2_const", {"c": logic, "a": F53})
+def _(s): s.o <<= Select(s.c, s.a, 1)
+@case("fractional_select3", {"sel": Number(min_val=0, max_val=2), "a": F42, "b": SF53, "c": U(2)})
+def _(s): s.o <<= Select(s.sel, s.a, s.b, s.c)
+@case("fractional_select4", {"sel": U(2), "a": F42, "b": SF53, "c": U(2), "d": F42})
+def _(s): s.o <<= Select(s.sel, s.a, s.b, s.c, s.d)
+@case("fractional_select_default", {"sel": U(2), "a": F42, "b": F53, "d": U(2)})
+def _(s): s.o <<= Select(s.sel, s.a, s.b, default_port=s.d)
+@case("fractional_selectone", {"c": logic, "a": F42, "b": SF53})
+def _(s): s.o <<= SelectOne(s.c, s.a, ~s.c, s.b)
+@case("fractional_selectone_default", {"c": logic, "a": F53, "d": U(2)})
+def _(s): s.o <<= SelectOne(s.c, s.a, default_port=s.d)
+@case("fractional_selectfirst", {"c": logic, "d": logic, "a": F42, "b": SF53, "e": U(2)})
+def _(s): s.o <<= SelectFirst(s.c, s.a, s.d, s.b, default_port=s.e)
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
@@ -297,6 +322,64 @@ def test_verilog_matches_simulation(name: str):
             if act[o] is None or (exp[o] & mask) != (act[o] & mask):
                 mismatches.append(f"{vector}: Silicon {o}={exp[o] & mask}, Verilog {o}={act[o]}")
     assert not mismatches, f"{len(mismatches)} of {len(vectors)} vectors differ (see {sv_file}):\n" + "\n".join(mismatches[:5])
+
+
+@requires_iverilog
+@pytest.mark.parametrize("precision", [0, 2, 3, 4])
+def test_fractional_reset_value(precision):
+    """The reset value of a register can have a different precision than the register itself"""
+    value = 1.5 if precision > 0 else 1
+    reset_type = Number(length=precision + 2, signed=False, precision=precision)
+
+    class ResetTop(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        d = Input(F53)
+        r = Input(reset_type)
+        q = Output(F53)
+
+        def body(self):
+            self.q <<= Reg(self.d, reset_value_port=self.r)
+
+    work_dir = OUTPUT_DIR / f"fractional_reset_value_{precision}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    silicon_results = []
+    class SimTop(ResetTop):
+        def simulate(self):
+            for rst in (1, 0):
+                self.clk <<= 0
+                self.rst <<= rst
+                self.d <<= 2.625
+                self.r <<= value
+                yield 10
+                self.clk <<= 1
+                yield 10
+                silicon_results.append(raw_bits(self.q.sim_value, 3))
+
+    with Netlist().elaborate() as netlist:
+        SimTop()
+    netlist.simulate(str(work_dir / "ResetTop.vcd"))
+
+    sv_file = work_dir / "ResetTop.sv"
+    with Netlist().elaborate() as netlist:
+        ResetTop()
+    netlist.generate(SystemVerilog(), file_names=str(sv_file))
+    lines = ["module tb;", f"  logic clk, rst; logic [4:0] d, q; logic [{precision + 1}:0] r;"]
+    lines += ["  ResetTop dut(.clk(clk), .rst(rst), .d(d), .r(r), .q(q));", "  initial begin"]
+    for rst in (1, 0):
+        lines.append(f"    clk = 0; rst = {rst}; d = 5'd21; r = {raw_bits(value, precision)}; #10; clk = 1; #10;")
+        lines.append('    $display("%0d", q);')
+    lines += ["  end", "endmodule"]
+    tb_file = work_dir / "ResetTop_tb.sv"
+    tb_file.write_text("\n".join(lines) + "\n")
+    vvp_file = work_dir / "ResetTop.vvp"
+    subprocess.run(["iverilog", "-g2012", "-o", str(vvp_file), str(tb_file), str(sv_file)], check=True)
+    output = subprocess.run(["vvp", "-n", str(vvp_file)], capture_output=True, text=True, check=True).stdout
+
+    expected = [raw_bits(value, 3), 21]
+    assert silicon_results == expected
+    assert [int(l) for l in output.split()] == expected
 
 
 @requires_iverilog

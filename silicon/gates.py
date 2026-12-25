@@ -72,6 +72,19 @@ def get_operand_expression(
         return expression, 0
     return back_end.wrap_expression(expression, precedence, outer_precedence)
 
+def restore_operand_sign(port: 'Junction', operand: str, adjusted: str, precedence: int, back_end: 'BackEnd', context_signed: bool) -> Tuple[str, int]:
+    """
+    Makes sure that an operand ('operand', as returned by get_operand_expression) of a signed operation stays signed after
+    its precision got adjusted (to 'adjusted').
+
+    Padding the fractional bits is a concatenation, which is unsigned. adjust_precision restores the sign of signed ports, but
+    doesn't know about unsigned ones that were made signed for the sake of the operation. Without the cast, the whole operation
+    would become unsigned.
+    """
+    if context_signed and not _is_signed(port) and adjusted != operand:
+        return back_end.signed_cast(adjusted), 0
+    return adjusted, precedence
+
 
 class Gate(Module):
     output_port = Output()
@@ -136,12 +149,7 @@ class Gate(Module):
         """
         operand, precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), outer_precedence, context_bits, context_signed)
         expression, precedence = self.adjust_fractional(input, operand, precedence, back_end)
-        # Padding the fractional bits is a concatenation, which is unsigned. adjust_precision restores the sign of signed
-        # inputs, but doesn't know about unsigned ones that were made signed for the sake of the operation. Without the cast,
-        # the whole operation would become unsigned.
-        if context_signed and not _is_signed(input) and expression != operand:
-            return back_end.signed_cast(expression), 0
-        return expression, precedence
+        return restore_operand_sign(input, operand, expression, precedence, back_end, context_signed)
 
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
         raise SyntaxErrorException(f"Gates don't support 'outlining'.")
