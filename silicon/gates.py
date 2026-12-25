@@ -122,6 +122,27 @@ class Gate(Module):
         signed = any(_is_signed(p) for p in ports)
         return bits, signed
 
+    def get_adjusted_operand_expression(
+        self,
+        input: 'Junction',
+        back_end: 'BackEnd',
+        target_namespace: Module,
+        outer_precedence: Optional[int],
+        context_bits: Optional[int],
+        context_signed: bool
+    ) -> Tuple[str, int]:
+        """
+        Returns the expression for an input, adjusted to the width, signedness and precision of the operation
+        """
+        operand, precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), outer_precedence, context_bits, context_signed)
+        expression, precedence = self.adjust_fractional(input, operand, precedence, back_end)
+        # Padding the fractional bits is a concatenation, which is unsigned. adjust_precision restores the sign of signed
+        # inputs, but doesn't know about unsigned ones that were made signed for the sake of the operation. Without the cast,
+        # the whole operation would become unsigned.
+        if context_signed and not _is_signed(input) and expression != operand:
+            return back_end.signed_cast(expression), 0
+        return expression, precedence
+
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
         raise SyntaxErrorException(f"Gates don't support 'outlining'.")
 
@@ -186,8 +207,7 @@ class NInputGate(Gate):
             if not first:
                 ret_val += f" {op} "
             first = False
-            input_expression, input_precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
-            input_expression, _ = self.adjust_fractional(input, input_expression, input_precedence, back_end)
+            input_expression, _ = self.get_adjusted_operand_expression(input, back_end, target_namespace, op_precedence, context_bits, context_signed)
             ret_val += input_expression
         final_op, final_precedence = self.generate_final_op(back_end)
         if final_op is not None:
@@ -494,8 +514,7 @@ class BinaryGate(Gate):
                 ret_val += f" {op} "
             first = False
             context_bits, context_signed = self.get_input_operand_context(idx)
-            input_expression, input_precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
-            input_expression, _ = self.adjust_fractional(input, input_expression, input_precedence, back_end)
+            input_expression, _ = self.get_adjusted_operand_expression(input, back_end, target_namespace, op_precedence, context_bits, context_signed)
             ret_val += input_expression
         return ret_val, op_precedence
     def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:

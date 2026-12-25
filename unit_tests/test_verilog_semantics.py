@@ -150,6 +150,20 @@ def _(s): s.o <<= s.a - s.b
 @case("fractional_neg", {"a": Number(length=4, signed=False, precision=2)})
 def _(s): s.o <<= -s.a
 
+# Unsigned operands with fewer fractional bits than a signed one: these are both padded and made signed
+@case("fractional_unsigned_signed_add", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= s.a + s.b
+@case("fractional_signed_unsigned_add", {"a": Number(length=5, signed=True, precision=3), "b": Number(length=4, signed=False, precision=2)})
+def _(s): s.o <<= s.a + s.b
+@case("fractional_unsigned_signed_sub", {"a": U(4), "b": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= s.a - s.b
+@case("fractional_nested_signed_add", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=4, signed=False, precision=2), "c": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= (s.a + s.b) + s.c
+@case("fractional_unsigned_signed_lt", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= s.a < s.b
+@case("fractional_unsigned_signed_eq", {"a": U(2), "b": Number(length=3, signed=True, precision=1)})
+def _(s): s.o <<= s.a == s.b
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
