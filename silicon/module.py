@@ -626,7 +626,7 @@ class Module(object):
                 (self._construct_args, self._construct_kwargs) = fill_arg_names(self._true_module.construct, args, kwargs)
                 with self.netlist.set_current_scope(self._true_module):
                     with Module.Context(self):
-                        self.call_and_trace(True, self._true_module.construct, *self._construct_args, **self._construct_kwargs)
+                        self.call_and_trace(True, False, self._true_module.construct, *self._construct_args, **self._construct_kwargs)
                 for port in self.get_ports().values():
                     if port._auto:
                         port.find_cadidates()
@@ -978,40 +978,41 @@ class Module(object):
 
         def trace_call(self, fn: Callable, *args, **kwargs) -> Any:
             """
-            Calls 'fn' and collects all wires and modules in its local variables. Can only be used from within 'call_and_trace'.
+            Calls 'fn' and collects the local variables of all functions called. Can only be used from within 'call_and_trace'.
             """
-            ret_val, func_name, local_variables = Tracer.call(fn, *args, **kwargs)
-            for local_name, local_value in sorted(local_variables.items()):
-                if local_name == "self":
-                    continue
-                if is_junction_base(local_value):
-                    self.tracer_local_wires[(func_name, local_name)] = local_value
-                elif is_module(local_value):
-                    self.tracer_local_modules[(func_name, local_name)] = local_value
+            ret_val, local_variables = Tracer.call(fn, *args, **kwargs)
+            self.traced_local_variables += local_variables
             return ret_val
 
-        def call_and_trace(self, do_trace: bool, fn: Callable , *args, **kwargs):
+        def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
             old_attr_list = set(dir(self._true_module))
-            self.tracer_local_wires = dict() # This will get populated by 'trace_call' with all the local wires that need registering
-            self.tracer_local_modules = dict() # This will get populated by 'trace_call' with all the local modules that need registering
+            self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of local variables for each function called
 
             if do_trace:
                 self.trace_call(fn, *args, **kwargs)
             else:
                 fn(*args, **kwargs)
 
-            for (func_name, local_name), local_wire in self.tracer_local_wires.items():
-                # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
-                #       There are not accounted for at the moment as even though they get registered, they are
-                #       not picked up during XNet naming.
-                #print(f"registering local wire '{local_name}': {hex(id(local_wire))} of type {type(local_wire)}")
-                scope_table.add_soft_symbol(local_wire, local_name)
-            for (func_name, local_name), local_module in self.tracer_local_modules.items():
-                scope_table.add_soft_symbol(local_module, local_name)
-            # We don't need these anymore, so de-clutter the namespace a little.
-            delattr(self, "tracer_local_wires")
-            delattr(self, "tracer_local_modules")
+            def has_name(obj: Any) -> bool:
+                # Members of composites are named after the composite they are in
+                return len(scope_table.get_names(obj)) > 0 or (is_junction(obj) and obj.is_member())
+
+            def register_local_variables(local_variables: Dict[str, Any], add_aliases: bool) -> None:
+                symbols = tuple(
+                    (local_name, local_value) for local_name, local_value in local_variables.items()
+                    # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
+                    #       There are not accounted for at the moment as even though they get registered, they are
+                    #       not picked up during XNet naming.
+                    if local_name != "self" and (is_junction_base(local_value) or is_module(local_value)) and
+                        (add_aliases or not has_name(local_value))
+                )
+                for local_name, local_value in symbols:
+                    scope_table.add_soft_symbol(local_value, local_name)
+
+            # The local variables of 'body' itself always count
+            if is_body and len(self.traced_local_variables) > 0:
+                register_local_variables(self.traced_local_variables.pop(0), add_aliases=True)
             # Look through all the attributes and register them, if needed.
             for attr_name in dir(self._true_module):
                 if attr_name in old_attr_list:
@@ -1025,6 +1026,12 @@ class Module(object):
                     scope_table.add_hard_symbol(attr_value, attr_name)
                 elif is_module(attr_value):
                     scope_table.add_hard_symbol(attr_value, attr_name)
+            # In all other functions, only name things that don't have a name yet. For example, whatever they return usually has a name in the
+            # caller, and the ports created in 'construct' are named by their attributes.
+            for local_variables in self.traced_local_variables:
+                register_local_variables(local_variables, add_aliases=False)
+            # We don't need this anymore, so de-clutter the namespace a little.
+            delattr(self, "traced_local_variables")
 
         def _elaborate(self, trace: bool) -> None:
             # Recursively go through each new node, add it to the netlist and call its body (which most likely will create more new nodes).
@@ -1047,7 +1054,7 @@ class Module(object):
             with ScopedAttr(self, "setattr__impl", self._setattr__elaboration):
                 with self.netlist.set_current_scope(self._true_module):
                     with Module.Context(self):
-                        self.call_and_trace(trace, self._true_module.body)
+                        self.call_and_trace(trace, True, self._true_module.body)
                     # Finish ordering sub-modules:
                     for sub_module in self._unordered_sub_modules:
                         self._sub_modules.append(sub_module)
