@@ -316,19 +316,11 @@ class Simulator(object):
             return self.now
 
         def _done(self):
-            now = self.now
-            for xnet in self.simulator.netlist.xnets:
-                try:
-                    xnet.record_change(now)
-                except:
-                    # If we can't record the last change, simply leave it as-is
-                    pass
-                # It's very annoying that simulation asserts clear up the simulation state before raising the exception. So for now, keep it around
-                #xnet.sim_state = None
+            # It's very annoying that simulation asserts clear up the simulation state before raising the exception.
+            # So for now, keep xnet.sim_state around
             if self.vcd_writer is not None:
-                self.vcd_writer.close()
-
-
+                # All value changes are already recorded. What's missing is the end of the simulation, if nothing changed at that time.
+                self.vcd_writer.close(self.now)
 
     def __init__(self, netlist: Netlist, vcd_file: Union[IO,str], timescale='1ns'):
         self.timeline: List['Simulator.Event'] = []

@@ -8,6 +8,7 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import pytest
 
 def test_sim_gates():
     class top(Module):
@@ -210,6 +211,54 @@ def test_sim_concat():
             pass
 
     test.simulation(top, inspect.currentframe().f_code.co_name)
+
+@pytest.mark.parametrize("ending", ["quiet", "change", "assert", "end_time"])
+def test_sim_vcd_end(ending, tmp_path):
+    """
+    The VCD file must last until the end of the simulation, even if nothing changes at that time
+    """
+    class top(Module):
+        in_1 = Input(Unsigned(4))
+        out_1 = Output(Unsigned(4))
+
+        def body(self):
+            self.out_1 <<= self.in_1
+
+        def simulate(self):
+            self.in_1 <<= 3
+            yield 10
+            self.in_1 <<= 5
+            yield 90
+            if ending == "change":
+                self.in_1 <<= 6
+            assert ending != "assert", "Failing on purpose"
+            if ending == "end_time":
+                while True:
+                    yield 50
+
+    vcd_file = tmp_path / "test.vcd"
+    with Netlist().elaborate() as netlist:
+        top()
+    if ending == "assert":
+        with pytest.raises(AssertionError, match="Failing on purpose"):
+            netlist.simulate(vcd_file)
+    else:
+        netlist.simulate(vcd_file, end_time=200 if ending == "end_time" else None)
+
+    # Collect the values recorded at each timestamp
+    changes = {}
+    for line in vcd_file.read_text().split("$enddefinitions $end")[1].splitlines():
+        if line.startswith("#"):
+            now = int(line[1:])
+            assert now not in changes
+            changes[now] = set()
+        elif line.startswith("b"):
+            changes[now].add(int(line[1:].split()[0], 2))
+    expected = {0: {3}, 10: {5}, 100: {6} if ending == "change" else set()}
+    if ending == "end_time":
+        del expected[100]
+        expected[200] = set()
+    assert changes == expected
 
 if __name__ == "__main__":
     #test_sim_gates()
