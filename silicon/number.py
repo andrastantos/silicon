@@ -1249,6 +1249,16 @@ class Number(NetTypeFactory):
                 if any(net_type is None for net_type in net_types):
                     raise SyntaxErrorException("Can't determine union type unless all input types are specified")
 
+            def scaled_range(net_type, precision):
+                """
+                Returns the limits of a type as integers with 'precision' fractional bits.
+
+                Arithmetic on ranges must use these instead of min_val and max_val: those are integers, so for a fractional
+                type, the largest value (3.75 for example) is greater than max_val (which would be 3).
+                """
+                shift = precision - net_type.precision
+                return net_type.min_sim_val << shift, net_type.max_sim_val << shift
+
             assert len(net_types) > 0
             for net_type in net_types:
                 if net_type is not None and not issubclass(net_type, Number.Instance):
@@ -1293,24 +1303,25 @@ class Number(NetTypeFactory):
                 #print(f"------ returning {ret_val} for inputs: " + ",".join(str(net_type) for net_type in net_types))
                 return ret_val
             elif operation == "SUM":
-                max_val = 0
-                min_val = 0
+                precision = max(n.precision for n in net_types)
+                max_sim_val = 0
+                min_sim_val = 0
                 for net_type in net_types:
                     if net_type is None:
                         continue
-                    max_val = max_val + net_type.max_val
-                    min_val = min_val + net_type.min_val
-                return Number(max_val=max_val, min_val=min_val, precision=max(n.precision for n in net_types))
+                    net_min, net_max = scaled_range(net_type, precision)
+                    max_sim_val += net_max
+                    min_sim_val += net_min
+                return Number(max_val=max_sim_val >> precision, min_val=min_sim_val >> precision, precision=precision)
             elif operation == "SUB":
                 assert len(net_types) == 2
                 check_all_types_valid()
-                max_val = net_types[0].max_val - net_types[1].min_val
-                min_val = net_types[0].min_val - net_types[1].max_val
-                return Number(max_val=max_val, min_val=min_val, precision=max(n.precision for n in net_types))
+                precision = max(n.precision for n in net_types)
+                min_0, max_0 = scaled_range(net_types[0], precision)
+                min_1, max_1 = scaled_range(net_types[1], precision)
+                return Number(max_val=(max_0 - min_1) >> precision, min_val=(min_0 - max_1) >> precision, precision=precision)
             elif operation == "PROD":
                 # Multiplication is exact: the result has as many fractional bits as all the operands combined.
-                # Calculate with the scaled values, that include the fractional bits: min_val and max_val are integers, so
-                # for a fractional type, the largest value (3.75 for example) is greater than max_val (which would be 3).
                 max_sim_val = 1
                 min_sim_val = 1
                 precision = 0
@@ -1319,12 +1330,8 @@ class Number(NetTypeFactory):
                         continue
                     # The extremes of the product are always products of the extremes. Both limits must be computed from the
                     # *previous* range, so make sure we don't update one before we're done with the other.
-                    corners = (
-                        max_sim_val * net_type.max_sim_val,
-                        max_sim_val * net_type.min_sim_val,
-                        min_sim_val * net_type.max_sim_val,
-                        min_sim_val * net_type.min_sim_val
-                    )
+                    net_min, net_max = scaled_range(net_type, net_type.precision)
+                    corners = (max_sim_val * net_max, max_sim_val * net_min, min_sim_val * net_max, min_sim_val * net_min)
                     max_sim_val = max(corners)
                     min_sim_val = min(corners)
                     precision += net_type.precision
@@ -1377,16 +1384,20 @@ class Number(NetTypeFactory):
             elif operation == "NEG":
                 assert len(net_types) == 1
                 check_all_types_valid()
-                return Number(min_val=-net_types[0].max_val, max_val=-net_types[0].min_val, precision=net_types[0].precision)
+                precision = net_types[0].precision
+                net_min, net_max = scaled_range(net_types[0], precision)
+                return Number(min_val=-net_max >> precision, max_val=-net_min >> precision, precision=precision)
             elif operation == "ABS":
                 assert len(net_types) == 1
                 check_all_types_valid()
-                if net_types[0].min_val < 0 and net_types[0].max_val > 0:
-                    min_val = 0
+                precision = net_types[0].precision
+                net_min, net_max = scaled_range(net_types[0], precision)
+                if net_min < 0 and net_max > 0:
+                    min_sim_val = 0
                 else:
-                    min_val = min(abs(net_types[0].min_val), abs(net_types[0].max_val))
-                max_val = max(abs(net_types[0].min_val), abs(net_types[0].max_val))
-                return Number(min_val=min_val, max_val=max_val, precision=net_types[0].precision)
+                    min_sim_val = min(abs(net_min), abs(net_max))
+                max_sim_val = max(abs(net_min), abs(net_max))
+                return Number(min_val=min_sim_val >> precision, max_val=max_sim_val >> precision, precision=precision)
             else:
                 return super().result_type(net_types, operation) # Will raise an exception.
 

@@ -271,6 +271,36 @@ def test_fractional_product_type(formats):
     assert result_type.precision == precision
     assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision)
 
+@pytest.mark.parametrize("operation", ["SUM", "SUB", "NEG", "ABS"])
+def test_additive_result_range(operation):
+    """The type of the result must cover the range of the possible results and nothing more, for fractional types as well"""
+    from itertools import product
+    function, operand_cnt = {
+        "SUM": (lambda a, b: a + b, 2),
+        "SUB": (lambda a, b: a - b, 2),
+        "NEG": (lambda a: -a, 1),
+        "ABS": (lambda a: abs(a), 1),
+    }[operation]
+    net_types = (
+        Number(length=4, signed=False),
+        Number(length=4, signed=True),
+        Number(min_val=-4, max_val=-2),
+        Number(length=4, signed=False, precision=2),
+        Number(length=4, signed=True, precision=2),
+        Number(length=5, signed=True, precision=3),
+        Number(min_val=-4, max_val=-2, precision=2),
+    )
+    for operands in product(net_types, repeat=operand_cnt):
+        result_type = operands[0].result_type(operands, operation)
+        precision = max(t.precision for t in operands)
+        # All possible results as integers, scaled by 2**precision
+        ranges = (range(t.min_sim_val, t.max_sim_val + 1) for t in operands)
+        scales = tuple(1 << (precision - t.precision) for t in operands)
+        values = tuple(function(*(v * s for v, s in zip(vs, scales))) for vs in product(*ranges))
+        names = f"{operation} {' '.join(t.__name__ for t in operands)}"
+        assert result_type.precision == precision, names
+        assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision), names
+
 def test_closure():
     class top(Module):
         uout11 = Output(Unsigned(length=1))

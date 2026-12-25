@@ -138,6 +138,18 @@ def _(s): s.o <<= s.a * s.b
 @case("fractional_mixed_mul", {"a": Number(length=5, signed=True, precision=3), "b": U(4)})
 def _(s): s.o <<= s.a * s.b
 
+# Fractional sums and differences: the fractional bits can carry (or borrow) into the integer part
+@case("fractional_add", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=4, signed=False, precision=2)})
+def _(s): s.o <<= s.a + s.b
+@case("fractional_mixed_add", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=5, signed=False, precision=3)})
+def _(s): s.o <<= s.a + s.b
+@case("fractional_sub", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=4, signed=False, precision=2)})
+def _(s): s.o <<= s.a - s.b
+@case("fractional_mixed_sub", {"a": S(4), "b": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= s.a - s.b
+@case("fractional_neg", {"a": Number(length=4, signed=False, precision=2)})
+def _(s): s.o <<= -s.a
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
