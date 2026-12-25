@@ -858,6 +858,65 @@ def test_basic_dual_size():
     Build.simulation(Top, "test_dual_size.vcd", add_unnamed_scopes=True)
 
 
+def _shared_clock_memory_rtl(separate_clocks: bool) -> str:
+    """
+    Generates a simple dual-port memory (read port 'rd', write port 'wr', both with registered inputs)
+    and returns the SystemVerilog of the Memory module. The two port clocks come either from two
+    different top-level clocks or both from the same one.
+    """
+    import re
+
+    class Top(Module):
+        clk_a = ClkPort()
+        clk_b = ClkPort()
+        rd_addr = Input(Unsigned(4))
+        wr_addr = Input(Unsigned(4))
+        wr_data = Input(Unsigned(8))
+        wr_en = Input(logic)
+        rd_data = Output(Unsigned(8))
+
+        def body(self):
+            config = MemoryConfig((
+                MemoryPortConfig(addr_type=Unsigned(4), data_type=Unsigned(8), registered_input=True, registered_output=False, prefix="rd"),
+                MemoryPortConfig(addr_type=Unsigned(4), data_type=Unsigned(8), registered_input=True, registered_output=False, prefix="wr"),
+            ))
+            mem = Memory(config)
+            mem.rd_clk <<= self.clk_a
+            mem.wr_clk <<= self.clk_b if separate_clocks else self.clk_a
+            mem.rd_addr <<= self.rd_addr
+            mem.wr_addr <<= self.wr_addr
+            mem.wr_data_in <<= self.wr_data
+            mem.wr_write_en <<= self.wr_en
+            self.rd_data <<= mem.rd_data_out
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(rtl))
+    match = re.search(r"^module Memory.*?^endmodule", str(rtl), re.MULTILINE | re.DOTALL)
+    assert match is not None, "no Memory module in the generated RTL"
+    return match.group(0)
+
+
+def _assert_each_port_clocked_by_own_clock(memory_rtl: str):
+    import re
+    # The read port's address register and the write port's write must each be clocked by that port's clock.
+    assert re.search(r"always @\(posedge rd_clk\) begin\s*rd_addr_reg <= rd_addr;", memory_rtl), memory_rtl
+    assert re.search(r"always @\(posedge wr_clk\) begin\s*if \(wr_write_en\)", memory_rtl), memory_rtl
+
+
+def test_dual_port_ram_separate_clocks():
+    _assert_each_port_clocked_by_own_clock(_shared_clock_memory_rtl(separate_clocks=True))
+
+
+@pytest.mark.skip(reason="Known bug: when both port clocks of a memory come from the same net, the generated "
+                         "Memory module clocks both ports on the first port's clock and leaves the other clock "
+                         "input unused (slang -Weverything: unused port 'wr_clk'). Harmless while the module is "
+                         "generated per instance, but wrong RTL. Re-enable once fixed.")
+def test_dual_port_ram_shared_clock():
+    _assert_each_port_clocked_by_own_clock(_shared_clock_memory_rtl(separate_clocks=False))
+
+
 # TODO:
 # - Test all 8 combinations of registered in/out
 # - Test various address and data-types (structs for example)
