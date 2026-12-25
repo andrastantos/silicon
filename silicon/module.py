@@ -1359,6 +1359,24 @@ class Module(object):
                                         continue
                                     if is_output_port(local_sink) and local_sink.get_parent_module() is self._true_module:
                                         insertion_points.add((sub_port, first_in_path))
+                # Several inputs of a sub-module driven by the same source: XNets have a single name in every scope, so the body of
+                # the sub-module would use the name of the first input for all of them. That's wrong if the same body is used for
+                # another instance, where these inputs are driven by different sources.
+                for sub_module in self._sub_modules:
+                    if type(sub_module).get_inline_block is not Module.get_inline_block:
+                        continue # Gets inlined into our body, so the names of its ports don't show up in RTL
+                    seen_sources = set()
+                    for sub_module_input in sub_module.get_inputs().values():
+                        for sub_port, sub_reversed in sub_module_input.get_all_member_junctions_with_names(add_self=True).values():
+                            source = sub_port.get_source()
+                            if sub_reversed or sub_port.is_composite() or source is None or source.get_net_type() is not sub_port.get_net_type():
+                                continue
+                            true_source = source
+                            while is_wire(true_source) and true_source.get_source() is not None:
+                                true_source = true_source.get_source()
+                            if id(true_source) in seen_sources:
+                                insertion_points.add((source, sub_port))
+                            seen_sources.add(id(true_source))
                 for (insertion_source, insertion_sink) in insertion_points:
                     insert_adaptor(insertion_source, insertion_sink, insertion_source.get_net_type(), self._true_module, force=True)
 

@@ -909,10 +909,6 @@ def test_dual_port_ram_separate_clocks():
     _assert_each_port_clocked_by_own_clock(_shared_clock_memory_rtl(separate_clocks=True))
 
 
-@pytest.mark.skip(reason="Known bug: when both port clocks of a memory come from the same net, the generated "
-                         "Memory module clocks both ports on the first port's clock and leaves the other clock "
-                         "input unused (slang -Weverything: unused port 'wr_clk'). Harmless while the module is "
-                         "generated per instance, but wrong RTL. Re-enable once fixed.")
 def test_dual_port_ram_shared_clock():
     _assert_each_port_clocked_by_own_clock(_shared_clock_memory_rtl(separate_clocks=False))
 
