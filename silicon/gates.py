@@ -27,6 +27,17 @@ def _sim_value(arg: Any) -> Any:
     #    return arg.sim_value
     #return arg
 
+def _covers_unknown(value: Any, unknown: 'Junction', output: 'Junction') -> bool:
+    """
+    Returns True if 'value' has a 1 in every bit of 'output' that 'unknown' (an input that is X) can influence. In that
+    case, ORing the two gives 'value', no matter what the unknown bits are.
+
+    An unsigned input can only influence its own bits, a signed one is sign-extended to the width of the output.
+    """
+    # All inputs and the output have the same precision: result_type doesn't allow anything else
+    unknown_bits = (1 << (output if _is_signed(unknown) else unknown).get_num_bits()) - 1
+    return unknown_bits & ~Number.NetValue(value).value == 0
+
 def _is_signed(port: 'Junction') -> bool:
     if not port.is_specialized():
         return False
@@ -169,32 +180,39 @@ class NInputGate(Gate):
     """
     A generic gate implementation for things where 'N' repeated operations over similar structures is supported. Things, such as (A & B & C) or (aa + bb + cc).
     """
-    def sim_op(self, next_input: Port, partial_output: Any) -> Any:
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        """
+        Combines the value of an input with the result so far. Neither of them is X.
+        """
         raise NotImplementedError
+    def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
+        """
+        Combines an input that is X with the result so far, which is not X. Returns None if the result is X.
+        """
+        return None
     def final_sim_op(self, output: Any) -> Any:
         return output
     def simulate(self) -> TSimEvent:
-        target_precision = self.output_port.precision
         while True:
             yield self.get_inputs().values()
-            inputs = list(self.get_inputs().values())
-            # We take all the non-None elements first, then a final None if there were any of those.
+            # We take all the known inputs first, then the ones that are X.
             # The reason is the following: let's assume we compute the two-bit OR of None | 1 | 2.
             # In this case, the result should be 3. But, if we initialize the partial output with
             # None first, then we never arrive at the right conclusion
-            some_none = False
-            first = True
-            for input in inputs:
-                if input is None:
-                    some_none = True
+            unknown_inputs = []
+            out_val = None
+            for input in self.get_inputs().values():
+                value = _sim_value(input)
+                if value is None or getattr(value, "value", value) is None:
+                    unknown_inputs.append(input)
+                elif out_val is None:
+                    out_val = value
                 else:
-                    if first:
-                        out_val = _sim_value(inputs[0])
-                        first = False
-                    else:
-                        out_val = self.sim_op(input, out_val)
-            if some_none:
-                out_val = self.sim_op(None, out_val)
+                    out_val = self.sim_op(value, out_val)
+            for input in unknown_inputs:
+                if out_val is None:
+                    break
+                out_val = self.sim_op_unknown(input, out_val)
             self.output_port <<= self.final_sim_op(out_val)
     def generate_op(self, back_end: str) -> Tuple[str, int]:
         raise NotImplementedError
@@ -225,19 +243,10 @@ class NInputGate(Gate):
         return ret_val, op_precedence
 
 class and_gate(NInputGate):
-    def sim_op(self, next_input: Port, partial_output: Any) -> Any:
-        next_input = _sim_value(next_input)
-        if next_input is None:
-            if partial_output == 0:
-                return Number.NetValue(0)
-            else:
-                return None
-        if partial_output is None:
-            if next_input == 0:
-                return Number.NetValue(0)
-            else:
-                return None
-        return next_input & partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value & partial_output
+    def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
+        return Number.NetValue(0) if partial_output == 0 else None
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
@@ -247,19 +256,10 @@ class and_gate(NInputGate):
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class nand_gate(NInputGate):
-    def sim_op(self, next_input: Port, partial_output: Any) -> Any:
-        next_input = _sim_value(next_input)
-        if next_input is None:
-            if partial_output == 0:
-                return Number.NetValue(0)
-            else:
-                return None
-        if partial_output is None:
-            if next_input == 0:
-                return Number.NetValue(0)
-            else:
-                return None
-        return next_input & partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value & partial_output
+    def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
+        return Number.NetValue(0) if partial_output == 0 else None
     def final_sim_op(self, output):
         return output.invert(self.output_port.get_num_bits())
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -277,23 +277,10 @@ class nand_gate(NInputGate):
 
 
 class or_gate(NInputGate):
-    def sim_op(cls, next_input: Port, partial_output: Any) -> Any:
-        def all_ones(n):
-            if n is None: return None
-            return ((n+1) & n == 0) and (n!=0)
-
-        next_input = _sim_value(next_input)
-        if next_input is None:
-            if all_ones(_sim_value(partial_output)):
-                return partial_output
-            else:
-                return None
-        if partial_output is None:
-            if all_ones(_sim_value(next_input)):
-                return next_input
-            else:
-                return None
-        return next_input | partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value | partial_output
+    def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
+        return partial_output if _covers_unknown(partial_output, unknown_input, self.output_port) else None
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "|", back_end.get_operator_precedence("|", back_end.BINARY)
@@ -303,23 +290,10 @@ class or_gate(NInputGate):
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class nor_gate(NInputGate):
-    def sim_op(cls, next_input: Port, partial_output: Any) -> Any:
-        def all_ones(n):
-            if n is None: return None
-            return ((n+1) & n == 0) and (n!=0)
-
-        next_input = _sim_value(next_input)
-        if next_input is None:
-            if all_ones(_sim_value(partial_output)):
-                return partial_output
-            else:
-                return None
-        if partial_output is None:
-            if all_ones(_sim_value(next_input)):
-                return next_input
-            else:
-                return None
-        return next_input | partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value | partial_output
+    def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
+        return partial_output if _covers_unknown(partial_output, unknown_input, self.output_port) else None
     def final_sim_op(self, output):
         return output.invert(self.output_port.get_num_bits())
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -335,11 +309,8 @@ class nor_gate(NInputGate):
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class xor_gate(NInputGate):
-    def sim_op(cls, next_input: Port, partial_output: Any) -> Any:
-        next_input = _sim_value(next_input)
-        if next_input is None or partial_output is None:
-            return None
-        return next_input ^ partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value ^ partial_output
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "^", back_end.get_operator_precedence("^", back_end.BINARY)
@@ -349,11 +320,8 @@ class xor_gate(NInputGate):
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class sum_gate(NInputGate):
-    def sim_op(cls, next_input: Port, partial_output: Any) -> Any:
-        next_input = _sim_value(next_input)
-        if next_input is None or partial_output is None:
-            return None
-        return next_input + partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value + partial_output
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "+", back_end.get_operator_precedence("+", back_end.BINARY)
@@ -363,11 +331,8 @@ class sum_gate(NInputGate):
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class prod_gate(NInputGate):
-    def sim_op(cls, next_input: Port, partial_output: Any) -> Any:
-        next_input = _sim_value(next_input)
-        if next_input is None or partial_output is None:
-            return None
-        return next_input * partial_output
+    def sim_op(self, next_value: Any, partial_output: Any) -> Any:
+        return next_value * partial_output
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "*", back_end.get_operator_precedence("*", back_end.BINARY)

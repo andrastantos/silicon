@@ -21,6 +21,8 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import itertools
+import os
 
 class and_gate(Module):
     in_a = Input(logic)
@@ -654,6 +656,68 @@ def test_sim_cast():
 
     test.simulation(Top, inspect.currentframe().f_code.co_name)
     assert len(checked) == 2 * 4 * 128
+
+def test_or_and_with_unknown_inputs():
+    """
+    ORs and ANDs with some inputs being X. The result must never be known if it depends on the X input. For ORs, it must
+    be known if it doesn't.
+    """
+    U1, U2, U3, S2, S3 = Unsigned(1), Unsigned(2), Unsigned(3), Signed(2), Signed(3)
+    F12 = Number(length=3, signed=False, precision=2)
+    F22 = Number(length=4, signed=False, precision=2)
+    SF12 = Number(length=3, signed=True, precision=2)
+    SF22 = Number(length=4, signed=True, precision=2)
+    combinations = (
+        (U2, U2), (U1, U3), (U3, U1), (S2, S3), (S3, S2), (U2, S3), (F12, F22), (F12, SF22), (SF12, SF22),
+        (U2, U2, U2), (U1, U2, U3), (S2, U2, S3),
+    )
+
+    def all_values(net_type):
+        return [Number.NetValue(v, net_type.precision) for v in range(net_type.min_sim_val, net_type.max_sim_val + 1)]
+
+    class Top(Module):
+        def body(self):
+            self.ins = [[Wire(t) for t in types] for types in combinations]
+            self.ors = [Wire() for _ in combinations]
+            self.ands = [Wire() for _ in combinations]
+            for ins, or_out, and_out in zip(self.ins, self.ors, self.ands):
+                or_out <<= or_gate(*ins)
+                and_out <<= and_gate(*ins)
+
+        def simulate(self):
+            for types, ins, or_out, and_out in zip(combinations, self.ins, self.ors, self.ands):
+                results = {}
+                choices = [range(-1, len(all_values(t))) for t in types] # -1 stands for X
+                for choice in itertools.product(*choices):
+                    for t, wire, idx in zip(types, ins, choice):
+                        wire <<= None if idx < 0 else all_values(t)[idx]
+                    yield 1
+                    results[choice] = tuple(
+                        None if out.sim_value is None or out.sim_value.value is None else (out.sim_value.value, out.sim_value.precision)
+                        for out in (or_out, and_out)
+                    )
+                for choice, (or_result, and_result) in results.items():
+                    completions = [results[c] for c in itertools.product(*(
+                        range(len(all_values(t))) if idx < 0 else (idx,) for t, idx in zip(types, choice)
+                    ))]
+                    possible_ors = {c[0] for c in completions}
+                    possible_ands = {c[1] for c in completions}
+                    assert None not in possible_ors | possible_ands
+                    where = f"{types} {choice}"
+                    assert or_result == (possible_ors.pop() if len(possible_ors) == 1 else None), where
+                    assert and_result is None or possible_ands == {and_result}, where
+                    if any(idx >= 0 and all_values(t)[idx] == 0 for t, idx in zip(types, choice)):
+                        assert and_result is not None, where
+                self.checked += 1
+
+    # The gates of the library: this file has its own, logic-only ones
+    from silicon.gates import or_gate, and_gate
+    Top.checked = 0
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    netlist.simulate(os.devnull)
+    assert top.checked == len(combinations)
+
 
 def test_sim_value_fract():
     def test_result(expected_value, operation, *args):
