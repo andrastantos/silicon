@@ -13,6 +13,12 @@ from enum import Enum
 class IgnoreMeAfterIlShift(object):
     pass
 
+class CompositeSimValue(object):
+    """
+    The simulation value of a composite: the values of the members are attributes of it
+    """
+    pass
+
 class JunctionBase(object):
     """
     Pretty much same as Junction, but allows for wrappers, such as ScopedPort.
@@ -871,9 +877,6 @@ class Junction(JunctionBase):
         #    return None
         #assert not self.is_composite(), "Simulator should never ask for the value of compound types"
         #return self._xnet.sim_state.value
-        class CompositeSimValue(object):
-            pass
-
         if self.is_composite():
             sim_value = CompositeSimValue()
             for member_name, (member_junction, reversed) in self.get_member_junctions().items():
