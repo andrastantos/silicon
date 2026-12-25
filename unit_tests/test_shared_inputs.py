@@ -310,3 +310,70 @@ def test_shared_clock_race_rtl(source, tmp_path):
             assert q == str(sim_q), f"at {now}"
             compared += 1
     assert compared > 100
+
+
+class _UntypedAdd(Module):
+    a = Input()
+    b = Input()
+    s = Output()
+    def body(self):
+        self.s <<= self.a + self.b
+
+def test_shared_untyped_inputs():
+    """
+    Inputs that take their type from the source, driven by the same net, which has no type yet when the parent
+    elaborates (the output of a gate): the XNet break must wait for the type
+    """
+    class Top(Module):
+        x = Input(Unsigned(8))
+        y = Input(Unsigned(8))
+        o = Output()
+        def body(self):
+            both = self.x & self.y
+            self.add = _UntypedAdd()
+            self.add.a <<= both
+            self.add.b <<= both
+            self.o <<= self.add.s
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(rtl))
+    body = re.search(r"^module _UntypedAdd.*?^endmodule", str(rtl), re.MULTILINE | re.DOTALL).group(0)
+    assert re.search(r"assign s = a \+ b;", body), body
+
+def test_shared_fsm_condition():
+    """
+    An FSM with the same condition on two transitions: its inputs are untyped, and the condition (a gate output)
+    has no type yet when the parent elaborates
+    """
+    from enum import Enum
+    class States(Enum):
+        a = 0
+        b = 1
+        c = 2
+        d = 3
+
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        x = Input(logic)
+        y = Input(logic)
+        state = Output()
+        def body(self):
+            fsm = FSM()
+            fsm.default_state <<= States.a
+            go = self.x & self.y
+            fsm.add_transition(States.a, go, States.b)
+            fsm.add_transition(States.b, self.x, States.c)
+            fsm.add_transition(States.c, go, States.d)
+            fsm.add_transition(States.d, self.y, States.a)
+            self.state <<= fsm.state
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(rtl))
+    # Each transition uses its own input, not the first one driven by the same net
+    assert re.search(r"state_a_selector = .*input_a_to_b", str(rtl)), str(rtl)
+    assert re.search(r"state_c_selector = .*input_c_to_d", str(rtl)), str(rtl)
