@@ -105,6 +105,12 @@ def convert_to_junction(thing: Any, type_hint: Optional['NetType']=None) -> Opti
     """
     Convert the input 'thing' into a port, if possible. Returns None if such conversion is not possible
     """
+    if type(thing) is int and Context.current() == Context.simulation:
+        # Same result as below, but without creating a constant: that needs a new Number type for every different value,
+        # which is slow, and those types are never freed. (Subclasses of int, such as bool and IntEnum have their own conversion.)
+        from .number import Number
+        return Number.NetValue(thing)
+
     from .constant import ConstantModule, _const
     from .primitives import Concatenator
     import collections

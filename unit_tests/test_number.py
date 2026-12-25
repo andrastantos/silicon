@@ -731,6 +731,41 @@ def test_slice_bounds():
     netlist.simulate(os.devnull)
     assert testbench.checked
 
+def test_sim_int_assignment():
+    """
+    Assigning integers in a testbench must give the right values, and must not create new types
+    """
+    values = (0, 1, 1000, 1001, 65535, -1, -1000, -32768, True, False)
+
+    class Top(Module):
+        in_a = Input(Signed(17))
+        in_f = Input(Number(length=20, signed=True, precision=3))
+        out_a = Output(Signed(17))
+        out_f = Output(Number(length=20, signed=True, precision=3))
+
+        def body(self):
+            self.out_a <<= self.in_a
+            self.out_f <<= self.in_f
+
+        def simulate(self):
+            type_cnt = len(Number.instances)
+            for value in values:
+                self.in_a <<= value
+                self.in_f <<= value
+                yield 1
+                assert (self.out_a.sim_value.value, self.out_a.sim_value.precision) == (value, 0)
+                assert (self.out_f.sim_value.value, self.out_f.sim_value.precision) == (value * 8, 3)
+            for value in (65536, -65537):
+                with pytest.raises(SyntaxErrorException, match="Can't generate adaptor"):
+                    self.in_a <<= value
+            assert len(Number.instances) == type_cnt
+            self.checked = True
+
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    netlist.simulate(os.devnull)
+    assert top.checked
+
 def test_sim_cast():
     """Casts in simulation must return what the same cast does in hardware, whether the value is a number or a net"""
     S4 = Signed(4)
