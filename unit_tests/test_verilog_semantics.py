@@ -78,6 +78,31 @@ def _(s): s.o <<= Select(s.x + s.y, s.a, s.b, s.c, s.d) & s.m
 @case("selectfirst_not_value", {"c": logic, "d": logic, "a": U(4), "b": U(8)})
 def _(s): s.o <<= SelectFirst(s.c, ~s.a, s.d, s.b, default_port=s.b)
 
+# Types with the same range, but with different lengths or signedness
+U3W = Number(length=6, signed=False, max_val=7)
+U3S = Number(length=6, signed=True, min_val=0, max_val=7)
+S3W = Number(length=6, signed=True, min_val=-4, max_val=3)
+@case("same_range_widen", {"a": U(3)}, ("o", "p"))
+def _(s):
+    s.o <<= explicit_adapt(s.a, U3W)
+    s.p <<= explicit_adapt(s.a, U3S)
+@case("same_range_narrow", {"a": U3W, "b": U3S, "c": S3W}, ("o", "p", "q"))
+def _(s):
+    s.o <<= explicit_adapt(s.a, U(3))
+    s.p <<= explicit_adapt(s.b, U(3))
+    s.q <<= explicit_adapt(s.c, S(3))
+@case("same_range_widen_signed", {"a": S(3)})
+def _(s): s.o <<= explicit_adapt(s.a, S3W)
+@case("same_range_select", {"c": logic, "a": U3W, "b": U(3)})
+def _(s): s.o <<= Select(s.c, s.a, s.b)
+@case("same_range_ops", {"a": U3W, "b": U(3), "c": S3W}, ("o", "p", "q"))
+def _(s):
+    s.o <<= s.a + s.b
+    s.p <<= ~s.a & s.b
+    s.q <<= s.c - s.b
+@case("same_range_concat", {"a": U3W, "b": U(3)})
+def _(s): s.o <<= concat(s.a, s.b)
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

@@ -615,6 +615,41 @@ def test_fractional_sim_precision():
     # The last two are +/-1.625: the bits that don't fit are cut off, just as they are in hardware
     assert values == [(4, 2), (4, 2), (5, 2), (-8, 2), (-1, 2), (6, 2), (-7, 2)]
 
+def test_type_cache():
+    """
+    A type must have the requested length and signedness, no matter what other types were created before with the same range
+    """
+    args = (
+        dict(length=3, signed=False),
+        dict(length=9, signed=False, max_val=7),
+        dict(length=9, signed=True, min_val=0, max_val=7),
+        dict(min_val=0, max_val=0),
+        dict(length=8, signed=False, max_val=0),
+        dict(min_val=0, max_val=0, precision=2),
+        dict(length=2, signed=False, precision=2),
+        dict(length=4, signed=True),
+        dict(length=6, signed=True, min_val=-8, max_val=7),
+    )
+    expected = ((3, False), (9, False), (9, True), (1, False), (8, False), (3, False), (2, False), (4, True), (6, True))
+    saved_instances = Number.instances
+    try:
+        for order in (range(len(args)), reversed(range(len(args)))):
+            Number.instances = {}
+            for idx in order:
+                net_type = Number(**args[idx])
+                assert (net_type.length, net_type.signed) == expected[idx], args[idx]
+                assert net_type.get_num_bits() == net_type.length
+                assert Number(**args[idx]) is net_type
+            assert len(Number.instances) == len(args)
+            assert len(set(t.__name__ for t in Number.instances.values())) == len(args)
+            # Different ways of specifying the same type
+            assert Number(min_val=0, max_val=7) is Unsigned(3)
+            assert Number(min_val=-8, max_val=7) is Signed(4)
+            assert Number(length=3, signed=False, min_val=0, max_val=7) is Unsigned(3)
+            assert Unsigned(3).__name__ == "Unsigned(3)"
+    finally:
+        Number.instances = saved_instances
+
 def test_sim_cast():
     """Casts in simulation must return what the same cast does in hardware, whether the value is a number or a net"""
     S4 = Signed(4)
@@ -663,12 +698,13 @@ def test_bitwise_gates_with_unknown_inputs():
     be known if it doesn't. NORs and NANDs must be the inverse of these, and X when they are.
     """
     U1, U2, U3, S2, S3 = Unsigned(1), Unsigned(2), Unsigned(3), Signed(2), Signed(3)
+    F02 = Number(length=2, signed=False, precision=2)
     F12 = Number(length=3, signed=False, precision=2)
     F22 = Number(length=4, signed=False, precision=2)
     SF12 = Number(length=3, signed=True, precision=2)
     SF22 = Number(length=4, signed=True, precision=2)
     combinations = (
-        (U2, U2), (U1, U3), (U3, U1), (S2, S3), (S3, S2), (U2, S3), (F12, F22), (F12, SF22), (SF12, SF22),
+        (U2, U2), (U1, U3), (U3, U1), (S2, S3), (S3, S2), (U2, S3), (F02, F12), (F12, F22), (F12, SF22), (SF12, SF22),
         (U2, U2, U2), (U1, U2, U3), (S2, U2, S3),
     )
 

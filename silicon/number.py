@@ -31,6 +31,15 @@ class NumberMeta(NetTypeMeta):
 class Number(NetTypeFactory):
     @classmethod
     def construct(cls, net_type, length: Optional[int] = None, signed: Optional[bool] = None, min_val: Optional[int] = None, max_val: Optional[int] = None, precision: Optional[int] = None):
+        def _default_representation(min_val: int, max_val: int, precision: int) -> Tuple[int, bool]:
+            """
+            Returns the length (integer and fractional part combined) and signedness used for a range, if they are not specified
+            """
+            if min_val < 0: # In theory, we only need the sign bit if min and max straddle 0, but that would leave us with an unsigned representation for negative ranges.
+                return max(abs(max_val), abs(min_val + 1)).bit_length() + 1 + precision, True
+            # (0).bit_length() is 0, so let's patch that up
+            return max(max_val.bit_length(), 1) + precision, False
+
         def _calc_metrics():
             kwargs = {}
             try:
@@ -63,17 +72,8 @@ class Number(NetTypeFactory):
                     raise SyntaxErrorException("Number objects must have either their range or their length specified")
                 if kwargs["min_val"] > kwargs["max_val"]:
                     raise SyntaxErrorException("The min_val value of a Number object must not be greater than max_val")
-                if kwargs["min_val"] < 0: # In theory, we only need the sign bit if min and max straddle 0, but that would leave us with an unsigned representation for negative ranges.
-                    kwargs["int_length"] = max(abs(kwargs["max_val"]), abs(kwargs["min_val"] + 1)).bit_length() + 1
-                    kwargs["signed"] = True
-                else:
-                    kwargs["int_length"] = kwargs["max_val"].bit_length()
-                    # (0).bit_length() is 0, so let's patch that up
-                    if kwargs["int_length"] == 0:
-                        kwargs["int_length"] = 1
-                    kwargs["signed"] = False
-                # Length is integer and fractional part combined
-                kwargs["length"] = kwargs["int_length"] + kwargs["precision"]
+                kwargs["length"], kwargs["signed"] = _default_representation(kwargs["min_val"], kwargs["max_val"], kwargs["precision"])
+                kwargs["int_length"] = kwargs["length"] - kwargs["precision"]
             else:
                 if kwargs["length"] <= 0:
                     raise SyntaxErrorException("Number types must have a positive length")
@@ -118,7 +118,13 @@ class Number(NetTypeFactory):
             type_name = f"Number({min_val}-{max_val}:{precision})"
         else:
             type_name = f"Number({min_val}-{max_val})"
-        key = (precision, min_val, max_val)
+        # Types are identified by their range, but their length and signedness can be specified as well. If those are not what
+        # we would use for the range, it's a different type.
+        length = kwargs["length"]
+        signed = kwargs["signed"]
+        key = (precision, min_val, max_val, length, signed)
+        if (length, signed) != _default_representation(min_val, max_val, precision):
+            type_name += f"[{'signed' if signed else 'unsigned'} {length} bits]"
         if net_type is not None:
             for name,value in kwargs.items():
                 setattr(net_type, name, value)
