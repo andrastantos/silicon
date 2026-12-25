@@ -130,6 +130,14 @@ def _(s): s.o <<= s.a * s.b
 @case("signed_mul3", {"a": S(4), "b": S(4), "c": S(4)})
 def _(s): s.o <<= s.a * s.b * s.c
 
+# Fractional products: the result has the fractional bits of both operands
+@case("fractional_mul", {"a": Number(length=4, signed=False, precision=2), "b": Number(length=5, signed=False, precision=3)})
+def _(s): s.o <<= s.a * s.b
+@case("fractional_signed_mul", {"a": Number(length=5, signed=True, precision=3), "b": Number(length=5, signed=True, precision=3)})
+def _(s): s.o <<= s.a * s.b
+@case("fractional_mixed_mul", {"a": Number(length=5, signed=True, precision=3), "b": U(4)})
+def _(s): s.o <<= s.a * s.b
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)
@@ -154,13 +162,20 @@ def make_vectors(inputs: Dict[str, type], count: int = 48) -> list:
     """Edge values for every input, rotated against each other, then random ones. Plus, for (a: 4 bits, b: 8 bits)
     unsigned pairs, every b == ~a so that comparisons for equality actually hit."""
     def edges(t):
+        if t.precision != 0:
+            scale = 1 << t.precision
+            return [0, 1 / scale, t.min_sim_val / scale, t.max_sim_val / scale]
         if t.min_val < 0:
             return [0, -1, t.min_val, t.max_val]
         return [0, 1, t.max_val, max(t.max_val - 1, 0)]
+    def random_value(t):
+        if t.precision != 0:
+            return rnd.randint(t.min_sim_val, t.max_sim_val) / (1 << t.precision)
+        return rnd.randint(t.min_val, t.max_val)
     rnd = random.Random(1)
     names = list(inputs)
     vectors = [{k: edges(inputs[k])[(i + j) % 4] for j, k in enumerate(names)} for i in range(4)]
-    vectors += [{k: rnd.randint(t.min_val, t.max_val) for k, t in inputs.items()} for _ in range(count)]
+    vectors += [{k: random_value(t) for k, t in inputs.items()} for _ in range(count)]
     if set(names) == {"a", "b"} and inputs["a"].length == 4 and inputs["b"].length == 8 and not inputs["a"].signed:
         vectors += [{"a": a, "b": (~a) & 15} for a in range(16)]
     return vectors

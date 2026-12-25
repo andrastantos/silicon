@@ -1308,22 +1308,27 @@ class Number(NetTypeFactory):
                 min_val = net_types[0].min_val - net_types[1].max_val
                 return Number(max_val=max_val, min_val=min_val, precision=max(n.precision for n in net_types))
             elif operation == "PROD":
-                max_val = 1
-                min_val = 1
+                # Multiplication is exact: the result has as many fractional bits as all the operands combined.
+                # Calculate with the scaled values, that include the fractional bits: min_val and max_val are integers, so
+                # for a fractional type, the largest value (3.75 for example) is greater than max_val (which would be 3).
+                max_sim_val = 1
+                min_sim_val = 1
+                precision = 0
                 for net_type in net_types:
                     if net_type is None:
                         continue
                     # The extremes of the product are always products of the extremes. Both limits must be computed from the
                     # *previous* range, so make sure we don't update one before we're done with the other.
                     corners = (
-                        max_val * net_type.max_val,
-                        max_val * net_type.min_val,
-                        min_val * net_type.max_val,
-                        min_val * net_type.min_val
+                        max_sim_val * net_type.max_sim_val,
+                        max_sim_val * net_type.min_sim_val,
+                        min_sim_val * net_type.max_sim_val,
+                        min_sim_val * net_type.min_sim_val
                     )
-                    max_val = max(corners)
-                    min_val = min(corners)
-                return Number(max_val=max_val, min_val=min_val, precision=prod(n.precision for n in net_types))
+                    max_sim_val = max(corners)
+                    min_sim_val = min(corners)
+                    precision += net_type.precision
+                return Number(max_val=max_sim_val >> precision, min_val=min_sim_val >> precision, precision=precision)
             elif operation == "SHL":
                 assert len(net_types) == 2
                 check_all_types_valid()

@@ -249,6 +249,28 @@ def test_product_range(ranges):
     values = tuple(prod(v) for v in product(*(range(min_val, max_val + 1) for min_val, max_val in ranges)))
     assert (result_type.min_val, result_type.max_val) == (min(values), max(values))
 
+@pytest.mark.parametrize("formats", [
+    # (length, signed, precision) for each operand
+    ((4, False, 2), (4, False, 2)),
+    ((4, True, 2), (4, True, 2)),
+    ((4, False, 2), (4, True, 2)),
+    ((5, False, 3), (4, False, 1)),
+    ((5, True, 3), (4, False, 0)),
+    ((4, False, 0), (5, True, 3)),
+    ((4, True, 1), (4, True, 2), (4, False, 1)),
+])
+def test_fractional_product_type(formats):
+    """The product of fractional numbers must be exact and the type of it must cover the range of the possible results"""
+    from itertools import product
+    from math import prod
+    net_types = tuple(Number(length=length, signed=signed, precision=precision) for length, signed, precision in formats)
+    result_type = net_types[0].result_type(net_types, "PROD")
+    # All possible results as integers, scaled by 2**precision
+    values = tuple(prod(v) for v in product(*(range(t.min_sim_val, t.max_sim_val + 1) for t in net_types)))
+    precision = sum(t.precision for t in net_types)
+    assert result_type.precision == precision
+    assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision)
+
 def test_closure():
     class top(Module):
         uout11 = Output(Unsigned(length=1))
