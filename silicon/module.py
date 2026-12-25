@@ -976,16 +976,28 @@ class Module(object):
                         return convert_to_junction(parent_wires[name])
             return None
 
+        def trace_call(self, fn: Callable, *args, **kwargs) -> Any:
+            """
+            Calls 'fn' and collects all wires and modules in its local variables. Can only be used from within 'call_and_trace'.
+            """
+            ret_val, func_name, local_variables = Tracer.call(fn, *args, **kwargs)
+            for local_name, local_value in sorted(local_variables.items()):
+                if local_name == "self":
+                    continue
+                if is_junction_base(local_value):
+                    self.tracer_local_wires[(func_name, local_name)] = local_value
+                elif is_module(local_value):
+                    self.tracer_local_modules[(func_name, local_name)] = local_value
+            return ret_val
+
         def call_and_trace(self, do_trace: bool, fn: Callable , *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
             old_attr_list = set(dir(self._true_module))
-            self.tracer_local_wires = dict() # This will get populated by the Tracer with all the local wires that need registering
-            self.tracer_local_modules = dict() # This will get populated by the Tracer with all the local modules that need registering
+            self.tracer_local_wires = dict() # This will get populated by 'trace_call' with all the local wires that need registering
+            self.tracer_local_modules = dict() # This will get populated by 'trace_call' with all the local modules that need registering
 
             if do_trace:
-                with Tracer():
-                    Tracer.enable=True
-                    fn(*args, **kwargs)
+                self.trace_call(fn, *args, **kwargs)
             else:
                 fn(*args, **kwargs)
 
@@ -1691,8 +1703,7 @@ class DecoratorModule(GenericModule):
         self.module_body()
 
     def module_body(self) -> None:
-        with Tracer():
-            return_values = self._impl.function(*self._impl._args, **self._impl._kwargs)
+        return_values = self._impl.trace_call(self._impl.function, *self._impl._args, **self._impl._kwargs)
         if isinstance(return_values, str) or is_junction_base(return_values) or not is_iterable(return_values):
             return_values = (return_values, )
         if len(return_values) != len(self._impl.get_outputs()):
