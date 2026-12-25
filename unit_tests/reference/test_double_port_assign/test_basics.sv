@@ -6,12 +6,15 @@ module top (
 	output logic out_a
 );
 
+	logic u_output_port;
+
 	and_gate A (
 		.in_a(in_a),
-		.in_b(in_a),
+		.in_b(u_output_port),
 		.out_a(out_a)
 	);
 
+	assign u_output_port = in_a;
 endmodule
 
 
