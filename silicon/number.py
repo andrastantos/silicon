@@ -1192,20 +1192,13 @@ class Number(NetTypeFactory):
                     except TypeError:
                         raise SimulationException(f"Don't support input type f{type(input)}")
 
+                if force:
+                    # Do what the RTL (that is SizeAdaptor) does. That might still be a mistake if output is not a full power-of-two range.
+                    # This however will get caught in the implementation of __ilshift__
+                    return cls.bits_to_net_value(adjust_precision_sim(input.value, input.precision, cls.precision))
                 int_input = int(input)
                 if cls.min_val > int_input or cls.max_val < int_input:
-                    if not force:
-                        raise AdaptTypeError
-                    else:
-                        input_val = adjust_precision_sim(input.value, input.precision, cls.precision)
-                        output_bit_mask = (1 << cls.int_length) - 1
-                        input_val &= output_bit_mask
-                        if cls.signed:
-                            if input_val > cls.max_val:
-                                input_val = int_input - output_bit_mask - 1
-                        # So far we've done what the RTL is doing. However, that might still be a mistake if output is not a full power-of-two range.
-                        # This however will get caught in the implementation if __ilshift__
-                        return adjust_precision_sim(input_val, 0, cls.precision)
+                    raise AdaptTypeError
                 return input
             elif context == Context.elaboration:
                 input_type = input.get_net_type()

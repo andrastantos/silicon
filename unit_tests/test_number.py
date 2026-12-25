@@ -613,6 +613,48 @@ def test_fractional_sim_precision():
     # The last two are +/-1.625: the bits that don't fit are cut off, just as they are in hardware
     assert values == [(4, 2), (4, 2), (5, 2), (-8, 2), (-1, 2), (6, 2), (-7, 2)]
 
+def test_sim_cast():
+    """Casts in simulation must return what the same cast does in hardware, whether the value is a number or a net"""
+    S4 = Signed(4)
+    U4 = Unsigned(4)
+    F42 = Number(length=4, signed=False, precision=2)
+    SF42 = Number(length=4, signed=True, precision=2)
+    source_types = (Number(length=7, signed=True), Number(length=7, signed=True, precision=3))
+    target_types = (S4, U4, F42, SF42)
+    checked = []
+    class Top(Module):
+        def body(self):
+            self.sources = tuple(Wire(t) for t in source_types)
+            self.targets = tuple(tuple(Wire(t) for t in target_types) for _ in source_types)
+            for source, targets in zip(self.sources, self.targets):
+                for target, target_type in zip(targets, target_types):
+                    target <<= target_type(source)
+
+        def simulate(self) -> TSimEvent:
+            for source, targets in zip(self.sources, self.targets):
+                source_type = source.get_net_type()
+                for bits in range(source_type.min_sim_val, source_type.max_sim_val + 1):
+                    value = Number.NetValue(bits, source_type.precision)
+                    source <<= value
+                    yield 10
+                    for target, target_type in zip(targets, target_types):
+                        result = target_type(value)
+                        assert (result.value, result.precision) == (target.sim_value.value, target.sim_value.precision), f"{target_type.__name__}({value})"
+                        checked.append(value)
+            # Native Python numbers
+            assert S4(9) == -7
+            assert S4(25) == -7
+            assert S4(-9) == 7
+            assert U4(20) == 4
+            assert U4(-1) == 15
+            assert F42(1.5) == 1.5
+            assert F42(5.5) == 1.5
+            assert SF42(2.25) == -1.75
+            assert S4(None) is None
+
+    test.simulation(Top, inspect.currentframe().f_code.co_name)
+    assert len(checked) == 2 * 4 * 128
+
 def test_sim_value_fract():
     def test_result(expected_value, operation, *args):
         result = getattr(type(args[0]), operation)(*args)
