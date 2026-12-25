@@ -13,17 +13,20 @@ module Top (
 	input logic clk
 );
 
+	logic u_output_port;
+
 	Memory mem (
 		.port1_addr(addr_a),
 		.port1_clk(clk),
 		.port2_addr(addr_b),
-		.port2_clk(clk),
+		.port2_clk(u_output_port),
 		.port1_data_out(data_out_a),
 		.port2_data_in(data_in_b),
 		.port2_write_en(write_en_b)
 	);
 
 	assign data_out_b = 14'hx;
+	assign u_output_port = clk;
 endmodule
 
 
@@ -52,7 +55,7 @@ module Memory (
 	end
 	assign port1_data_out = mem[port1_addr_reg];
 
-	always @(posedge port1_clk) begin
+	always @(posedge port2_clk) begin
 		if (port2_write_en) begin
 			mem[port2_addr] <= port2_data_in;
 		end

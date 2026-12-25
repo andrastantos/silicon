@@ -334,6 +334,7 @@ module Fifo (
 	logic u94_output_port;
 	logic out_data_selector;
 	logic [1:0] output_data_data;
+	logic u97_output_port;
 	logic [1:0] buffer_mem_port2_data_out_data;
 	logic [3:0] incremented_pop_addr;
 	logic [1:0] input_data_data;
@@ -374,7 +375,7 @@ module Fifo (
 		.port1_addr(push_addr),
 		.port1_clk(clock_port),
 		.port2_addr(next_pop_addr),
-		.port2_clk(clock_port),
+		.port2_clk(u97_output_port),
 		.port1_data_in_data(input_port_data),
 
 		.port1_write_en(push),
@@ -382,6 +383,7 @@ module Fifo (
 	);
 
 	assign output_port_data = output_data_data;
+	assign u97_output_port = clock_port;
 	assign input_data_data = input_port_data;
 endmodule
 
@@ -409,7 +411,7 @@ module Memory (
 		end
 	end
 
-	always @(posedge port1_clk) begin
+	always @(posedge port2_clk) begin
 		real_mem_port2_data_out <= mem[port2_addr];
 	end
 

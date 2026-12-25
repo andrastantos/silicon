@@ -21,6 +21,7 @@ module top (
 	logic d;
 	logic dd;
 	logic u1_out_a;
+	logic u7_output_port;
 	logic yyyy;
 	logic out_a;
 	logic outc;
@@ -37,7 +38,7 @@ module top (
 
 	and_gate A (
 		.in_a(tttt),
-		.in_b(tttt),
+		.in_b(u7_output_port),
 		.out_a(A_out_a)
 	);
 
@@ -70,6 +71,7 @@ module top (
 	assign out_4 = 1'hx;
 	assign ttt = tttt;
 	assign d = 1'hx;
+	assign u7_output_port = tttt;
 	assign out_1 = out_a;
 	assign yyyy = out_a;
 	assign out_3 = outc;
