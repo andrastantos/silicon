@@ -665,6 +665,72 @@ def test_too_much_precision():
         assert "can't have more fractional bits than their length" in message
         assert f"length is {length}, precision is {precision}" in message
 
+def test_slice_bounds():
+    """
+    Slices must not reach outside of the bits of a number, neither in hardware nor in testbenches. Index 0 is the lowest integer bit.
+    """
+    F42 = Number(length=4, signed=False, precision=2)
+    SF62 = Number(length=6, signed=True, precision=2)
+    F22 = Number(length=2, signed=False, precision=2)
+    # Type, good slices, bad slices
+    cases = (
+        (Unsigned(4), (0, 3, slice(3, 0), slice(0, 4)), (4, slice(4, 0), slice(0, 5), slice(9, 8), -1)),
+        (Signed(4), (3, slice(3, 0)), (4, slice(4, 1))),
+        (logic, (0, ), (1, slice(1, 0), -1)),
+        (F42, (0, 1, slice(1, 0)), (2, 3, 4, slice(2, 0), slice(3, 0), -3, slice(1, -3))),
+        (SF62, (3, slice(3, 0)), (4, 5, slice(5, 2))),
+        (F22, (), (0, 1)),
+    )
+
+    def make_top(net_type, key):
+        class Top(Module):
+            in_a = Input(net_type)
+            out_a = Output()
+
+            def body(self):
+                self.out_a <<= self.in_a[key]
+
+            def simulate(self):
+                self.in_a <<= Number.NetValue(net_type.max_sim_val, net_type.precision)
+                yield 1
+                assert self.out_a.sim_value == self.in_a[key]
+                self.checked = True
+        with Netlist().elaborate() as netlist:
+            top = Top()
+        return netlist, top
+
+    class Testbench(Module):
+        def body(self):
+            self.wires = [Wire(net_type) for net_type, _, _ in cases]
+            # Unused wires would be removed
+            self.readers = [Wire(net_type) for net_type, _, _ in cases]
+            for wire, reader in zip(self.wires, self.readers):
+                reader <<= wire
+
+        def simulate(self):
+            for wire, (net_type, good, bad) in zip(self.wires, cases):
+                wire <<= Number.NetValue(net_type.max_sim_val, net_type.precision)
+                yield 1
+                for key in good:
+                    wire[key]
+                for key in bad:
+                    with pytest.raises(SyntaxErrorException, match="out of bounds|negative"):
+                        wire[key]
+            self.checked = True
+
+    for net_type, good, bad in cases:
+        for key in good:
+            netlist, top = make_top(net_type, key)
+            netlist.simulate(os.devnull)
+            assert top.checked
+        for key in bad:
+            with pytest.raises(SyntaxErrorException, match="out of bounds|negative"):
+                make_top(net_type, key)
+    with Netlist().elaborate() as netlist:
+        testbench = Testbench()
+    netlist.simulate(os.devnull)
+    assert testbench.checked
+
 def test_sim_cast():
     """Casts in simulation must return what the same cast does in hardware, whether the value is a number or a net"""
     S4 = Signed(4)

@@ -578,6 +578,7 @@ class Number(NetTypeFactory):
         """
         def construct(self, slice: Union[int, slice], number: 'NumberMeta') -> None:
             self.key = Number.Instance.Key(slice, number)
+            self.key.check_bounds(number)
             self.input_port = Input(number)
             # At least in SystemVerilog slice always returns unsigned.
             # That I think makes more sense so I'll implement it that way here too.
@@ -605,8 +606,6 @@ class Number(NetTypeFactory):
             if self.key.start < 0 or self.key.end < 0:
                 raise FixmeException("Number slices with negative ranges are not yet supported!!")
             assert self.key.start >= self.key.end
-            if self.key.start >= self.input_port.get_net_type().length:
-                raise FixmeException("Accessing slices of a Number outside it's length is not yet supported!!")
             if end == start:
                 return f"{rhs_name}[{start}]", op_precedence
             else:
@@ -837,6 +836,19 @@ class Number(NetTypeFactory):
                 if result.end > self.start or result.start > self.start:
                     raise SyntaxErrorException("Slice of slices is out of bounds. The inner slice cannot fit in the outer one")
                 return result
+            def check_bounds(self, net_type: 'NumberMeta') -> None:
+                """
+                Raises an exception if the slice reaches outside of the bits of net_type.
+
+                Index 0 is the lowest integer bit, so fractional bits have negative indices.
+                """
+                highest = net_type.int_length - 1
+                lowest = -net_type.precision
+                if self.end < lowest:
+                    raise FixmeException("Number slices with negative ranges are not yet supported!!")
+                if self.start > highest:
+                    slice_str = f"[{self.start}]" if self.start == self.end else f"[{self.start}:{self.end}]"
+                    raise SyntaxErrorException(f"Slice {slice_str} is out of bounds for {net_type.__name__}, which has bits [{highest}:{lowest}]")
             def get_num_bits(self):
                 # Return the number of bits within the slice
                 return self.start - self.end + 1
@@ -1035,7 +1047,10 @@ class Number(NetTypeFactory):
         @classmethod
         def get_slice(cls, key: Any, junction: Junction) -> Any:
             if Context.current() == Context.simulation:
-                return Number.Accessor.static_sim(junction.sim_value, Number.Instance.Key(key, junction.get_net_type()), junction.get_net_type().precision)
+                net_type = junction.get_net_type()
+                key = Number.Instance.Key(key, net_type)
+                key.check_bounds(net_type)
+                return Number.Accessor.static_sim(junction.sim_value, key, net_type.precision)
             else:
                 return Number.Accessor(slice=key, number=cls)(junction)
 
