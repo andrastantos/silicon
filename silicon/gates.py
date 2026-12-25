@@ -421,14 +421,9 @@ class UnaryGate(Gate):
 class not_gate(UnaryGate):
     def sim_op(self, input: Port) -> Any:
         input_val = _sim_value(input)
-        if input_val is None:
+        if input_val is None or input_val.value is None:
             return None
-        bits = self.output_port.get_num_bits()
-        ret_val = Number.NetValue(input_val).invert(bits)
-        # invert() returns the bit pattern as an unsigned number: a signed output needs its two's complement value
-        if _is_signed(self.output_port) and ret_val is not None and ret_val >= 1 << (bits - 1):
-            ret_val = ret_val - (1 << bits)
-        return ret_val
+        return self.output_port.get_net_type().bits_to_net_value(~input_val.value)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "~", back_end.get_operator_precedence("~", back_end.UNARY)

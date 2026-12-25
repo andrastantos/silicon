@@ -189,6 +189,43 @@ def _(s): s.o <<= SelectOne(s.c, s.a, default_port=s.d)
 @case("fractional_selectfirst", {"c": logic, "d": logic, "a": F42, "b": SF53, "e": U(2)})
 def _(s): s.o <<= SelectFirst(s.c, s.a, s.d, s.b, default_port=s.e)
 
+# Operations on the bit-pattern of fractional numbers. Some of the test vectors are integers, which must get the right precision
+SF42 = Number(length=4, signed=True, precision=2)
+@case("fractional_not", {"a": F42})
+def _(s): s.o <<= ~s.a
+@case("fractional_signed_not", {"a": SF42})
+def _(s): s.o <<= ~s.a
+@case("fractional_slice", {"a": F42})
+def _(s): s.o <<= s.a[1:0]
+@case("fractional_signed_slice", {"a": SF42})
+def _(s): s.o <<= s.a[1:0]
+@case("fractional_bit", {"a": F42})
+def _(s): s.o <<= s.a[1]
+@case("fractional_concat", {"a": F42, "b": U(4), "c": SF42})
+def _(s): s.o <<= concat(s.a, s.b, s.c)
+@case("signed_concat", {"a": S(4), "b": U(4), "c": S(4)})
+def _(s): s.o <<= concat(s.a, s.b, s.c)
+
+# Changing the type of fractional numbers
+@case("fractional_cast_to_lower_precision", {"a": F53})
+def _(s): s.o <<= F42(s.a)
+@case("fractional_cast_to_higher_precision", {"a": F42})
+def _(s): s.o <<= Number(length=8, signed=False, precision=4)(s.a)
+@case("fractional_cast_to_int", {"a": SF53})
+def _(s): s.o <<= S(2)(s.a)
+@case("fractional_cast_truncate", {"a": Number(length=6, signed=True, precision=2)})
+def _(s): s.o <<= SF42(s.a)
+
+# Fractional constants
+@case("fractional_const_add", {"a": F42})
+def _(s): s.o <<= s.a + F42(1.5)
+@case("fractional_const_signed_add", {"a": SF42})
+def _(s): s.o <<= s.a + SF42(-1.25)
+@case("fractional_const_mul", {"a": F42})
+def _(s): s.o <<= s.a * F53(1.125)
+@case("fractional_const_select", {"c": logic, "a": F53})
+def _(s): s.o <<= Select(s.c, s.a, F42(1.5))
+
 # Gates with their own expressions
 @case("bool_nonzero", {"a": U(4)})
 def _(s): s.o <<= bool_gate(s.a)

@@ -609,28 +609,17 @@ class Number(NetTypeFactory):
             shift = end
             mask = (1 << (start - end + 1)) - 1
             if in_val is None:
-                out_val = None
-            else:
-                out_val = (in_val >> shift) & mask
-            return out_val
+                return None
+            if in_val.value is None:
+                return Number.NetValue(None)
+            # Slices work on the bit-pattern of the input, and the result is always an integer
+            return Number.NetValue((in_val.value >> shift) & mask)
 
         def simulate(self) -> TSimEvent:
-            input_type = self.input_port.get_net_type()
-
-            # In simulation we represent fractional types as integers, so the ranges must start from 0 for the right-most (fractional) bit-position.
-            start = self.key.start + input_type.precision
-            end = self.key.end + input_type.precision
-
-            shift = end
-            mask = (1 << (start - end + 1)) - 1
+            precision = self.input_port.get_net_type().precision
             while True:
                 yield self.input_port
-                in_val = self.input_port.sim_value
-                if in_val is None:
-                    out_val = None
-                else:
-                    out_val = (in_val >> shift) & mask
-                self.output_port <<= out_val
+                self.output_port <<= self.static_sim(self.input_port.sim_value, self.key, precision)
         def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
             assert False
         def is_combinational(self) -> bool:
@@ -721,18 +710,14 @@ class Number(NetTypeFactory):
         def simulate(self) -> TSimEvent:
             while True:
                 yield self.input_port
-                input_val = adjust_precision_sim(self.input_port.sim_value, self.input_port.precision, self.output_port.precision)
-                if input_val is None:
+                input_val = self.input_port.sim_value
+                if input_val is None or input_val.value is None:
                     self.output_port <<= None
                 else:
-                    output_bit_mask = (1 << self.output_port.get_net_type().int_length) - 1
-                    input_val &= output_bit_mask
-                    if self.output_port.signed:
-                        if input_val > self.output_port.get_net_type().max_val:
-                            input_val = Number.NetValue(input_val.value - output_bit_mask - 1, input_val.precision)
+                    bits = adjust_precision_sim(input_val.value, self.input_port.precision, self.output_port.precision)
                     # So far we've done what the RTL is doing. However, that might still be a mistake if output is not a full power-of-two range.
                     # This however will get caught in the implementation if __ilshift__
-                    self.output_port <<= input_val
+                    self.output_port <<= self.output_port.get_net_type().bits_to_net_value(bits)
         def is_combinational(self) -> bool:
             """
             Returns True if the module is purely combinational, False otherwise
@@ -1134,11 +1119,27 @@ class Number(NetTypeFactory):
 
             Returns potentially modified sim_value for assignment.
             """
-            if sim_value is None:
+            if sim_value is None or sim_value.value is None:
                 return sim_value
-            if sim_value > cls.max_sim_val or sim_value < cls.min_sim_val:
+            # Values on a net must have the precision of the net, or the bit-pattern of them would be wrong: that's what
+            # slices, concatenations, inversions and the VCD file use.
+            if sim_value.precision != cls.precision:
+                sim_value = Number.NetValue(adjust_precision_sim(sim_value.value, sim_value.precision, cls.precision), cls.precision)
+            if sim_value.value > cls.max_sim_val or sim_value.value < cls.min_sim_val:
                 raise SimulationException(f"Can't assign to net '{parent_junction}' the value '{sim_value}'. That value is outside of the representable range.", parent_junction)
             return sim_value
+
+        @classmethod
+        def bits_to_net_value(cls, bits: int) -> 'Number.NetValue':
+            """
+            Returns the simulation value for a bit-pattern (including the fractional bits) on a net of this type.
+
+            Bits above the length of the type are ignored.
+            """
+            bits &= (1 << cls.length) - 1
+            if cls.signed and bits >= 1 << (cls.length - 1):
+                bits -= 1 << cls.length
+            return Number.NetValue(bits, cls.precision)
 
         @classmethod
         def sim_constant_to_net_value(cls, value: 'Constant') -> 'Number.NetValue':
@@ -1575,18 +1576,20 @@ class Number(NetTypeFactory):
                     raise SyntaxErrorException("Not all bits in Number have sources")
                 sub_port = input_map[sub_port_key]
                 last_top_idx = sub_port_key.end + cls.precision if not sub_port_key.is_sequential else last_top_idx - sub_port.length
-                concat_map.append((sub_port, last_top_idx))
+                mask = (1 << (current_top_idx - last_top_idx + 1)) - 1
+                concat_map.append((sub_port, last_top_idx, mask))
             return concat_map
 
         @classmethod
-        def simulate_concatenated_expression(cls, prep_cache: Any) -> int:
-            value = 0
-            for sub_port, last_top_idx in prep_cache:
+        def simulate_concatenated_expression(cls, prep_cache: Any) -> Optional['Number.NetValue']:
+            bits = 0
+            for sub_port, last_top_idx, mask in prep_cache:
                 sub_source_value = sub_port.sim_value
-                if sub_source_value is None:
+                if sub_source_value is None or sub_source_value.value is None:
                     return None
-                value |= sub_source_value << last_top_idx
-            return value
+                # Concatenation works on bit-patterns. The mask is needed for negative values: they would set all the bits above them
+                bits |= (sub_source_value.value & mask) << last_top_idx
+            return cls.bits_to_net_value(bits)
 
 
     net_type = Instance

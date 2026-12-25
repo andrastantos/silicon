@@ -45,7 +45,12 @@ class ConstantModule(GenericModule):
         return ret_val, 0
 
     def simulate(self) -> TSimEvent:
-        self.output_port <<= self.constant.value
+        value = self.constant.value
+        net_type = self.output_port.get_net_type()
+        # The value of a constant is in the representation of its type: for a fractional Number it includes the fractional bits
+        if value is not None and hasattr(net_type, "sim_constant_to_net_value"):
+            value = net_type.sim_constant_to_net_value(self.constant)
+        self.output_port <<= value
 
     def is_combinational(self) -> bool:
         """

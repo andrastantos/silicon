@@ -570,6 +570,22 @@ def test_fractional1_sim():
 
     test.simulation(Top, inspect.currentframe().f_code.co_name)
 
+def test_fractional_sim_precision():
+    """Whatever is assigned to a net in simulation, must end up having the precision of the net"""
+    values = []
+    class Top(Module):
+        a = Input(Number(length=5, signed=True, precision=2))
+
+        def simulate(self) -> TSimEvent:
+            for value in (1, 1.0, 1.25, -2, -0.25, Number.NetValue(13, 3), Number.NetValue(-13, 3)):
+                self.a <<= value
+                yield 10
+                values.append((self.a.sim_value.value, self.a.sim_value.precision))
+
+    test.simulation(Top, inspect.currentframe().f_code.co_name)
+    # The last two are +/-1.625: the bits that don't fit are cut off, just as they are in hardware
+    assert values == [(4, 2), (4, 2), (5, 2), (-8, 2), (-1, 2), (6, 2), (-7, 2)]
+
 def test_sim_value_fract():
     def test_result(expected_value, operation, *args):
         result = getattr(type(args[0]), operation)(*args)
