@@ -55,7 +55,6 @@ class JunctionBase(object):
     def _init_phase2(self, parent_module: 'Module'):
         assert parent_module is not None
         self._parent_module = parent_module
-        Context.register(self._context_change)
         parent_module._impl.netlist.symbol_table[parent_module].add_auto_symbol(self)
 
     def __getitem__(self, key: Any) -> Any:
@@ -344,26 +343,18 @@ class JunctionBase(object):
         assert False, "We shouldn't ever be here!!!"
         return super().__ilshift__(other)
 
-    def ilshift__impl(self, other: Any) -> 'Junction':
-        assert False, "We shouldn't ever be here!!!"
-        return self.__ilshift__none(other)
-
     def __ilshift__(self, other: Any) -> 'Junction':
-        return self.__ilshift__impl(other)
+        context = Context.current()
+        if context == Context.simulation:
+            return self.ilshift__sim(other)
+        elif context == Context.elaboration:
+            return self.ilshift__elab(other)
+        else:
+            return self.ilshift__none(other)
 
     @abstractmethod
     def ilshift__sim(self, other: Any) -> 'Junction':
         raise NotImplementedError()
-
-    def _context_change(self, context: Context) -> None:
-        if context is None:
-            self.__ilshift__impl = self.ilshift__none
-        elif context == Context.simulation:
-            self.__ilshift__impl = self.ilshift__sim
-        elif context == Context.elaboration:
-            self.__ilshift__impl = self.ilshift__elab
-        else:
-            assert False
 
     @abstractmethod
     def set_source(self, source: Any, scope: 'Module') -> None:

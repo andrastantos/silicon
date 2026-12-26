@@ -25,33 +25,16 @@ class EdgeTrigger(object):
 class NetValue(object):
     pass
 class Context(object):
+    # NOTE: this is global, so it must not hold on to anything that belongs to a netlist: that would never be freed.
     stack = []
-    listeners = set()
-
-    @staticmethod
-    def register(callback: Callable):
-        Context.listeners.add(callback)
-        callback(Context.current())
-    @staticmethod
-    def unregister(callback: Callable):
-        Context.listeners.remove(callback)
 
     @staticmethod
     def push(context: Any):
-        notify = context != Context.current()
         Context.stack.append(context)
-        if notify:
-            for callback in Context.listeners:
-                callback(context)
 
     @staticmethod
     def pop() -> Any:
-        ret_val = Context.stack.pop()
-        new_context = Context.current()
-        if ret_val != new_context:
-            for callback in Context.listeners:
-                callback(new_context)
-        return ret_val
+        return Context.stack.pop()
 
     @staticmethod
     def current() -> Any:

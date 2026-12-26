@@ -536,7 +536,7 @@ class Module(object):
 
 
             #print(f"================= module init called from: {self._filename}:{self._lineno} for module {type(self)}")
-            self.setattr__impl = self._setattr__normal
+            self.setattr__impl = self._setattr__default # Gets temporarily replaced in the various phases of elaboration
             with ScopedAttr(self, "setattr__impl", self._setattr__construction):
                 self._frozen_port_list = False
                 self._ports = OrderedDict()
@@ -636,20 +636,6 @@ class Module(object):
                 # member is 'get_auto_port_to_bind', which is protected against being called from anywhere else but 'construct'.
                 del self._parent_local_junctions
                 #show_callers_locals()
-            Context.register(self._context_change)
-
-        def _context_change(self, context: Context) -> None:
-            # Called by Context every time there's a change in context
-            if context == Context.construction:
-                self.setattr__impl = self._setattr__normal
-            elif context == Context.elaboration:
-                self.setattr__impl = self._setattr__normal
-            elif context == Context.generation:
-                self.setattr__impl = self._setattr__normal
-            elif context == Context.simulation:
-                self.setattr__impl = self._setattr__simulation
-            else:
-                self.setattr__impl = self._setattr__normal
 
         def get_sub_modules(self) -> Sequence['Module']:
             return self._sub_modules
@@ -902,6 +888,12 @@ class Module(object):
             #    else:
             #        return self._set_no_bind_attr(name, value)
             #    '''
+
+        def _setattr__default(self, name, value) -> None:
+            if Context.current() == Context.simulation:
+                self._setattr__simulation(name, value)
+            else:
+                self._setattr__normal(name, value)
 
         def _setattr__normal(self, name, value) -> None:
             """
