@@ -129,7 +129,7 @@ class gate_array(Module):
         self.hsync_cnt = Wire(Unsigned(length=6))
         self.hsync_after_vsync_cnt = Wire(Unsigned(length=2))
         self.hsync_int = Wire(logic)
-        hsync_at_limit = self.hsync_cnt == hsync_limit
+        hsync_at_limit = hsync_falling_edge & (self.hsync_cnt == hsync_limit - 1)
         # This is complex here. On top of the standard resettable counter on hsync, we have the following logic:
         # - When interrupt is acknowledged, clear MSB to make sure interrupts are not fired closer than 32 scan-lines
         # - If int_delay is set (being written as 1), reset counter
@@ -148,11 +148,11 @@ class gate_array(Module):
                     (self.hsync_cnt + 1)[5:0],
                     0
                 )
-            ) & concat(~int_ack, "5'b1"),
+            ) & concat(~int_ack, "5'b11111"),
             0
         )
         self.hsync_cnt <<= Reg(next_hsync_cnt)
-        self.hsync_int <<= Reg(Select(int_ack | int_delay, Select(hsync_at_limit | (hsync_after_vsync_stop & next_hsync_cnt[5]), self.hsync_int, 1), 0))
+        self.hsync_int <<= Reg(Select(int_ack | int_delay, Select(hsync_at_limit | (hsync_after_vsync_stop & self.hsync_cnt[5]), self.hsync_int, 1), 0))
         self.n_int <<= ~self.hsync_int
 
         # Video interface
@@ -301,6 +301,78 @@ def test_sim():
                         expected = page if page < 4 else secondary_page * 4 + page - 4
                         assert self.addr_out == expected, f"config {config}, addr {addr}: got {self.addr_out.sim_value}, expected {expected}"
             print("RAM paging OK")
+
+            # Interrupts
+            def scan_line() -> None:
+                self.hsync <<= 1
+                for i in range(3):
+                    yield from clk()
+                self.hsync <<= 0
+                for i in range(5):
+                    yield from clk()
+
+            def scan_lines(cnt: int) -> None:
+                for i in range(cnt):
+                    yield from scan_line()
+
+            def lines_to_int() -> int:
+                for i in range(200):
+                    assert self.n_int == 1
+                    yield from scan_line()
+                    if self.n_int == 0:
+                        return i + 1
+                assert False, "No interrupt"
+
+            def int_ack() -> None:
+                self.n_m1 <<= 0
+                self.n_iorq <<= 0
+                for i in range(3):
+                    yield from clk()
+                self.n_m1 <<= 1
+                self.n_iorq <<= 1
+                yield from clk()
+                assert self.n_int == 1
+
+            def check_lines_to_int(expected: int) -> None:
+                lines = yield from lines_to_int()
+                assert lines == expected, f"Interrupt after {lines} lines, expected {expected}"
+
+            yield from write(0x90) # Clears the counter
+            yield from check_lines_to_int(52)
+            yield from int_ack()
+            yield from check_lines_to_int(52)
+            # Acknowledge arrives late, but less than 32 lines late: no change in timing
+            yield from scan_lines(20)
+            assert self.n_int == 0
+            yield from int_ack()
+            yield from check_lines_to_int(32)
+            # Acknowledge is more than 32 lines late: the top bit of the counter is cleared
+            yield from scan_lines(40)
+            yield from int_ack()
+            yield from check_lines_to_int(44)
+            # Clearing the counter also clears the pending interrupt
+            yield from write(0x90)
+            assert self.n_int == 1
+            yield from scan_lines(30)
+            yield from write(0x90)
+            yield from check_lines_to_int(52)
+            yield from int_ack()
+            # The second HSYNC in VSYNC clears the counter and interrupts if it reached 32
+            for lines_before_vsync, expect_int in ((29, False), (30, True), (45, True)):
+                yield from write(0x90)
+                yield from scan_lines(lines_before_vsync)
+                self.vsync <<= 1
+                yield from scan_line()
+                assert self.n_int == 1
+                yield from scan_line()
+                assert self.n_int == (not expect_int), f"{lines_before_vsync} lines before VSYNC: n_int is {self.n_int.sim_value}"
+                if expect_int:
+                    yield from int_ack()
+                yield from scan_lines(6)
+                self.vsync <<= 0
+                yield from check_lines_to_int(46)
+                yield from int_ack()
+            print("Interrupts OK")
 
             now = yield 10
             print(f"Done at {now}")
