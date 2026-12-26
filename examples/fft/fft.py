@@ -179,7 +179,7 @@ class ButterflyMem(GenericModule):
         self.delayed_last = Wire(logic)
 
         next_flushing = Select(self.flush_in,
-            Select(self.output_data.ready & self.flushing & self.addr_cnt == (2**self.addr_len-1),
+            Select(self.output_data.ready & self.flushing & (self.addr_cnt == (2**self.addr_len-1)),
                 self.flushing,
                 0
             ),

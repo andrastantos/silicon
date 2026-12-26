@@ -76,7 +76,7 @@ class gate_array(Module):
         for i in range(17):
             self.pen_colors.append(Wire(Unsigned(length=5)))
         for i in range(17):
-            self.pen_colors[i] <<= Reg(Select(reg_wr & color_select & self.pen_sel_reg == i, self.pen_colors[i], self.data_in[4:0]))
+            self.pen_colors[i] <<= Reg(Select(reg_wr & color_select & (self.pen_sel_reg == i), self.pen_colors[i], self.data_in[4:0]))
         # video mode and ROM enable
         self.next_video_mode = Wire(Unsigned(length=2))
         self.video_mode = Wire(Unsigned(length=2))
@@ -98,10 +98,10 @@ class gate_array(Module):
         self.secondary_ram_page <<= Reg(Select(reg_wr & ram_page_select & self.data_in[5], self.secondary_ram_page, self.data_in[4:3]))
         self.ram_config <<= Reg(Select(reg_wr & ram_page_select, self.ram_config, self.data_in[2:0]))
 
-        page0 = self.addr == 0 & self.n_mreq
-        page1 = self.addr == 1 & self.n_mreq
-        page2 = self.addr == 2 & self.n_mreq
-        page3 = self.addr == 3 & self.n_mreq
+        page0 = (self.addr == 0) & ~self.n_mreq
+        page1 = (self.addr == 1) & ~self.n_mreq
+        page2 = (self.addr == 2) & ~self.n_mreq
+        page3 = (self.addr == 3) & ~self.n_mreq
         self.rom_u_en <<= ~self.rom_u_dis & page3
         self.rom_l_en <<= ~self.rom_l_dis & page0
         self.ram_en <<= (self.rom_u_dis & page3) | (self.rom_l_dis & page0) | page1 | page2
