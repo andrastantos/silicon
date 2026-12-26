@@ -924,11 +924,14 @@ class GenericLatch(GenericModule):
                     self.output_port <<= self.output_port.get_net_type().get_default_sim_value()
 
         has_reset = self.reset_port.has_driver()
+        wait_for = (self.latch_port, self.input_port)
+        if has_reset:
+            wait_for = (self.reset_port, ) + wait_for
+            # The output follows the reset value as well while reset is active
+            if self.reset_value_port.has_driver():
+                wait_for += (self.reset_value_port, )
         while True:
-            if has_reset:
-                yield (self.reset_port, self.latch_port, self.input_port)
-            else:
-                yield (self.latch_port, self.input_port)
+            yield wait_for
 
             if has_reset and self.reset_port.sim_value == 1:
                 reset()

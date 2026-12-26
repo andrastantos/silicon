@@ -661,6 +661,41 @@ def test_latch_with_inverted_enable():
     assert [int(x) for x in out] == [q for _, _, q in steps]
 
 
+@requires_iverilog
+@pytest.mark.parametrize("kind", ("number", "struct"))
+def test_latch_reset_value_change(kind: str):
+    """
+    While reset is active, the output of a latch follows its reset value. Most steps change nothing else: a change
+    of any other input would make the simulation look at the reset value as well.
+    """
+    def body(s):
+        def cast(value):
+            return value if kind == "number" else explicit_adapt(value, InnerStruct)
+        s.o <<= explicit_adapt(HighLatch(cast(s.a), latch_port=s.en, reset_port=s.r, reset_value_port=cast(s.v)), U(7))
+        s.p <<= explicit_adapt(LowLatch(cast(s.a), latch_port=s.en_n, reset_port=s.r, reset_value_port=cast(s.v)), U(7))
+
+    # (en, r, a, v) -> expected output. Starts closed and without reset: the 'initial' assignment of the reset value
+    # would overwrite anything else at time 0
+    steps = [
+        (0, 0, 1, 2, None), (0, 1, 1, 2, 2), (0, 1, 1, 65, 65), (0, 1, 1, 127, 127), (0, 0, 1, 127, 127),
+        (0, 0, 1, 30, 127), (1, 0, 1, 30, 1), (1, 0, 1, 31, 1), (1, 1, 1, 31, 31), (1, 1, 1, 90, 90), (1, 0, 1, 90, 1),
+    ]
+    inputs = {"en": logic, "en_n": logic, "r": logic, "a": U(7), "v": U(7)}
+    outputs = ("o", "p")
+    vectors = [{"en": en, "en_n": 1 - en, "r": r, "a": a, "v": v} for en, r, a, v, _ in steps]
+    name = f"latch_reset_value_change_{kind}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    # Members of structs can be negative
+    silicon_results = [{o: None if value is None else value & 127 for o, value in row.items()} for row in silicon_results]
+    expected = [{"o": step[-1], "p": step[-1]} for step in steps]
+    assert silicon_results == expected
+    assert verilog_results == expected
+
+
 if __name__ == "__main__":
     for case_name in CASES:
         test_verilog_matches_simulation(case_name)
