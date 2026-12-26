@@ -306,6 +306,46 @@ def test_number_to_struct_sim():
     test_number_to_struct("sim")
 
 
+def test_struct_number_conversion_sim():
+    """
+    Conversions work on the bit-pattern of the members, which is different from their value for signed and fractional numbers.
+    """
+    class Sample(Struct):
+        s = Signed(4)
+        f = Number(length=6, signed=True, precision=3)
+        u = Number(length=5, signed=False, precision=2)
+
+    class top(Module):
+        num_in = Input(Unsigned(15))
+        s_out = Output(Signed(4))
+        f_out = Output(Number(length=6, signed=True, precision=3))
+        u_out = Output(Number(length=5, signed=False, precision=2))
+        num_out = Output(Unsigned(15))
+
+        def body(self):
+            self.sample = Wire(Sample)
+            self.sample <<= explicit_adapt(self.num_in, Sample)
+            self.s_out <<= self.sample.s
+            self.f_out <<= self.sample.f
+            self.u_out <<= self.sample.u
+            self.num_out <<= explicit_adapt(self.sample, Unsigned(15))
+
+        def simulate(self) -> TSimEvent:
+            for s, f, u in ((0, 0, 0), (7, 31, 31), (8, 32, 16), (15, 63, 1), (9, 5, 22), (3, 42, 7)):
+                bits = f << 9 | s << 5 | u # Members are in alphabetical order
+                self.num_in <<= bits
+                yield 10
+                assert self.s_out.sim_value == (s if s < 8 else s - 16)
+                assert float(self.f_out.sim_value) == (f if f < 32 else f - 64) / 8
+                assert float(self.u_out.sim_value) == u / 4
+                assert self.num_out.sim_value == bits
+            self.num_in <<= None
+            yield 10
+            assert self.s_out.sim_value is None
+            assert self.num_out.sim_value is None
+
+    test.simulation(top, "test_struct_number_conversion_sim")
+
 def test_multi_assign(mode: str = "rtl"):
     pixel_width = 8
 

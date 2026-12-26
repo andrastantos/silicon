@@ -8,7 +8,7 @@ from .module import Module, GenericModule, InlineExpression, InlineBlock, Inline
 from .port import Input, Output, Junction
 from .utils import TSimEvent, adapt, Context, is_net_type
 from collections import OrderedDict
-from .number import Unsigned, Number
+from .number import Unsigned, Number, is_number
 from .port import Wire
 from .exceptions import AdaptTypeError
 
@@ -325,12 +325,13 @@ class Struct(Composite, support_reverse=False):
                 xnets = self._impl.netlist.get_xnets_for_junction(self.input_port)
                 value = 0
                 for xnet, _ in xnets.values():
-                    xval = xnet.sim_value
-                    if xval is None:
+                    # We need the bit-pattern of the members and not their value: these are different for fractional and negative numbers.
+                    bits = getattr(xnet.sim_value, "value", None)
+                    if bits is None:
                         value = None
                         break
-                    value = value << xnet.get_num_bits()
-                    value |= xval
+                    num_bits = xnet.get_num_bits()
+                    value = (value << num_bits) | (bits & ((1 << num_bits) - 1))
                 self.output_port <<= value
 
         def is_combinational(self) -> bool:
@@ -375,14 +376,17 @@ class Struct(Composite, support_reverse=False):
             while True:
                 yield inputs
                 members = self.output_port.get_all_member_junctions(add_self=False)
-                value = self.input_port.sim_value
+                value = getattr(self.input_port.sim_value, "value", None)
                 for member in reversed(members):
                     if value is None:
                         member <<= None
                     else:
-                        bits = member.get_num_bits()
-                        member <<= value & ((1 << bits) -1)
-                        value = value >> bits
+                        num_bits = member.get_num_bits()
+                        bits = value & ((1 << num_bits) - 1)
+                        # We have the bit-pattern of the member and not its value: these are different for fractional and negative numbers.
+                        net_type = member.get_net_type()
+                        member <<= net_type.bits_to_net_value(bits) if is_number(net_type) else bits
+                        value >>= num_bits
 
         def is_combinational(self) -> bool:
             """
