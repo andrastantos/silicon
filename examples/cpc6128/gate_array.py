@@ -196,105 +196,118 @@ class gate_array(Module):
 def test_verilog():
     test.rtl_generation(gate_array, "gate_array")
 
-'''
 def test_sim():
-    class mc6845_tb(mc6845):
+    class gate_array_tb(gate_array):
         def simulate(self) -> TSimEvent:
             def clk() -> int:
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
+                yield 0
+
+            def write(data: int) -> None:
+                # Z80 I/O write cycle: M1 is inactive
+                self.addr <<= 1
+                self.data_in <<= data
+                self.n_iorq <<= 0
+                self.n_wr <<= 0
+                yield from clk()
+                self.n_iorq <<= 1
+                self.n_wr <<= 1
+                self.data_in <<= 0
+                yield from clk()
+
+            def set_color(pen: int, color: int) -> None:
+                yield from write(pen) # Pen 16 is the border
+                yield from write(0x40 | color)
+
+            def check_colors(expected: Sequence[int]) -> None:
+                for pen, color in enumerate(expected):
+                    assert self.pen_colors[pen] == color, f"pen {pen} is {self.pen_colors[pen].sim_value}, expected {color}"
+
+            def check_enables(rom_l_dis: int, rom_u_dis: int) -> None:
+                for page in range(4):
+                    self.addr <<= page
+                    rom_l_en = page == 0 and not rom_l_dis
+                    rom_u_en = page == 3 and not rom_u_dis
+                    self.n_mreq <<= 0
+                    yield 1
+                    assert self.rom_l_en == rom_l_en
+                    assert self.rom_u_en == rom_u_en
+                    assert self.ram_en == (not rom_l_en and not rom_u_en)
+                    self.n_mreq <<= 1
+                    yield 1
+                    assert self.rom_l_en == 0
+                    assert self.rom_u_en == 0
+                    assert self.ram_en == 0
 
             print("Simulation started")
-            self.rst = 1
-            self.clk = 1
+            self.rst <<= 1
+            self.clk <<= 1
+            self.n_m1 <<= 1
+            self.n_wr <<= 1
+            self.n_rd <<= 1
+            self.n_mreq <<= 1
+            self.n_iorq <<= 1
+            self.pix_en <<= 0
+            self.addr <<= 0
+            self.data_in <<= 0
+            self.dispen <<= 0
+            self.hsync <<= 0
+            self.vsync <<= 0
             yield 10
             for i in range(5):
                 yield from clk()
-            self.bus_en = 0
-            self.n_cs = 1
-            self.n_wr = None
-            self.data_in = 0
-            self.addr = 0
-
-            self.n_lpstb = 1
-
+            self.rst <<= 0
             yield from clk()
-            self.rst = 0
-            for i in range(5):
-                yield from clk()
 
-            def read(reg_idx: int) -> Optional[int]:
-                # Select register by writing to the index
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 0
-                self.data_in = reg_idx
-                yield from clk()
-                # Read from data register and return it
-                self.n_cs = 0
-                self.n_wr = 1
-                self.bus_en = 1
-                self.addr = 1
-                self.data_in = None
-                yield from clk()
-                self.n_cs = 1
-                self.n_wr = None
-                self.bus_en = 0
-                self.addr = None
-                self.data_in = None
-                return self.data_out.sim_value
+            # Palette: writing a pen must leave all the others alone
+            colors = [0] * 17
+            for pen in range(17):
+                colors[pen] = (pen * 7 + 3) % 32
+                yield from set_color(pen, colors[pen])
+                check_colors(colors)
+            # Interrupt acknowledge (M1 is active) is not a register write, whatever WR is
+            self.addr <<= 1
+            self.data_in <<= 0x5f
+            self.n_m1 <<= 0
+            self.n_iorq <<= 0
+            self.n_wr <<= 0
+            yield from clk()
+            self.n_m1 <<= 1
+            self.n_iorq <<= 1
+            self.n_wr <<= 1
+            yield from clk()
+            check_colors(colors)
+            print("Palette OK")
 
-            def write(reg_idx:int, data:int) -> None:
-                # Select register by writing to the index
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 0
-                self.data_in = reg_idx
-                yield from clk()
-                # Write data into data register
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 1
-                self.data_in = data
-                yield from clk()
-                self.n_cs = 1
-                self.n_wr = 1
-                #self.n_wr = None
-                self.bus_en = 0
-                #self.addr = None
-                #self.data_in = None
+            # ROM enables and address decode
+            for rom_dis in range(4):
+                yield from write(0x80 | rom_dis << 2)
+                yield from check_enables(rom_l_dis = rom_dis & 1, rom_u_dis = rom_dis >> 1)
+            print("Address decode OK")
 
-            yield from write(0, 14)
-            yield from write(1, 5)
-            yield from write(2, 7)
-            yield from write(3, 3)
-            yield from write(4, 10) # 10 character lines per frame
-            yield from write(5, 0) # No fractional line at the end (for now)
-            yield from write(6, 5) # 5 visible character lines
-            yield from write(7, 7)
-            yield from write(8, 0) # No interlace
-            yield from write(9, 2) # 2 scan-lines per character
-            yield from write(10, (0 << 5) | 1) # cursor start (enable cursor)
-            yield from write(11, 1) # cursor end
-            yield from write(12, 1) # start address high
-            yield from write(13, 0) # start address low
-            yield from write(14, 1) # cursor address high
-            yield from write(15, 0) # cursor address low
+            # RAM paging: http://www.cpctech.org.uk/docs/rampage.html, 4...7 are the pages of the secondary RAM
+            ram_configs = (
+                (0,1,2,3), (0,1,2,7), (4,5,6,7), (0,3,2,7), (0,4,2,3), (0,5,2,3), (0,6,2,3), (0,7,2,3)
+            )
+            for secondary_page in (1, 2, 3):
+                for config, pages in enumerate(ram_configs):
+                    yield from write(0xe0 | secondary_page << 3 | config)
+                    for addr, page in enumerate(pages):
+                        self.addr <<= addr
+                        yield 1
+                        expected = page if page < 4 else secondary_page * 4 + page - 4
+                        assert self.addr_out == expected, f"config {config}, addr {addr}: got {self.addr_out.sim_value}, expected {expected}"
+            print("RAM paging OK")
 
-            print(f"All registers programmed")
-            for i in range(3000):
-                now = yield from clk()
-
+            now = yield 10
             print(f"Done at {now}")
 
-    test.simulation(mc6845_tb)
-'''
+    test.simulation(gate_array_tb, "gate_array_tb")
+
 if __name__ == "__main__":
-    test_verilog()
-    #test_sim()
+    #test_verilog()
+    test_sim()
 
