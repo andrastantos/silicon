@@ -908,7 +908,9 @@ class GenericLatch(GenericModule):
             rst_test_expression, _ = back_end.wrap_expression(rst_expression, rst_precedence, back_end.get_operator_precedence("?:"))
             ret_val = f"{always} if ({rst_test_expression}) {output_name} = {rst_val_expression}; else if ({latch_test}) {output_name} = {input_expression};\n"
         if self.reset_value_port.is_specialized():
-            ret_val += f"initial {output_name} <= {rst_val_expression};\n"
+            # Not '<=': that would take effect after the 'always @(*)' at time 0 and overwrite its result with
+            # an earlier value of the expression, which is X if the reset value is a signal.
+            ret_val += f"initial {output_name} = {rst_val_expression};\n"
         return ret_val
 
     def simulate(self) -> TSimEvent:

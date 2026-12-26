@@ -674,10 +674,10 @@ def test_latch_reset_value_change(kind: str):
         s.o <<= explicit_adapt(HighLatch(cast(s.a), latch_port=s.en, reset_port=s.r, reset_value_port=cast(s.v)), U(7))
         s.p <<= explicit_adapt(LowLatch(cast(s.a), latch_port=s.en_n, reset_port=s.r, reset_value_port=cast(s.v)), U(7))
 
-    # (en, r, a, v) -> expected output. Starts closed and without reset: the 'initial' assignment of the reset value
-    # would overwrite anything else at time 0
+    # (en, r, a, v) -> expected output. Starts in reset: the 'initial' assignment of the reset value must not
+    # overwrite the output at time 0
     steps = [
-        (0, 0, 1, 2, None), (0, 1, 1, 2, 2), (0, 1, 1, 65, 65), (0, 1, 1, 127, 127), (0, 0, 1, 127, 127),
+        (0, 1, 1, 2, 2), (0, 1, 1, 65, 65), (0, 1, 1, 127, 127), (0, 0, 1, 127, 127),
         (0, 0, 1, 30, 127), (1, 0, 1, 30, 1), (1, 0, 1, 31, 1), (1, 1, 1, 31, 31), (1, 1, 1, 90, 90), (1, 0, 1, 90, 1),
     ]
     inputs = {"en": logic, "en_n": logic, "r": logic, "a": U(7), "v": U(7)}
