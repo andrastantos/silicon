@@ -689,15 +689,11 @@ class Junction(JunctionBase):
         else:
             scope = self.get_parent_module()
         if scope is None: return set()
-        scopes = OrderedSet()
-        scopes.add(scope)
-        for sub_module in scope._impl.get_sub_modules():
-            scopes.add(sub_module)
 
         ret_val = OrderedSet()
         def _get_sinks(for_junction: 'Junction', first_or_last_in_path: Optional['Junction']) -> None:
             for my_sink, my_scope in for_junction._sinks.items():
-                if my_scope in scopes:
+                if my_scope is scope or (my_scope is not None and my_scope._impl.parent is scope):
                     if add_last:
                         ret_val.add((my_sink, for_junction))
                     else:

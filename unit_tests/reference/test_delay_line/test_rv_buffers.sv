@@ -51,23 +51,23 @@ module DelayLine (
 	logic u6_output_port;
 	logic u_out_reg_en;
 	logic u_output_port_valid;
-	logic u11_output_port;
-	logic u12_output_port;
-	logic u13_output_port;
-	logic u14_output_port;
 	logic [7:0] u1_output_port_data;
+	logic u8_output_port;
 	logic u1_out_reg_en;
 	logic u1_output_port_valid;
 	logic u_output_port_ready;
 	logic [7:0] u2_output_port_data;
+	logic u10_output_port;
 	logic u2_out_reg_en;
 	logic u2_output_port_valid;
 	logic u1_output_port_ready;
 	logic [7:0] u3_output_port_data;
+	logic u12_output_port;
 	logic u3_out_reg_en;
 	logic u3_output_port_valid;
 	logic u2_output_port_ready;
 	logic [7:0] intermediate_data;
+	logic u14_output_port;
 	logic u4_out_reg_en;
 	logic intermediate_valid;
 	logic u3_output_port_ready;
@@ -99,7 +99,7 @@ module DelayLine (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.out_reg_en(u1_out_reg_en),
-		.clear(u11_output_port)
+		.clear(u8_output_port)
 	);
 
 	ForwardBuf_3 u2 (
@@ -114,7 +114,7 @@ module DelayLine (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.out_reg_en(u2_out_reg_en),
-		.clear(u12_output_port)
+		.clear(u10_output_port)
 	);
 
 	ForwardBuf_4 u3 (
@@ -129,7 +129,7 @@ module DelayLine (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.out_reg_en(u3_out_reg_en),
-		.clear(u13_output_port)
+		.clear(u12_output_port)
 	);
 
 	ForwardBuf_5 u4 (
@@ -149,11 +149,11 @@ module DelayLine (
 
 	assign intermediate_ready = output_port_ready;
 	assign u6_output_port = 1'h0;
-	assign u11_output_port = 1'h0;
+	assign u8_output_port = 1'h0;
+	assign u10_output_port = 1'h0;
 	assign u12_output_port = 1'h0;
-	assign u13_output_port = 1'h0;
-	assign u14_output_port = 1'h0;
 	assign output_port_data = intermediate_data;
+	assign u14_output_port = 1'h0;
 	assign output_port_valid = intermediate_valid;
 endmodule
 

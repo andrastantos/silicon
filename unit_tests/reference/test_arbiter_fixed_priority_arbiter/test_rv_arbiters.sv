@@ -313,8 +313,8 @@ module Fifo (
 	logic out_data_selector;
 	logic [1:0] output_data_data;
 	logic u97_output_port;
-	logic [1:0] buffer_mem_port2_data_out_data;
 	logic [3:0] incremented_pop_addr;
+	logic [1:0] buffer_mem_port2_data_out_data;
 	logic [1:0] input_data_data;
 
 	assign input_port_ready =  ~ full;
