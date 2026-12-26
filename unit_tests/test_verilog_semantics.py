@@ -152,6 +152,27 @@ def _(s): s.o <<= explicit_adapt(NestedPassThrough(NestedStruct)(explicit_adapt(
 @case("nested_struct_untyped", {"a": U(NESTED_BITS)})
 def _(s): s.o <<= explicit_adapt(UntypedPassThrough()(explicit_adapt(s.a, NestedStruct)), U(NESTED_BITS))
 
+# Latches holding plain numbers, structs and structs within structs
+@case("latch", {"en": logic, "a": U(NESTED_BITS)}, ("o", "p"))
+def _(s):
+    s.o <<= HighLatch(s.a, latch_port=s.en)
+    s.p <<= LowLatch(s.a, latch_port=s.en)
+@case("struct_latch", {"en": logic, "a": U(7)}, ("o", "p"))
+def _(s):
+    value = explicit_adapt(s.a, InnerStruct)
+    s.o <<= explicit_adapt(HighLatch(value, latch_port=s.en), U(7))
+    s.p <<= explicit_adapt(LowLatch(value, latch_port=s.en), U(7))
+@case("nested_struct_latch", {"en": logic, "a": U(NESTED_BITS)}, ("o", "p"))
+def _(s):
+    value = explicit_adapt(s.a, NestedStruct)
+    s.o <<= explicit_adapt(HighLatch(value, latch_port=s.en), U(NESTED_BITS))
+    s.p <<= explicit_adapt(LowLatch(value, latch_port=s.en), U(NESTED_BITS))
+@case("struct_latch_reset", {"en": logic, "r": logic, "a": U(7)}, ("o", "p"))
+def _(s):
+    value = explicit_adapt(s.a, InnerStruct)
+    s.o <<= explicit_adapt(HighLatch(value, latch_port=s.en, reset_port=s.r), U(7))
+    s.p <<= explicit_adapt(LowLatch(value, latch_port=s.en, reset_port=s.r), U(7))
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

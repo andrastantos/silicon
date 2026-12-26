@@ -933,19 +933,10 @@ class GenericLatch(GenericModule):
             if has_reset and self.reset_port.sim_value == 1:
                 reset()
             else:
-                if self.output_port.is_composite():
-                    out_members = self.output_port.get_leaf_member_junctions()
-                    in_members = self.input_port.get_leaf_member_junctions()
-                    for out_member, in_member in zip(out_members, in_members):
-                        if self.latch_port.sim_value is None:
-                            out_member <<= None
-                        else:
-                            out_member <<= in_member
-                else:
-                    if self.latch_port.sim_value is None:
-                        self.output_port <<= None
-                    if self.latch_port.sim_value == self.latch_level:
-                        self.output_port <<= self.input_port
+                if self.latch_port.sim_value is None:
+                    self.output_port <<= None
+                elif self.latch_port.sim_value == self.latch_level:
+                    self.output_port <<= self.input_port
 
 class HighLatch(GenericLatch):
     def __new__(cls, *args, **kwargs):
