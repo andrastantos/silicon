@@ -1544,7 +1544,7 @@ class Number(NetTypeFactory):
             Returns the source and the top- and bottom-most bits it drives (both inclusive) for each element of the input map, in MSB->LSB order.
 
             These are positions in the bit-vector that represents the number, so contrary to slice-indices, the lowest (fractional) bit is always 0.
-            Raises an exception unless every bit has exactly one source.
+            Raises an exception unless every bit has exactly one source and all the sources fit into their slices.
             """
             source_bits = []
             last_top_idx = cls.length
@@ -1559,6 +1559,9 @@ class Number(NetTypeFactory):
                     raise SyntaxErrorException("Some bits in Number have multiple sources")
                 if top < last_top_idx - 1:
                     raise SyntaxErrorException("Not all bits in Number have sources")
+                if sub_port.length > top - bottom + 1:
+                    # We could cut off the top bits, but that's too close to a coding error to allow it...
+                    raise SyntaxErrorException(f"Can't assign a {sub_port.length}-bit value to a {top - bottom + 1}-bit slice of a Number")
                 source_bits.append((sub_port, top, bottom))
                 last_top_idx = bottom
             if last_top_idx > 0:
@@ -1572,10 +1575,6 @@ class Number(NetTypeFactory):
                 if sub_port.get_net_type().length == section_length or section_length == cls.length:
                     # If the request source is of the right length or it covers the whole junction, return it as-is
                     return raw_expr, precedence
-                elif sub_port.get_net_type().length > section_length:
-                    raise SyntaxErrorException("Can't assign section of a Number form another, longer Number")
-                    # Well, in fact we could, but do we want to? That's too close to a coding error to allow it...
-                    #return f"({raw_expr})[section_length-1:0]"
                 else:
                     return f"{section_length}'({raw_expr})", 0
 

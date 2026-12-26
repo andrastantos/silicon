@@ -771,6 +771,51 @@ def test_bad_slice_assignments(net_type, keys, message, mode):
         else:
             netlist.simulate(os.devnull)
 
+@pytest.mark.parametrize("net_type, keys, width, error", [
+    (Unsigned(4), (slice(3, 2), slice(1, 0)), 2, None),
+    (Unsigned(4), (slice(3, 2), slice(1, 0)), 1, None), # Narrower values are extended
+    (Unsigned(4), (slice(3, 2), slice(1, 0)), 3, "3-bit value to a 2-bit slice"),
+    (Unsigned(4), (3, slice(2, 0)), 3, "3-bit value to a 1-bit slice"),
+    # Slices that cover everything
+    (Unsigned(4), (slice(3, 0), ), 4, None),
+    (Unsigned(4), (slice(3, 0), ), 5, "5-bit value to a 4-bit slice"),
+    (Unsigned(4), (slice(None), ), 5, "5-bit value to a 4-bit slice"),
+    (Number(length=4, signed=False, precision=2), (slice(1, 0), slice(-1, -2)), 2, None),
+    (Number(length=4, signed=False, precision=2), (slice(1, 0), slice(-1, -2)), 3, "3-bit value to a 2-bit slice"),
+    (Number(length=4, signed=False, precision=2), (slice(None), ), 5, "5-bit value to a 4-bit slice"),
+])
+@pytest.mark.parametrize("mode", ["rtl", "sim"])
+def test_slice_assignment_width(net_type, keys, width, error, mode):
+    """Values must fit into the slice they're assigned to, in both simulation and RTL generation"""
+    class Top(Module):
+        in_a = Input(Unsigned(width))
+        out_a = Output(net_type)
+
+        def body(self):
+            self.w = Wire(net_type)
+            for key in keys:
+                self.w[key] <<= self.in_a
+            self.out_a <<= self.w
+
+        def simulate(self):
+            self.in_a <<= 1
+            yield 1
+
+    def run():
+        with Netlist().elaborate() as netlist:
+            Top()
+        if mode == "rtl":
+            netlist.generate(SystemVerilog(StrStream()))
+        else:
+            netlist.simulate(os.devnull)
+
+    if error is None:
+        run()
+    else:
+        with pytest.raises(SyntaxErrorException) as ex:
+            run()
+        assert error in " ".join(str(ex.value).split())
+
 @pytest.mark.parametrize("key", [slice(None, 0), slice(1, None)])
 def test_fractional_open_slice(key):
     """It's not clear if the missing end includes the fractional bits or not"""
