@@ -152,6 +152,21 @@ def _(s): s.o <<= explicit_adapt(NestedPassThrough(NestedStruct)(explicit_adapt(
 @case("nested_struct_untyped", {"a": U(NESTED_BITS)})
 def _(s): s.o <<= explicit_adapt(UntypedPassThrough()(explicit_adapt(s.a, NestedStruct)), U(NESTED_BITS))
 
+# Constants at the edge of their range and positive ones of signed types
+@case("constant_most_negative", {"a": S(6)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= s.a + -8
+    s.p <<= s.a - -1
+    s.q <<= s.a < -8
+    s.r <<= s.a * -8
+@case("constant_most_negative_fraction", {"a": S(6)}, ("o", "p"))
+def _(s):
+    s.o <<= s.a + Number(length=4, signed=True, precision=2)(-2.0)
+    s.p <<= s.a < Number(length=4, signed=True, precision=2)(-2.0)
+@case("constant_signed_type", {"a": S(6)}, ("o", "p"))
+def _(s):
+    s.o <<= s.a + S(4)(5)
+    s.p <<= s.a < S(4)(-8)
 # Latches holding plain numbers, structs and structs within structs
 @case("latch", {"en": logic, "a": U(NESTED_BITS)}, ("o", "p"))
 def _(s):

@@ -1191,7 +1191,10 @@ class Number(NetTypeFactory):
             if value is None:
                 return f"{length}'bX"
             if value >= 0:
-                return f"{length}'h{format(value, 'x')}"
+                return f"{length}'{'s' if cls.signed else ''}h{format(value, 'x')}"
+            elif value == -(1 << (length - 1)):
+                # The sign bit is the only one set: this literal is negative already. With a '-', it would become positive in a wider expression
+                return f"{length}'sh{format(-value, 'x')}"
             else:
                 return f"-{length}'sh{format(-value, 'x')}"
 
