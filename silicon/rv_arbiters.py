@@ -154,17 +154,17 @@ class GenericRVArbiter(GenericModule):
         # Create request mux
         req_selectors = OrderedDict() # Contains a lists for each member
         req_distributors = OrderedDict() # Same for reversed members
-        for output_member in self.output_request.get_all_member_junctions(add_self=False, reversed=False): req_selectors[output_member] = []
-        for output_member in self.output_request.get_all_member_junctions(add_self=False, reversed=True): req_distributors[output_member] = []
+        for output_member in self.output_request.get_leaf_member_junctions(reversed=False): req_selectors[output_member] = []
+        for output_member in self.output_request.get_leaf_member_junctions(reversed=True): req_distributors[output_member] = []
 
         req_ready_port = self.output_request.ready
         req_valid_port = self.output_request.valid
         for client in self.clients.values():
             req_port = client.request
-            for req_selector, member in zip(req_selectors.values(), req_port.get_all_member_junctions(add_self=False, reversed=False)):
+            for req_selector, member in zip(req_selectors.values(), req_port.get_leaf_member_junctions(reversed=False)):
                 req_selector.append(member)
 
-            for req_distributor, member in zip(req_distributors.values(), req_port.get_all_member_junctions(add_self=False, reversed=True)):
+            for req_distributor, member in zip(req_distributors.values(), req_port.get_leaf_member_junctions(reversed=True)):
                 req_distributor.append(member)
 
         for output_member, req_selector in req_selectors.items():
@@ -189,15 +189,15 @@ class GenericRVArbiter(GenericModule):
         rsp_valid_port = self.output_response.valid
         rsp_distributors = OrderedDict() # Contains a list of lists for each member
         rsp_selectors = OrderedDict() # Same for reversed members
-        for output_member in self.output_response.get_all_member_junctions(add_self=False, reversed=False): rsp_distributors[output_member] = []
-        for output_member in self.output_response.get_all_member_junctions(add_self=False, reversed=True): rsp_selectors[output_member] = []
+        for output_member in self.output_response.get_leaf_member_junctions(reversed=False): rsp_distributors[output_member] = []
+        for output_member in self.output_response.get_leaf_member_junctions(reversed=True): rsp_selectors[output_member] = []
 
         for client in self.clients.values():
             rsp_port = client.response
-            for rsp_distributor, member in zip(rsp_distributors.values(), rsp_port.get_all_member_junctions(add_self=False, reversed=False)):
+            for rsp_distributor, member in zip(rsp_distributors.values(), rsp_port.get_leaf_member_junctions(reversed=False)):
                 rsp_distributor.append(member)
 
-            for rsp_selector, member in zip(rsp_selectors.values(), rsp_port.get_all_member_junctions(add_self=False, reversed=True)):
+            for rsp_selector, member in zip(rsp_selectors.values(), rsp_port.get_leaf_member_junctions(reversed=True)):
                 rsp_selector.append(member)
 
         for output_member, rsp_distributor in rsp_distributors.items():

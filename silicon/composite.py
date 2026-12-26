@@ -309,7 +309,7 @@ class Struct(Composite, support_reverse=False):
             ret_val = ""
             op_precedence = back_end.get_operator_precedence("{}")
             ret_val += "{"
-            members = self.input_port.get_all_member_junctions(add_self=False)
+            members = self.input_port.get_leaf_member_junctions()
             for idx, (member) in enumerate(members):
                 name, _ = member.get_rhs_expression(back_end, target_namespace)
                 if idx != 0:
@@ -375,7 +375,7 @@ class Struct(Composite, support_reverse=False):
             inputs = tuple(self.get_inputs().values())
             while True:
                 yield inputs
-                members = self.output_port.get_all_member_junctions(add_self=False)
+                members = self.output_port.get_leaf_member_junctions()
                 value = getattr(self.input_port.sim_value, "value", None)
                 for member in reversed(members):
                     if value is None:

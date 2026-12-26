@@ -103,6 +103,55 @@ def _(s):
 @case("same_range_concat", {"a": U3W, "b": U(3)})
 def _(s): s.o <<= concat(s.a, s.b)
 
+# Structs within structs. The casts give the inputs a structure and compare all members of the result at once.
+class InnerStruct(Struct):
+    s = S(3)
+    f = Number(length=4, signed=True, precision=2)
+class NestedStruct(Struct):
+    a = InnerStruct
+    b = U(2)
+    c = InnerStruct
+NESTED_BITS = NestedStruct.get_num_bits()
+class NestedPassThrough(GenericModule):
+    input_port = Input()
+    output_port = Output()
+    def construct(self, net_type):
+        self.input_port.set_net_type(net_type)
+        self.output_port.set_net_type(net_type)
+    def body(self):
+        self.output_port <<= self.input_port
+class UntypedPassThrough(Module):
+    input_port = Input()
+    output_port = Output()
+    def body(self):
+        self.output_port <<= self.input_port
+
+@case("nested_struct_convert", {"a": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(explicit_adapt(s.a, NestedStruct), U(NESTED_BITS))
+@case("nested_struct_members", {"a": U(NESTED_BITS)}, ("o", "p", "q"))
+def _(s):
+    s.w = Wire(NestedStruct)
+    s.w <<= explicit_adapt(s.a, NestedStruct)
+    s.o <<= s.w.a.f
+    s.p <<= s.w.c.s
+    s.q <<= s.w.b
+@case("nested_struct_select", {"c": logic, "a": U(NESTED_BITS), "b": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(Select(s.c, explicit_adapt(s.a, NestedStruct), explicit_adapt(s.b, NestedStruct)), U(NESTED_BITS))
+@case("nested_struct_selectone", {"c": logic, "a": U(NESTED_BITS), "b": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(SelectOne(s.c, explicit_adapt(s.a, NestedStruct), default_port=explicit_adapt(s.b, NestedStruct)), U(NESTED_BITS))
+@case("nested_struct_selectfirst", {"c": logic, "a": U(NESTED_BITS), "b": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(SelectFirst(s.c, explicit_adapt(s.a, NestedStruct), 1, explicit_adapt(s.b, NestedStruct)), U(NESTED_BITS))
+@case("nested_struct_selectfirst_default", {"c": logic, "a": U(NESTED_BITS), "b": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(SelectFirst(s.c, explicit_adapt(s.a, NestedStruct), default_port=explicit_adapt(s.b, NestedStruct)), U(NESTED_BITS))
+@case("struct_selectfirst", {"c": logic, "d": logic, "a": U(7), "b": U(7)}, ("o", "p"))
+def _(s):
+    s.o <<= explicit_adapt(SelectFirst(s.c, explicit_adapt(s.a, InnerStruct), 1, explicit_adapt(s.b, InnerStruct)), U(7))
+    s.p <<= explicit_adapt(SelectFirst(s.d, explicit_adapt(s.a, InnerStruct), default_port=explicit_adapt(s.b, InnerStruct)), U(7))
+@case("nested_struct_generic", {"a": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(NestedPassThrough(NestedStruct)(explicit_adapt(s.a, NestedStruct)), U(NESTED_BITS))
+@case("nested_struct_untyped", {"a": U(NESTED_BITS)})
+def _(s): s.o <<= explicit_adapt(UntypedPassThrough()(explicit_adapt(s.a, NestedStruct)), U(NESTED_BITS))
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

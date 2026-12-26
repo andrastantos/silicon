@@ -118,13 +118,13 @@ class Select(Module):
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
         if self.output_port.is_composite():
-            output_port_members = tuple(self.output_port.get_all_member_junctions(add_self=False))
+            output_port_members = tuple(self.output_port.get_leaf_member_junctions())
             value_port_members = []
             for idx in range(len(output_port_members)):
                 value_port_members.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for value_port_key, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_all_member_junctions(add_self=False)):
+                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
                     value_port_members[idx][value_port_key] = member_port
 
             for idx, output_port in enumerate(output_port_members):
@@ -361,17 +361,17 @@ class SelectOne(_SelectOneHot):
         self.init_map()
         assert len(self.get_outputs()) == 1
         if self.output_port.is_composite():
-            output_port_members = tuple(self.output_port.get_all_member_junctions(add_self=False))
+            output_port_members = tuple(self.output_port.get_leaf_member_junctions())
             selector_to_value_member_map = []
             default_member_map = []
             for idx in range(len(output_port_members)):
                 selector_to_value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.selector_to_value_map.items():
-                for idx, member_port in enumerate(value_port.get_all_member_junctions(add_self=False)):
+                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
                     selector_to_value_member_map[idx][selector] = member_port
             if self.has_default():
-                for default_member_port in self.default_port.get_all_member_junctions(add_self=False):
+                for default_member_port in self.default_port.get_leaf_member_junctions():
                     default_member_map.append(default_member_port)
             else:
                 default_member_map = [None]*len(selector_to_value_member_map)
@@ -456,24 +456,29 @@ class SelectFirst(_SelectOneHot):
         #self.init_map()
         assert len(self.get_outputs()) == 1
         if self.output_port.is_composite():
-            output_port_members = tuple(self.output_port.get_all_member_junctions(add_self=False))
+            output_port_members = tuple(self.output_port.get_leaf_member_junctions())
             value_member_map = []
             for idx in range(len(output_port_members)):
                 value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_all_member_junctions(add_self=False)):
+                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
                     value_member_map[idx][selector] = member_port
 
+            if self.default_port.is_composite():
+                default_members = self.default_port.get_leaf_member_junctions()
+            else:
+                default_members = (self.default_port, ) * len(output_port_members)
+
             for idx, output_port in enumerate(output_port_members):
-                expression, precedence = self.generate_inline_expression(back_end, target_namespace, value_member_map[idx])
+                expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port, value_member_map[idx], default_members[idx])
                 sub_block = InlineExpression(output_port, expression, precedence)
                 inline_block.add_member_inlines((sub_block, ))
             yield inline_block
         else:
-            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.value_ports))
+            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.output_port, self.value_ports, self.default_port))
 
-    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, value_ports: Dict[int, Junction]) -> Tuple[str, int]:
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[int, Junction], default_port: Junction) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         op_precedence = back_end.get_operator_precedence("?:",None)
@@ -488,9 +493,9 @@ class SelectFirst(_SelectOneHot):
             except:
                 raise SyntaxErrorException(f"SelectFirst is missing input value for index {idx}")
             selector_expression, _ = selector.get_rhs_expression(back_end, target_namespace, None, op_precedence)
-            value_expression, _ = _get_value_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, self.output_port)
+            value_expression, _ = _get_value_expression(value, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{selector_expression} ? {value_expression} : "
-        default_expression, _ = _get_value_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, self.output_port)
+        default_expression, _ = _get_value_expression(default_port, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
         ret_val += default_expression
         return ret_val, op_precedence
 
@@ -623,13 +628,13 @@ class GenericReg(GenericModule):
             if self.input_port.get_net_type() is not self.output_port.get_net_type():
                 raise SyntaxErrorException(f"Can only register composite types if the input and output types are the same.")
 
-            input_members = self.input_port.get_all_member_junctions(add_self=False)
-            output_members = self.output_port.get_all_member_junctions(add_self=False)
+            input_members = self.input_port.get_leaf_member_junctions()
+            output_members = self.output_port.get_leaf_member_junctions()
 
             if self.reset_value_port.is_specialized():
                 if self.input_port.get_net_type() is not self.reset_value_port.get_net_type():
                     raise SyntaxErrorException(f"Can only register composite types if the input and reset_value_port types are the same.")
-                reset_value_members = self.reset_value_port.get_all_member_junctions(add_self=False)
+                reset_value_members = self.reset_value_port.get_leaf_member_junctions()
             else:
                 assert not self.reset_value_port.has_driver(), f"Strange: didn't expect a non-specialized input to have a driver..."
                 # will cause the logic inside generate_inline_statement to go down the proper path to generate default reset values
@@ -698,7 +703,7 @@ class GenericReg(GenericModule):
                 self.output_port <<= self.reset_value_port
             else:
                 if self.output_port.is_composite():
-                    members = self.output_port.get_all_member_junctions(add_self=False)
+                    members = self.output_port.get_leaf_member_junctions()
                     for member in members:
                         member <<= member.get_net_type().get_default_sim_value()
                 else:
@@ -727,8 +732,8 @@ class GenericReg(GenericModule):
                     else:
                         if not has_clk_en or self.clock_en.sim_value == 1:
                             if self.output_port.is_composite():
-                                out_members = self.output_port.get_all_member_junctions(add_self=False)
-                                in_members = self.input_port.get_all_member_junctions(add_self=False)
+                                out_members = self.output_port.get_leaf_member_junctions()
+                                in_members = self.input_port.get_leaf_member_junctions()
                                 for out_member, in_member in zip(out_members, in_members):
                                     if in_member.get_sim_edge() != EdgeType.NoEdge:
                                         out_member <<= None
@@ -849,13 +854,13 @@ class GenericLatch(GenericModule):
             if self.input_port.get_net_type() is not self.output_port.get_net_type():
                 raise SyntaxErrorException(f"Can only latch composite types if the input and output types are the same.")
 
-            input_members = self.input_port.get_all_member_junctions(add_self=False)
-            output_members = self.output_port.get_all_member_junctions(add_self=False)
+            input_members = self.input_port.get_leaf_member_junctions()
+            output_members = self.output_port.get_leaf_member_junctions()
 
             if self.reset_value_port.is_specialized():
                 if self.input_port.get_net_type() is not self.reset_value_port.get_net_type():
                     raise SyntaxErrorException(f"Can only latch composite types if the input and reset_value_port types are the same.")
-                reset_value_members = self.reset_value_port.get_all_member_junctions(add_self=False)
+                reset_value_members = self.reset_value_port.get_leaf_member_junctions()
             else:
                 assert not self.reset_value_port.has_driver(), f"Strange: didn't expect a non-specialized input to have a driver..."
                 # will cause the logic inside generate_inline_statement to go down the proper path to generate default reset values
@@ -912,7 +917,7 @@ class GenericLatch(GenericModule):
                 self.output_port <<= self.reset_value_port
             else:
                 if self.output_port.is_composite():
-                    members = self.output_port.get_all_member_junctions(add_self=False)
+                    members = self.output_port.get_leaf_member_junctions()
                     for member in members:
                         member <<= member.get_net_type().get_default_sim_value()
                 else:
@@ -929,8 +934,8 @@ class GenericLatch(GenericModule):
                 reset()
             else:
                 if self.output_port.is_composite():
-                    out_members = self.output_port.get_all_member_junctions(add_self=False)
-                    in_members = self.input_port.get_all_member_junctions(add_self=False)
+                    out_members = self.output_port.get_leaf_member_junctions()
+                    in_members = self.input_port.get_leaf_member_junctions()
                     for out_member, in_member in zip(out_members, in_members):
                         if self.latch_port.sim_value is None:
                             out_member <<= None

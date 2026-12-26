@@ -391,7 +391,7 @@ class Module(object):
                             ):
                                 continue
                             if sub_module_port.is_composite():
-                                members = sub_module_port.get_all_member_junctions(False)
+                                members = sub_module_port.get_leaf_member_junctions()
                                 last_sub_idx = len(members)
                                 for sub_idx, sub_module_port_member in enumerate(members):
                                     if is_output_port(sub_module_port_member):

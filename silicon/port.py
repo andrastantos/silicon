@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Tuple, Dict, Optional, Set, Any, Type, Sequence
+from typing import Tuple, Dict, Optional, Set, Any, Type, Sequence, Callable
 import inspect
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
@@ -931,17 +931,17 @@ class Junction(JunctionBase):
     def ilshift__sim(self, other: Any) -> 'Junction':
         if self.is_composite():
             if other is None:
-                for self_member in self.get_all_member_junctions(add_self=False):
+                for self_member in self.get_leaf_member_junctions():
                     self_member._set_sim_val(None)
             elif is_junction_base(other):
                 # If something is connected to an otherwise unconnected port, we should support that.
                 if not other.has_source():
-                    for self_member in self.get_all_member_junctions(add_self=False):
+                    for self_member in self.get_leaf_member_junctions():
                         self_member._set_sim_val(None)
                 else:
                     if self.get_net_type() is not other.get_net_type():
                         raise SimulationException(f"Assignment to compound types during simulation is only supported between identical net types", self)
-                    for self_member, other_member in zip(self.get_all_member_junctions(add_self=False), other.get_all_member_junctions(add_self=False)):
+                    for self_member, other_member in zip(self.get_leaf_member_junctions(), other.get_leaf_member_junctions()):
                         self_member._set_sim_val(other_member)
             elif is_iterable(other):
                 members = self.get_member_junctions()
@@ -1018,10 +1018,16 @@ class Junction(JunctionBase):
         #    ...
         if self._parent_module is not None:
             scope_table = self._parent_module._impl.netlist.symbol_table[self._parent_module]
+            # If the member is a composite as well, it already has its own members, but they couldn't get names as 'member' didn't have any.
+            def add_names(add_symbol: Callable, junction: 'Junction', junction_name: str) -> None:
+                add_symbol(junction, junction_name)
+                for member_name, (member_junction, _) in junction.get_member_junctions().items():
+                    add_names(add_symbol, member_junction, f"{junction_name}{MEMBER_DELIMITER}{member_name}")
+
             for parent_name in scope_table.get_hard_names(self):
-                scope_table.add_hard_symbol(member, f"{parent_name}{MEMBER_DELIMITER}{name}")
+                add_names(scope_table.add_hard_symbol, member, f"{parent_name}{MEMBER_DELIMITER}{name}")
             for parent_name in scope_table.get_soft_names(self):
-                scope_table.add_soft_symbol(member, f"{parent_name}{MEMBER_DELIMITER}{name}")
+                add_names(scope_table.add_soft_symbol, member, f"{parent_name}{MEMBER_DELIMITER}{name}")
         member._parent_junction = self
         self._member_junctions[name] = [member, reversed]
         setattr(self.__class__, name, Junction.MemberJunctionProperty(name))
@@ -1049,6 +1055,21 @@ class Junction(JunctionBase):
                 ret_val |= member.get_all_member_junctions(reversed is None or member_reversed == reversed, sub_reversed)
         if add_self:
             ret_val.add(self)
+        return ret_val
+
+    def get_leaf_member_junctions(self, reversed: Optional[bool] = None) -> Sequence['Junction']:
+        """
+        Returns the non-composite member junctions, whether directly or indirectly within this port: the ones that carry signals.
+
+        The order and the meaning of 'reversed' is the same as for 'get_all_member_junctions'.
+        """
+        ret_val = []
+        for member, member_reversed in self._member_junctions.values():
+            sub_reversed = None if reversed is None else reversed ^ member_reversed
+            if member.is_composite():
+                ret_val += member.get_leaf_member_junctions(sub_reversed)
+            elif not sub_reversed:
+                ret_val.append(member)
         return ret_val
 
     def get_all_member_junctions_with_names(self, add_self: bool) -> Dict[Tuple[str], Tuple['Junction', bool]]:

@@ -9,6 +9,7 @@ from silicon import *
 from test_utils import *
 
 import inspect
+import pytest
 
 class Pixel(Struct):
     r = Unsigned(8)
@@ -345,6 +346,91 @@ def test_struct_number_conversion_sim():
             assert self.num_out.sim_value is None
 
     test.simulation(top, "test_struct_number_conversion_sim")
+
+@pytest.mark.parametrize("stage", ("reg", "forward_buf", "fifo", "arbiter"))
+def test_nested_struct_storage_sim(stage: str):
+    """
+    Structs within structs have to go through registers, buffers, memories and arbiters unchanged
+    """
+    class Inner(Struct):
+        s = Signed(4)
+        u = Unsigned(4)
+    class Payload(Struct):
+        i1 = Inner
+        i2 = Inner
+        n = Unsigned(8)
+    class Stream(ReadyValid):
+        data = Payload
+
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        s_in = Input(Stream)
+        s_out = Output(Stream)
+
+        def body(self):
+            if stage == "reg":
+                self.s_out.data <<= Reg(self.s_in.data)
+                self.s_out.valid <<= Reg(self.s_in.valid)
+                self.s_in.ready <<= 1
+            elif stage == "forward_buf":
+                self.s_out <<= ForwardBuf(self.s_in)
+            elif stage == "fifo":
+                self.s_out <<= Fifo(depth=4)(self.s_in)
+            else:
+                self.idle_req = Wire(Stream)
+                self.idle_req.valid <<= 0
+                self.idle_req.data <<= self.s_in.data
+                self.rsp = Wire(Stream)
+                self.rsp.valid <<= 0
+                self.rsp.data <<= self.s_in.data
+                self.arbiter = GenericRVArbiter(request_if=Stream, response_if=Stream, max_oustanding_responses=100, arbitration_algorithm=FixedPriorityArbiter)
+                self.arbiter.get_client("a", 0).request <<= self.s_in
+                self.arbiter.get_client("b", 1).request <<= self.idle_req
+                self.rsp_a = Wire(Stream)
+                self.rsp_b = Wire(Stream)
+                self.rsp_a <<= self.arbiter.get_client("a", None).response
+                self.rsp_b <<= self.arbiter.get_client("b", None).response
+                self.rsp_a.ready <<= 1
+                self.rsp_b.ready <<= 1
+                self.arbiter.output_response <<= self.rsp
+                self.s_out <<= self.arbiter.output_request
+
+        def simulate(self) -> TSimEvent:
+            def members(data):
+                return (data.i1.s, data.i1.u, data.i2.s, data.i2.u, data.n)
+
+            expected = []
+            received = []
+            self.clk <<= 0
+            self.rst <<= 1
+            self.s_in.valid <<= 0
+            self.s_in.data <<= None
+            self.s_out.ready <<= 1
+            for cycle in range(40):
+                if cycle == 4:
+                    self.rst <<= 0
+                accepted = False
+                if cycle >= 6 and cycle < 26:
+                    values = (cycle % 16 - 8, 15 - cycle % 16, 7 - cycle % 16, cycle % 13, cycle * 9)
+                    self.s_in.valid <<= 1
+                    for member, value in zip(members(self.s_in.data), values):
+                        member <<= value
+                    accepted = True
+                else:
+                    self.s_in.valid <<= 0
+                yield 5
+                if accepted and self.s_in.ready == 1:
+                    expected.append(values)
+                if cycle >= 6 and self.s_out.valid == 1:
+                    received.append(tuple(int(member.sim_value) for member in members(self.s_out.data)))
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+            assert len(expected) >= 10
+            assert received == expected
+
+    test.simulation(top, f"test_nested_struct_storage_{stage}")
 
 def test_multi_assign(mode: str = "rtl"):
     pixel_width = 8
