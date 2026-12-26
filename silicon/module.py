@@ -394,6 +394,10 @@ class Module(object):
                                 members = sub_module_port.get_leaf_member_junctions()
                                 last_sub_idx = len(members)
                                 for sub_idx, sub_module_port_member in enumerate(members):
+                                    # Only the leaves are ports in the generated module: with nested composites
+                                    # (an Array of Structs), skip the intermediate members.
+                                    if sub_module_port_member.is_composite():
+                                        continue
                                     if is_output_port(sub_module_port_member):
                                         # We only generate bindings for output ports if they drive their XNet in this scope
                                         # !!!!!!!!!

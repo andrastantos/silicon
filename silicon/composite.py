@@ -281,7 +281,7 @@ class Struct(Composite, support_reverse=False):
     @classmethod
     def get_lhs_name(cls, for_junction: Junction, back_end: BackEnd, target_namespace: Module, allow_implicit: bool=True) -> Optional[str]:
         assert back_end.language == "SystemVerilog"
-        ret_val += "{"
+        ret_val = "{"
         xnets = for_junction._impl.netlist.get_xnets_for_junction(for_junction)
         for idx, (xnet, _) in enumerate(xnets.values()):
             name = xnet.get_lhs_name(target_namespace, allow_implicit=allow_implicit)
