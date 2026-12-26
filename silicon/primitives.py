@@ -595,6 +595,17 @@ class Concatenator(Module):
 def concat(*args, **kwargs):
     return Concatenator(*args, **kwargs)
 
+def _check_reset_value(module: Module) -> None:
+    """
+    A reset value without a reset is most likely a mistake, so that is refused. A constant inactive reset is the
+    explicit way of asking for an initial value only.
+    """
+    if module.reset_value_port.has_driver() and not module.reset_port.has_driver():
+        raise SyntaxErrorException(
+            "The reset value is connected, but the reset port is not. " +
+            "If you only need an initial value and no reset, connect the reset port to constant 0."
+        )
+
 class GenericReg(GenericModule):
     output_port = Output()
     input_port = Input()
@@ -617,6 +628,7 @@ class GenericReg(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        _check_reset_value(self)
 
 
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
@@ -718,6 +730,12 @@ class GenericReg(GenericModule):
             wait_for = (self.reset_port, clock_edge)
         else:
             wait_for = (clock_edge, )
+        if self.reset_value_port.has_driver():
+            # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
+            # two rounds for the logic that provides the reset value to settle.
+            yield 0
+            yield 0
+            reset()
         while True:
             yield wait_for
             # Test for rising edge on clock
@@ -843,6 +861,7 @@ class GenericLatch(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        _check_reset_value(self)
 
 
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
@@ -932,6 +951,14 @@ class GenericLatch(GenericModule):
             # The output follows the reset value as well while reset is active
             if self.reset_value_port.has_driver():
                 wait_for += (self.reset_value_port, )
+        if self.reset_value_port.has_driver():
+            # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
+            # two rounds for the logic that provides the reset value to settle.
+            yield 0
+            yield 0
+            reset()
+            if self.reset_port.sim_value != 1 and self.latch_port.sim_value == self.latch_level:
+                self.output_port <<= self.input_port
         while True:
             yield wait_for
 

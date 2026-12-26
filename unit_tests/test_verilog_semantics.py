@@ -696,6 +696,53 @@ def test_latch_reset_value_change(kind: str):
     assert verilog_results == expected
 
 
+@requires_iverilog
+@pytest.mark.parametrize("data", ("number", "struct"))
+@pytest.mark.parametrize("kind", ("reg", "latch_reg", "high_latch", "low_latch"))
+def test_initial_value_without_reset(kind: str, data: str):
+    """
+    A reset connected to constant 0 never happens, but the reset value is still the initial value
+    """
+    def body(s):
+        def cast(value):
+            return value if data == "number" else explicit_adapt(value, InnerStruct)
+        if data == "number":
+            initial_value = 90
+        else:
+            # The same bits: 1011 for 'f', 010 for 's'
+            initial_value = Wire(InnerStruct)
+            initial_value.f <<= Number(length=4, signed=True, precision=2)(-1.25)
+            initial_value.s <<= 2
+        ports = {"reset_port": 0, "reset_value_port": initial_value}
+        if kind == "reg":
+            q = Reg(cast(s.a), clock_port=s.clk, clock_en=s.en, **ports)
+        elif kind == "latch_reg":
+            q = LatchReg(cast(s.a), clock_port=s.clk, enable=s.en, **ports)
+        elif kind == "high_latch":
+            q = HighLatch(cast(s.a), latch_port=s.en, **ports)
+        else:
+            q = LowLatch(cast(s.a), latch_port=s.en_n, **ports)
+        s.o <<= explicit_adapt(q, U(7))
+
+    # (clk, en, a) -> expected output of registers, everything else
+    steps = [
+        (0, 0, 1, 90, 90), (1, 0, 1, 90, 90), (0, 0, 2, 90, 90), (0, 1, 2, 90, 2), (1, 1, 2, 2, 2), (0, 0, 2, 2, 2),
+        (1, 0, 3, 2, 2),
+    ]
+    inputs = {"clk": logic, "en": logic, "en_n": logic, "a": U(7)}
+    vectors = [{"clk": clk, "en": en, "en_n": 1 - en, "a": a} for clk, en, a, _, _ in steps]
+    name = f"initial_value_without_reset_{kind}_{data}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    expected = [step[3 if kind == "reg" else 4] for step in steps]
+    assert [None if row["o"] is None else row["o"] & 127 for row in silicon_results] == expected
+    assert [row["o"] for row in verilog_results] == expected
+
+
 if __name__ == "__main__":
     for case_name in CASES:
         test_verilog_matches_simulation(case_name)

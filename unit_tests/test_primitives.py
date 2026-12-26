@@ -5,6 +5,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 
 from typing import *
 
+import pytest
 from silicon import *
 import silicon
 from test_utils import *
@@ -626,6 +627,39 @@ def test_reg_reset_value_legal_sv():
 
 def test_latch_reset_value_legal_sv():
     _assert_no_initial_beside_always_ff(_reset_value_rtl("latch"))
+
+
+@pytest.mark.parametrize("kind", ("reg", "latch_reg", "latch", "fsm"))
+def test_reset_value_without_reset(kind: str):
+    """
+    A reset value without a reset is an error. Only wanting an initial value has to be explicit: with a constant 0 reset
+    """
+    class Top(Module):
+        clk = ClkPort()
+        d = Input(Unsigned(4))
+        en = Input(logic)
+        q = Output()
+
+        def body(self):
+            if kind == "reg":
+                self.q <<= Reg(self.d, reset_value_port=5)
+            elif kind == "latch_reg":
+                self.q <<= LatchReg(self.d, enable=self.en, reset_value_port=5)
+            elif kind == "latch":
+                self.q <<= HighLatch(self.d, latch_port=self.en, reset_value_port=5)
+            else:
+                self.fsm = FSM()
+                self.fsm.reset_value <<= 0
+                self.fsm.default_state <<= 0
+                self.fsm.add_transition(0, self.en, 1)
+                self.q <<= self.fsm.state
+
+    with pytest.raises(SyntaxErrorException) as exception:
+        with Netlist().elaborate():
+            Top()
+    # Long messages are wrapped
+    assert "the reset port is not. If you only need an initial value" in " ".join(str(exception.value).split())
+
 
 if __name__ == "__main__":
     #test_select()
