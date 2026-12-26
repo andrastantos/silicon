@@ -11,6 +11,25 @@ from .utils import TSimEvent, EdgeTrigger, is_iterable
 from random import randint
 
 class ReadyValid(Interface):
+    """
+    A ready/valid handshake. Subclass it and add the data members; reverse
+    members other than 'ready' aren't supported.
+
+    A transfer happens in every cycle where both 'valid' and 'ready' are high.
+
+    The contract:
+    - 'valid' must not depend combinationally on 'ready'. A source decides to
+      offer a transfer without looking at the sink's 'ready' in the same cycle.
+    - Once 'valid' is high, the source keeps it high, and the data members
+      unchanged, until the transfer happens.
+    - 'ready' may depend combinationally on 'valid' (and on the data members).
+      A module with several interfaces can then accept a transfer on one only
+      together with, or after, another.
+
+    Together these rule out combinational loops between a source and a sink.
+    A sink whose readiness must be known before the source decides is not a
+    ready/valid sink: give it a separate hold or credit signal instead.
+    """
     ready = Reverse(logic)
     valid = logic
 
