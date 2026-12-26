@@ -571,6 +571,62 @@ def test_latch(mode: str = "sim"):
 def test_latch_sim(): test_latch("sim")
 def test_latch_rtl(): test_latch("rtl")
 
+
+def _reset_value_rtl(kind: str) -> str:
+    """
+    SystemVerilog of a module with one register (kind 'reg') or latch (kind 'latch') that has a reset value
+    connected: Silicon gives such state elements their reset value at power-up as well.
+    """
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        d = Input(Unsigned(4))
+        en = Input(logic)
+        q = Output(Unsigned(4))
+
+        def body(self):
+            if kind == "reg":
+                self.q <<= Reg(self.d, reset_value_port=5)
+            else:
+                dut = HighLatch()
+                dut.latch_port <<= self.en
+                dut.reset_value_port <<= 5
+                self.q <<= dut(self.d)
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(rtl))
+    return str(rtl)
+
+
+def _assert_no_initial_beside_always_ff(rtl: str):
+    """
+    A variable written by always_ff or always_latch can't be written by any other process (IEEE 1800-2017
+    9.2.2.4); an 'initial' assignment to it is one. slang rejects it, Verilator warns (MULTIDRIVEN). Runs
+    slang on the code as well when it's on the PATH.
+    """
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    restricted = set(re.findall(r"^\s*always_(?:ff|latch)\b[^;]*?(\w+)\s*<?=", rtl, re.MULTILINE))
+    initialized = set(re.findall(r"^\s*initial\s+(\w+)\s*<?=", rtl, re.MULTILINE))
+    assert not (restricted & initialized), f"'initial' assignment to a variable of always_ff/always_latch: {sorted(restricted & initialized)}\n{rtl}"
+    if shutil.which("slang") is not None:
+        with tempfile.NamedTemporaryFile("w", suffix=".sv", delete=False) as f:
+            f.write(rtl)
+        r = subprocess.run(["slang", "--quiet", f.name], capture_output=True, text=True)
+        assert r.returncode == 0, f"slang rejects the generated code:\n{r.stdout}{r.stderr}\n{rtl}"
+
+
+def test_reg_reset_value_legal_sv():
+    _assert_no_initial_beside_always_ff(_reset_value_rtl("reg"))
+
+
+def test_latch_reset_value_legal_sv():
+    _assert_no_initial_beside_always_ff(_reset_value_rtl("latch"))
+
 if __name__ == "__main__":
     #test_select()
     #test_select_one_first()

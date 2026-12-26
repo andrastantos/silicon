@@ -1387,7 +1387,8 @@ class Module(object):
                     for sub_module_input in sub_module.get_inputs().values():
                         for sub_port, sub_reversed in sub_module_input.get_all_member_junctions_with_names(add_self=True).values():
                             source = sub_port.get_source()
-                            if sub_reversed or sub_port.is_composite() or source is None or source.get_net_type() is not sub_port.get_net_type():
+                            # A source without a type yet can't get an adaptor (it would have no type either); as above, those are left alone
+                            if sub_reversed or sub_port.is_composite() or source is None or source.get_net_type() is None or source.get_net_type() is not sub_port.get_net_type():
                                 continue
                             true_source = source
                             while is_wire(true_source) and true_source.get_source() is not None:

@@ -27,9 +27,9 @@ module top (
 	assign reset = uin2[0];
 	always_ff @(posedge clk2) u8_output_port <= reset ? 4'h0 : uin2;
 	always_ff @(posedge clk) u9_output_port <= reset ? 2'h0 : uin1;
-	always_ff @(posedge clk) reset_reg <= uin2[1] ? 2'h3 : uin1;
+	always @(posedge clk) reset_reg <= uin2[1] ? 2'h3 : uin1;
 	initial reset_reg <= 2'h3;
-	always_ff @(posedge clk) reset_reg2 <= reset ? 2'h2 : uin1;
+	always @(posedge clk) reset_reg2 <= reset ? 2'h2 : uin1;
 	initial reset_reg2 <= 2'h2;
 	assign sout1 = $signed({1'b0, u_output_port});
 	assign registered_1 = $signed({1'b0, registered});

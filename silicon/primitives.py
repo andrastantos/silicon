@@ -643,7 +643,10 @@ class GenericReg(GenericModule):
     def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, input_port: Junction, reset_value_port: Junction) -> str:
         assert back_end.language == "SystemVerilog"
 
-        if back_end.support_always_ff:
+        # A reset value is also given at power-up, with an 'initial' assignment. A variable written by always_ff
+        # can't be written by any other process (IEEE 1800-2017 9.2.2.4; slang rejects it, Verilator warns), so
+        # such registers use a plain 'always'.
+        if back_end.support_always_ff and not self.reset_value_port.is_specialized():
             always = "always_ff"
         else:
             always = "always"
@@ -867,7 +870,9 @@ class GenericLatch(GenericModule):
         assert back_end.language == "SystemVerilog"
 
         # A latch holds state, which 'always_comb' forbids: tools (Yosys for one) refuse to infer latches from it
-        if back_end.support_always_ff:
+        # always_latch has the same single-writer rule as always_ff, which the 'initial' assignment of a reset value
+        # would break: use 'always @(*)' then.
+        if back_end.support_always_ff and not self.reset_value_port.is_specialized():
             always = "always_latch"
         else:
             always = "always @(*)"

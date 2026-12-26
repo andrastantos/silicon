@@ -291,7 +291,7 @@ module StickyFixedPriorityArbiter (
 	end
 	assign current_requestor = requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : requestors[3] ? 2'h3 : 2'h2;
 	assign grant_1 = sticky_request ? last_requestor : current_requestor;
-	always_ff @(posedge clk) last_requestor <= rst ? 1'h1 : grant_1;
+	always @(posedge clk) last_requestor <= rst ? 1'h1 : grant_1;
 	initial last_requestor <= 1'h1;
 
 	assign grant = grant_1;
@@ -362,7 +362,7 @@ module Fifo (
 	assign next_full = next_empty_or_full ? next_looped : 1'h0;
 	always_ff @(posedge clock_port) push_addr <= reset_port ? 4'h0 : clear ? 1'h0 : next_push_addr;
 	always_ff @(posedge clock_port) pop_addr <= reset_port ? 4'h0 : clear ? 1'h0 : next_pop_addr;
-	always_ff @(posedge clock_port) empty <= reset_port ? 1'h1 : clear ? 1'h1 : next_empty;
+	always @(posedge clock_port) empty <= reset_port ? 1'h1 : clear ? 1'h1 : next_empty;
 	initial empty <= 1'h1;
 	always_ff @(posedge clock_port) full <= reset_port ? 1'h0 : clear ? 1'h0 : next_full;
 	always_ff @(posedge clock_port) looped <= reset_port ? 1'h0 : clear ? 1'h0 : next_looped;
