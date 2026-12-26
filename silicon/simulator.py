@@ -318,9 +318,12 @@ class Simulator(object):
             """
             for xnet in self.simulator.netlist.xnets:
                 xnet.sim_state = SimXNetState(self, xnet)
+            skipped_modules = self._merge_buffered_nets()
 
             # Schedule an event to call all 'simulate' methods. This will start the simulation.
             for module in self.simulator.netlist.modules:
+                if module in skipped_modules:
+                    continue
                 # We extract all generators from the 'simulate' methods and run them to the first yield.
                 # This means that:
                 # - All xnets have a sim value of None
@@ -340,6 +343,28 @@ class Simulator(object):
                         except StopIteration:
                             continue
                         Simulator._process_yield(generator, sensitivity_list, self, 0)
+
+        def _merge_buffered_nets(self) -> Set[Module]:
+            """
+            Elaboration breaks up some nets by inserting a TrivialAdaptor, so that the generated RTL can have different names
+            for the pieces. For simulation, these are still a single net: let them share their state. This is not just faster,
+            but also makes sure that all the pieces change at the same time. This is important if the net is a clock.
+
+            Returns the buffers that don't need to be simulated because of this.
+            """
+            from .trivial_adaptor import TrivialAdaptor
+
+            # Buffers can drive other buffers, so start with the ones closest to the source
+            rank_map = self.netlist.rank_map
+            buffers = sorted((module for module in self.netlist.modules if type(module) is TrivialAdaptor), key=lambda module: rank_map[module])
+            merged = set()
+            for buffer in buffers:
+                if buffer.input_port.is_composite():
+                    continue # Members can go in both directions: simulate these as any other module
+                output_xnet = self.netlist.get_xnet_for_junction(buffer.output_port)
+                output_xnet.sim_state = self.netlist.get_xnet_for_junction(buffer.input_port).sim_state
+                merged.add(buffer)
+            return merged
 
         def dump_signals(self, signal_pattern: str = ".", add_unnamed_scopes: bool = False) -> None:
             from .utils import FQN_DELIMITER

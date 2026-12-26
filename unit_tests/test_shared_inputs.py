@@ -227,10 +227,20 @@ def _shared_clock_top(source: str, stimulus: str = "normal"):
             self.en <<= 0
             self.init <<= 1
             self.d <<= 0
+            now = 0
             for cycle in range(200):
-                now = yield 5
-                sample(now)
-                self.clk <<= 1
+                if stimulus == "scheduled":
+                    # The clock changes on its own, before anything else gets to run at that time
+                    edge = now + 5
+                    self.clk._set_sim_val(1, when=edge)
+                    now = yield 4
+                    sample(now)
+                    now = yield 1
+                    assert now == edge
+                else:
+                    now = yield 5
+                    sample(now)
+                    self.clk <<= 1
                 if stimulus == "data_with_clock" and cycle % 50 == 49:
                     self.d <<= random.randrange(256)
                 if stimulus == "glitch" and cycle % 50 == 49:
@@ -241,7 +251,7 @@ def _shared_clock_top(source: str, stimulus: str = "normal"):
                 now = yield 5
                 sample(now)
                 self.clk <<= 0
-                yield 1
+                now = yield 1
                 self.init <<= cycle < 3
                 self.en <<= cycle > 5 and random.random() < 0.7
                 self.d <<= random.randrange(256)
@@ -255,7 +265,7 @@ def _simulate_shared_clock(source: str, stimulus: str = "normal"):
     assert len(set(entry[-1] for entry in top.trace if entry[-1] is not None)) > 10
     return netlist, top.trace
 
-@pytest.mark.parametrize("stimulus", ["normal", "data_with_clock", "glitch"])
+@pytest.mark.parametrize("stimulus", ["normal", "data_with_clock", "glitch", "scheduled"])
 @pytest.mark.parametrize("source", _shared_clock_sources.keys())
 def test_shared_clock_race_sim(source, stimulus):
     """
@@ -265,14 +275,68 @@ def test_shared_clock_race_sim(source, stimulus):
     for now, *_, q, expected in trace:
         assert q == expected, f"at {now}"
 
-def test_shared_clock_race_is_detected(monkeypatch):
+def test_net_break_buffers_are_not_simulated(monkeypatch, tmp_path):
     """
-    Make sure that the test above would notice a race: evaluate the buffers a delta cycle later than they should be
+    The buffers that break up nets must not run, but the nets on both sides of them must be in the VCD file with the same values
     """
     from silicon.trivial_adaptor import TrivialAdaptor
-    monkeypatch.setattr(TrivialAdaptor, "is_combinational", lambda self: False)
-    _, trace = _simulate_shared_clock("direct")
-    assert any(q != expected for *_, q, expected in trace)
+    def simulate(self):
+        raise AssertionError("buffer is simulated")
+        yield
+    monkeypatch.setattr(TrivialAdaptor, "simulate", simulate)
+
+    class Inner(Module):
+        a = Input(Unsigned(8))
+        b = Input(Unsigned(8))
+        y = Output(Unsigned(8))
+        def body(self):
+            self.y <<= self.a ^ self.b
+    class Middle(Module):
+        a = Input(Unsigned(8))
+        b = Input(Unsigned(8))
+        y = Output(Unsigned(8))
+        def body(self):
+            self.inner = Inner()
+            self.inner.a <<= self.b # Already buffered on the level above, needs another one here
+            self.inner.b <<= self.b
+            self.y <<= self.inner.y | self.a
+    class Top(Module):
+        x = Input(Unsigned(8))
+        y = Output(Unsigned(8))
+        def body(self):
+            self.middle = Middle()
+            self.middle.a <<= self.x
+            self.middle.b <<= self.x
+            self.y <<= self.middle.y
+        def simulate(self):
+            for value in (3, 200, None, 7):
+                self.x <<= value
+                yield 5
+                for port in (self.middle.a, self.middle.b, self.middle.inner.a, self.middle.inner.b):
+                    assert port.sim_value == value if value is not None else port.sim_value is None
+                assert self.y.sim_value == value if value is not None else self.y.sim_value is None
+    with Netlist().elaborate() as netlist:
+        Top()
+    assert sum(type(module) is TrivialAdaptor for module in netlist.modules) == 2
+    vcd = tmp_path / "buffers.vcd"
+    netlist.simulate(vcd)
+
+    ids = {}
+    changes = {}
+    scope = []
+    for line in vcd.read_text().splitlines():
+        fields = line.split()
+        if line.startswith("$scope"):
+            scope.append(fields[2])
+        elif line.startswith("$upscope"):
+            scope.pop()
+        elif line.startswith("$var"):
+            ids[".".join(scope + [fields[4]])] = fields[3]
+        elif line.startswith("b"):
+            changes.setdefault(fields[1], []).append(fields[0])
+    for name in ("Top.middle.a", "Top.middle.b", "Top.middle.inner.a", "Top.middle.inner.b"):
+        assert changes[ids[name]] == changes[ids["Top.x"]], name
+    assert len(changes[ids["Top.x"]]) >= 4
 
 @pytest.mark.skipif(shutil.which("iverilog") is None, reason="needs Icarus Verilog")
 @pytest.mark.parametrize("source", _shared_clock_sources.keys())
