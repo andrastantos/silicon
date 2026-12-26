@@ -491,6 +491,59 @@ def test_sim_assert_on_clk(assert_type, rst, at_rise, at_fall, fails_at):
         with pytest.raises(SimulationException, match=f"condition failed at {fails_at}"):
             netlist.simulate(os.devnull)
 
+_X = None
+@pytest.mark.parametrize("assert_type, rst, values, fails", [
+    # The value changes at 0, 10 and 20, the clock rises at 5, 15 and 25
+    # No reset at all: always check
+    (AssertOnPosClk, None, (1, 1, 1), None),
+    (AssertOnPosClk, None, (1, 0, 1), "15"),
+    (AssertAlways, None, (1, 1, 1), None),
+    (AssertAlways, None, (1, 0, 1), "10"),
+    # We don't know if we're in reset
+    (AssertOnPosClk, (_X, _X, 0), (0, _X, 1), None),
+    (AssertOnPosClk, (_X, _X, 0), (0, _X, 0), "25"),
+    (AssertAlways, (_X, _X, 0), (0, _X, 1), None),
+    (AssertAlways, (0, _X, 0), (1, 1, 0), "20"),
+    # We don't know the value
+    (AssertOnPosClk, (1, 0, 0), (_X, _X, 1), "15 (the value is X)"),
+    (AssertOnPosClk, None, (1, 1, _X), "25 (the value is X)"),
+    (AssertOnPosClk, (1, 1, 0), (_X, _X, 1), None),
+    (AssertAlways, (0, 0, 0), (1, 1, _X), "20 (the value is X)"),
+    (AssertAlways, (1, 1, 0), (1, _X, 1), None),
+])
+@pytest.mark.parametrize("expression", [False, True])
+def test_sim_assert_unknown(assert_type, rst, values, fails, expression):
+    class top(Module):
+        clk = ClkPort()
+        cond = Input(logic)
+        out_1 = Output(logic)
+        if rst is not None:
+            reset = RstPort()
+
+        def body(self):
+            self.out_1 <<= self.cond
+            assert_type(self.cond == 1 if expression else self.cond, "condition failed")
+
+        def simulate(self):
+            self.clk <<= 0
+            for cycle, value in enumerate(values):
+                if rst is not None:
+                    self.reset <<= rst[cycle]
+                self.cond <<= value
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+
+    with Netlist().elaborate() as netlist:
+        top()
+    if fails is None:
+        netlist.simulate(os.devnull)
+    else:
+        with pytest.raises(SimulationException) as ex:
+            netlist.simulate(os.devnull)
+        assert " ".join(str(ex.value).split()).endswith(f"condition failed at {fails}")
+
 def test_sim_sensitivity_list_changes():
     """The simulator remembers what generators wait for. That must not get in the way if that changes, even within the same object"""
     wakes = []

@@ -6,6 +6,11 @@ from .utils import EdgeTrigger
 
 from inspect import getframeinfo, stack
 
+def _fail(message: str, value, now: int) -> None:
+    # X is either None or a NetValue that contains None
+    unknown = " (the value is X)" if getattr(value, "value", value) is None else ""
+    raise SimulationException(f"{message} at {now}{unknown}")
+
 class GenericAssertOnClk(GenericModule):
     clk = ClkPort()
     rst = RstPort()
@@ -16,14 +21,17 @@ class GenericAssertOnClk(GenericModule):
         self.message = message
 
     def simulate(self):
+        has_reset = self.rst.has_driver()
         wait_for = (EdgeTrigger(self.clk, self.edge), )
         while True:
             now = yield wait_for
-            if self.rst:
+            # Nothing should be checked during reset, or before we know if we're in reset
+            if has_reset and not (self.rst.sim_value == 0):
                 continue
             if self.clk.get_sim_edge() == self.edge:
-                if self.input_port != 1:
-                    raise SimulationException(f"{self.message} at {now}")
+                value = self.input_port.sim_value
+                if not (value == 1): # Not the same as '!= 1': that's not true for X
+                    _fail(self.message, value, now)
 
 def AssertOnPosClk(assert_wire, message=None):
     if message is None:
@@ -49,12 +57,15 @@ class GenericAssertAlways(GenericModule):
         self.message = message
 
     def simulate(self):
+        has_reset = self.rst.has_driver()
         while True:
             now = yield self.input_port
-            if self.rst:
+            # Nothing should be checked during reset, or before we know if we're in reset
+            if has_reset and not (self.rst.sim_value == 0):
                 continue
-            if not self.input_port:
-                raise SimulationException(f"{self.message} at {now}")
+            value = self.input_port.sim_value
+            if not value: # Also true for X
+                _fail(self.message, value, now)
 
 def AssertAlways(assert_wire, message=None):
     if message is None:
