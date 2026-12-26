@@ -111,7 +111,7 @@ from .netlist import Netlist
 from .exceptions import SyntaxErrorException, InvalidPortError
 from typing import Optional, Sequence, Generator, Union, List, BinaryIO, Callable
 from .number import logic, Unsigned
-from .utils import TSimEvent, explicit_adapt
+from .utils import TSimEvent, EdgeTrigger, explicit_adapt
 from textwrap import indent
 from .number import Unsigned, is_number
 from .primitives import Reg, Select
@@ -289,12 +289,14 @@ class _BasicMemory(GenericModule):
 
     def simulate(self, simulator: 'Simulator') -> TSimEvent:
         # We have some optional ports, but those would have drivers by this stage: a constant 'None' or '0' driver
-        # We will simply trigger on all write_en and address ports, plus our own internal content_trigger
+        # We will simply trigger on all write clock and address ports, plus our own internal content_trigger
         trigger_ports = []
         for port in self.mem_ports:
-            trigger_ports.append(port.write_clk)
+            # Nothing is written on the falling edge, so don't even wake up for that
+            trigger_ports.append(EdgeTrigger(port.write_clk, EdgeType.Positive))
             trigger_ports.append(port.addr)
         trigger_ports.append(self.content_trigger)
+        trigger_ports = tuple(trigger_ports) # The simulator is faster if it knows that this can't change
 
         self._setup()
         content_width = min(port.width for port in self.mem_ports)

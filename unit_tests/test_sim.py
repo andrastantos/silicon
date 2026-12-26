@@ -450,6 +450,47 @@ def test_sim_bad_yield(bad_value):
     with pytest.raises(SimulationException, match="can only yield"):
         netlist.simulate(os.devnull)
 
+@pytest.mark.parametrize("assert_type, rst, at_rise, at_fall, fails_at", [
+    # The clock rises at 10, 30, 50 and falls at 20, 40, 60. The condition only matters on one of these, and only outside of reset
+    (AssertOnPosClk, (1, 0, 0), (0, 1, 1), (0, 0, 0), None),
+    (AssertOnPosClk, (1, 0, 0), (0, 1, 0), (1, 1, 1), 50),
+    (AssertOnPosClk, (1, 1, 1), (0, 0, 0), (0, 0, 0), None),
+    (AssertOnNegClk, (1, 0, 0), (0, 0, 0), (0, 1, 1), None),
+    (AssertOnNegClk, (1, 0, 0), (1, 1, 1), (0, 0, 1), 40),
+    (AssertOnNegClk, (1, 1, 1), (0, 0, 0), (0, 0, 0), None),
+])
+def test_sim_assert_on_clk(assert_type, rst, at_rise, at_fall, fails_at):
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        cond = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.out_1 <<= self.cond
+            assert_type(self.cond, "condition failed")
+
+        def simulate(self):
+            self.clk <<= 0
+            for cycle in range(3):
+                self.rst <<= rst[cycle]
+                self.cond <<= at_rise[cycle]
+                yield 10 if cycle == 0 else 5
+                self.clk <<= 1
+                yield 5
+                self.cond <<= at_fall[cycle]
+                yield 5
+                self.clk <<= 0
+                yield 5
+
+    with Netlist().elaborate() as netlist:
+        top()
+    if fails_at is None:
+        netlist.simulate(os.devnull)
+    else:
+        with pytest.raises(SimulationException, match=f"condition failed at {fails_at}"):
+            netlist.simulate(os.devnull)
+
 def test_sim_sensitivity_list_changes():
     """The simulator remembers what generators wait for. That must not get in the way if that changes, even within the same object"""
     wakes = []

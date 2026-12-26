@@ -7,7 +7,7 @@ from .port import Junction, Input, Output, Wire, EdgeType
 from .auto_input import ClkPort, RstPort
 from .module import GenericModule
 from .exceptions import SyntaxErrorException
-from .utils import TSimEvent, is_iterable
+from .utils import TSimEvent, EdgeTrigger, is_iterable
 from random import randint
 
 class ReadyValid(Interface):
@@ -112,8 +112,9 @@ class RvSimSource(GenericModule):
             set_data(self.generator(True, simulator))
 
         reset()
+        wait_for = (EdgeTrigger(self.clock_port, EdgeType.Positive), )
         while True:
-            yield (self.clock_port, )
+            yield wait_for
             edge_type = self.clock_port.get_sim_edge()
             if edge_type == EdgeType.Positive:
                 if self.reset_port.sim_value == 1:
@@ -151,8 +152,9 @@ class RvSimSink(GenericModule):
             self.wait_state = randint(1,self.max_wait_state+1)
 
         reset()
+        wait_for = (EdgeTrigger(self.clock_port, EdgeType.Positive), )
         while True:
-            yield (self.clock_port, )
+            yield wait_for
             edge_type = self.clock_port.get_sim_edge()
             if edge_type == EdgeType.Positive:
                 if self.reset_port.sim_value == 1:

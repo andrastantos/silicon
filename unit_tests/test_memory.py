@@ -12,6 +12,7 @@ from test_utils import *
 import pytest
 
 import inspect
+import os
 
 def test_single_port_ram_no_ports(mode: str = "rtl"):
     config = MemoryConfig(
@@ -856,6 +857,50 @@ def test_basic_dual_size():
                     assert self.data_out_2 == (i + 100) << 8 | (i + 99)
 
     Build.simulation(Top, "test_dual_size.vcd", add_unnamed_scopes=True)
+
+
+def test_basic_memory_wakes(capsys):
+    """
+    The memory has nothing to do on the falling edge of its write clock, but it has to notice if the clock changes from or to X
+    """
+    class Top(Module):
+        def body(self):
+            self.data_in = Wire(Unsigned(8))
+            self.data_out = Wire(Unsigned(8))
+            self.addr = Wire(Unsigned(4))
+            self.write_en = Wire(logic)
+            self.write_clk = Wire(logic)
+
+            self.mem = _BasicMemory(port_cnt=1)
+            self.mem.do_log = True
+            self.mem.set_port_type(0, Unsigned(8))
+            self.mem.data_in_0_port <<= self.data_in
+            self.data_out <<= self.mem.data_out_0_port
+            self.mem.addr_0_port <<= self.addr
+            self.mem.write_en_0_port <<= self.write_en
+            self.mem.write_clk_0_port <<= self.write_clk
+
+        def simulate(self):
+            self.values = []
+            self.write_en <<= 1
+            self.write_clk <<= 0
+            self.addr <<= 3
+            self.data_in <<= 42
+            for clk in (1, 0, 1, 0, None, 0):
+                yield 10
+                self.write_clk <<= clk
+                yield 5
+                self.values.append(None if self.data_out.sim_value is None else int(self.data_out.sim_value))
+                self.data_in <<= self.data_in + 1
+
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    netlist.simulate(os.devnull)
+    # The clock changes at 10, 25, 40, 55, 70 and 85: it falls at 25 and 55
+    wakes = [int(line.split(":")[0]) for line in capsys.readouterr().out.splitlines() if "Memory got triggered" in line]
+    assert sorted(set(wakes)) == [0, 10, 40, 70, 85]
+    # If we don't know if there was a write, we don't know the content either
+    assert top.values == [42, 42, 44, 44, None, None]
 
 
 def _shared_clock_memory_rtl(separate_clocks: bool) -> str:

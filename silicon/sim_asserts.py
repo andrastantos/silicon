@@ -2,6 +2,7 @@ from .auto_input import ClkPort, RstPort
 from .port import Input, EdgeType
 from .module import GenericModule
 from .exceptions import SimulationException
+from .utils import EdgeTrigger
 
 from inspect import getframeinfo, stack
 
@@ -15,8 +16,9 @@ class GenericAssertOnClk(GenericModule):
         self.message = message
 
     def simulate(self):
+        wait_for = (EdgeTrigger(self.clk, self.edge), )
         while True:
-            now = yield self.clk
+            now = yield wait_for
             if self.rst:
                 continue
             if self.clk.get_sim_edge() == self.edge:
