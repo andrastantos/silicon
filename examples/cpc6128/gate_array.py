@@ -70,7 +70,7 @@ class gate_array(Module):
 
         # pen register
         self.pen_sel_reg = Wire(Number(min_val = 0, max_val = 16)) # 0...15: pen, 16: border
-        self.pen_sel_reg <<= Reg(Select(reg_wr & pen_select, self.pen_sel_reg, self.data_in[4:0] & pen_mask))
+        self.pen_sel_reg <<= Reg(Select(reg_wr & pen_select, self.pen_sel_reg, cast(self.data_in[4:0] & pen_mask, self.pen_sel_reg.get_net_type())))
         # color palette register array and it's access
         self.pen_colors = []
         for i in range(17):
@@ -166,7 +166,7 @@ class gate_array(Module):
         self.pixel_prescaler = Wire(Unsigned(length=2))
         pixel_prescaler_limit = Select(self.video_mode, 3, 1, 0, 3)
         pixel_shift_en = self.pixel_prescaler == pixel_prescaler_limit
-        self.pixel_prescaler <<= Select(pixel_shift_en, self.pixel_prescaler + 1, 0)
+        self.pixel_prescaler <<= Reg(Select(pixel_shift_en, (self.pixel_prescaler + 1)[1:0], 0))
         self.pixel_shift_reg = Wire(TByte)
         pixel_shifter = Select(self.video_mode, self.pixel_shift_reg[7:4], self.pixel_shift_reg[7:2], self.pixel_shift_reg[7:1], self.pixel_shift_reg[7:2])
         self.next_disp_byte_reg = Wire(TByte)

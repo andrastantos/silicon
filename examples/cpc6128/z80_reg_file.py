@@ -218,7 +218,7 @@ class Z80RegFile(Module):
         self.rd_d1 <<= read_logic(self.rd_a1)
         self.rd_d2 <<= read_logic(self.rd_a2)
 
-        self.rd_f = Select(self.af_prime, self.rF, self.rFp)
+        self.rd_f <<= Select(self.af_prime, self.rF, self.rFp)
 
 def test_verilog():
     test.rtl_generation(Z80RegFile, "z80_reg_file")
@@ -262,7 +262,7 @@ def test_sim():
 
             def write_f(value) -> None:
                 self.wr_f_valid <<= 1
-                self.wr_f = value
+                self.wr_f <<= value
 
             def end_write() -> None:
                 self.wr_f_valid <<= 0

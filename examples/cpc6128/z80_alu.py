@@ -18,7 +18,7 @@ class Parity(Module):
     output_port = Output(logic)
 
     def body(self):
-        self.output_port = xor_gate(*self.input_port)
+        self.output_port <<= xor_gate(*self.input_port)
 
 class Z80Alu(Module):
     in_a = Input(TByte)
@@ -523,14 +523,14 @@ def test_sim():
                         ex_v = int(sign_bit(to_sign(a) - to_sign(b)) != ex_r >> 7)
 
                 print(f"testing {op_to_str(op)}({a:3},{b:3} with C={c:1})... ", end="")
-                self.in_a = a
-                self.in_b = b
+                self.in_a <<= a
+                self.in_b <<= b
                 if do_inc_dec:
-                    self.in_f = str_to_flags("")
+                    self.in_f <<= str_to_flags("")
                 else:
-                    self.in_f = str_to_flags("") | (c * (1 << self.flagC))
-                self.op = op
-                self.op_8080_shift = 0
+                    self.in_f <<= str_to_flags("") | (c * (1 << self.flagC))
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 if do_compare:
@@ -574,14 +574,14 @@ def test_sim():
 
             def _test_logic(a, b, set_flags, op, ex_r):
                 print(f"testing {op_to_str(op)}({a:3},{b:3})... ", end="")
-                self.in_a = a
-                self.in_b = b
+                self.in_a <<= a
+                self.in_b <<= b
                 if set_flags:
-                    self.in_f = 255
+                    self.in_f <<= 255
                 else:
-                    self.in_f = 0
-                self.op = op
-                self.op_8080_shift = 0
+                    self.in_f <<= 0
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -614,11 +614,11 @@ def test_sim():
                 ex_r = (a + diff) & 255
                 ex_f = str_to_flags(flags)
                 print(f"testing {op_to_str(op)}({a:3}, flags={flags_to_str(ex_f)})... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255 # just to set it to something different
-                self.in_f = ex_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255 # just to set it to something different
+                self.in_f <<= ex_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -658,11 +658,11 @@ def test_sim():
                 else:
                     ex_f = in_f
                 print(f"testing {op_to_str(op)}({a:3}, {b:3}, flags={flags_to_str(in_f)})... ", end="")
-                self.in_a = a
-                self.in_b = b
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= b
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r >> 8
@@ -739,11 +739,11 @@ def test_sim():
                     ex_r &= 255
 
                 print(f"testing {op_to_str(op)}({a:3} with C={c:1})... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = str_to_flags(flags) | (c * (1 << self.flagC))
-                self.op = op
-                self.op_8080_shift = int(mode_8080)
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= str_to_flags(flags) | (c * (1 << self.flagC))
+                self.op <<= op
+                self.op_8080_shift <<= int(mode_8080)
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -790,11 +790,11 @@ def test_sim():
                 op = self.opBitBase | bit
                 print(f"testing {op_to_str(op)}({a:3}, with C={c:1})... ", end="")
                 ex_r = (a & 255) & (1 << bit)
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = c * (1 << self.flagC)
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= c * (1 << self.flagC)
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == a
@@ -811,11 +811,11 @@ def test_sim():
                     ex_r = a & ~(1 << bit)
                 ex_f = str_to_flags(flags)
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(ex_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = ex_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= ex_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -834,11 +834,11 @@ def test_sim():
                 ex_f = str_to_flags(flags) & ~(1 << self.flagC) | (c << self.flagC)
                 ex_r = 255 if c == 1 else 0
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(ex_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = ex_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= ex_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -873,11 +873,11 @@ def test_sim():
                 ex_p = parity(ex_r)
                 in_f = n << self.flagN
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(in_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -896,11 +896,11 @@ def test_sim():
                 ex_r = a ^ 255
                 ex_f = in_f | 1 << self.flagH | 1 << self.flagN
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(in_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -919,11 +919,11 @@ def test_sim():
                 ex_z = ex_r == 0
                 ex_s = ex_r >> 7
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(in_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -941,11 +941,11 @@ def test_sim():
                 ex_r = a
                 ex_f = in_f & ~(1 << self.flagC) | (ex_c << self.flagC)
                 print(f"testing {op_to_str(op)}({a:3}) with flags {flags_to_str(in_f)}... ", end="")
-                self.in_a = a
-                self.in_b = a ^ 255
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= a ^ 255
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r
@@ -1002,11 +1002,11 @@ def test_sim():
                 ex_n = 0
                 ex_c = (in_f >> self.flagC) & 1
                 print(f"testing {op_to_str(op)}({a:3}, {b:3}) with flags {flags_to_str(in_f)}... ", end="")
-                self.in_a = a
-                self.in_b = b
-                self.in_f = in_f
-                self.op = op
-                self.op_8080_shift = 0
+                self.in_a <<= a
+                self.in_b <<= b
+                self.in_f <<= in_f
+                self.op <<= op
+                self.op_8080_shift <<= 0
                 yield 10
                 print(f" returned ({self.out_h.sim_value:3}, {self.out_l.sim_value:3}, {flags_to_str(self.out_f.sim_value)})", end="", flush=True)
                 assert self.out_h.sim_value == ex_r >> 8

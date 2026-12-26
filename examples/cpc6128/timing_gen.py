@@ -77,19 +77,19 @@ def test_sim():
         def simulate(self) -> TSimEvent:
             def clk() -> int:
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
 
             print("Simulation started")
-            self.rst = 1
-            self.clk = 1
+            self.rst <<= 1
+            self.clk <<= 1
             yield 10
             for i in range(5):
                 yield from clk()
 
             yield from clk()
-            self.rst = 0
+            self.rst <<= 0
             for i in range(50):
                 now = yield from clk()
 

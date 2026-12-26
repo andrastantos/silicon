@@ -18,37 +18,37 @@ class ComplexType(Struct):
         return f"({self.real}+{self.img}j)"
 
 class Data(ReadyValid):
-    data = ComplexType()
+    data = ComplexType
 
 class DataPair(ReadyValid):
-    data1 = ComplexType()
-    data2 = ComplexType()
+    data1 = ComplexType
+    data2 = ComplexType
 
 class ComplexStream(ReadyValid):
-    data = ComplexType()
+    data = ComplexType
     last = logic
 class ComplexMult(Module):
-    input1_port = ComplexType()
-    input2_port = ComplexType()
-    output_port = ComplexType()
+    input1_port = Input(ComplexType)
+    input2_port = Input(ComplexType)
+    output_port = Output(ComplexType)
 
     def body(self):
         self.output_port.real <<= self.input1_port.real * self.input2_port.real - self.input1_port.img  * self.input2_port.img
         self.output_port.img  <<= self.input1_port.img  * self.input2_port.real + self.input1_port.real * self.input2_port.img
 
 class ComplexAdd(Module):
-    input1_port = ComplexType()
-    input2_port = ComplexType()
-    output_port = ComplexType()
+    input1_port = Input(ComplexType)
+    input2_port = Input(ComplexType)
+    output_port = Output(ComplexType)
 
     def body(self):
         self.output_port.real <<= self.input1_port.real + self.input2_port.real
         self.output_port.img  <<= self.input1_port.img  + self.input2_port.img
 
 class ComplexSub(Module):
-    input1_port = ComplexType()
-    input2_port = ComplexType()
-    output_port = ComplexType()
+    input1_port = Input(ComplexType)
+    input2_port = Input(ComplexType)
+    output_port = Output(ComplexType)
 
     def body(self):
         self.output_port.real <<= self.input1_port.real - self.input2_port.real
@@ -84,8 +84,8 @@ class Butterfly(Module):
     clk = ClkPort()
     rst = RstPort()
 
-    input_data = Input(ComplexStream())
-    output_data = Output(ComplexStream())
+    input_data = Input(ComplexStream)
+    output_data = Output(ComplexStream)
 
     def construct(self, twiddle_len: int):
         self.twiddle_len = twiddle_len
@@ -95,7 +95,7 @@ class Butterfly(Module):
         config = MemoryConfig(
             (MemoryPortConfig(
                 addr_type = Unsigned(self.twiddle_len),
-                data_type = ComplexType(),
+                data_type = ComplexType,
                 registered_input = True,
                 registered_output = False
             ),),
@@ -161,8 +161,8 @@ class ButterflyMem(GenericModule):
     clk = ClkPort()
     rst = RstPort()
 
-    input_data = Input(ComplexStream())
-    output_data = Output(ComplexStream())
+    input_data = Input(ComplexStream)
+    output_data = Output(ComplexStream)
     flush_in = Input(trigger)
     flush_out = Output(trigger)
 
@@ -226,19 +226,19 @@ class ButterflyMem(GenericModule):
         self.delayed_content_valid <<= Reg(self.content_valid)
         addr = Select(self.do_swizzle,
             self.addr_cnt,
-            (self.addr_cnt[self.addr_len-1:self.level+1], self.addr_cnt[0], self.addr_cnt[self.level-1:0])
+            concat(self.addr_cnt[self.addr_len-1:self.level+1], self.addr_cnt[0], self.addr_cnt[self.level-1:0])
         )
 
         config = MemoryConfig(
             (MemoryPortConfig(
                 addr_type = Unsigned(self.addr_len),
-                data_type = ComplexType(),
+                data_type = ComplexType,
                 registered_input = True,
                 registered_output = False
             ),
             MemoryPortConfig(
                 addr_type = Unsigned(self.addr_len),
-                data_type = ComplexType(),
+                data_type = ComplexType,
                 registered_input = True,
                 registered_output = False
             ),)

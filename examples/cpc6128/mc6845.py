@@ -94,7 +94,7 @@ class mc6845(Module):
         #stat_reg = Wire(TByte)
         stat_reg = 0
         # Most registers are write-only
-        self.data_out = Select(self.addr, stat_reg, Select(reg_idx, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, self.r14_r15_cursor[13:8], self.r14_r15_cursor[7:0], self.r16_r17_light_pen[13:8], self.r16_r17_light_pen[7:0]))
+        self.data_out <<= Select(self.addr, stat_reg, Select(reg_idx, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, self.r14_r15_cursor[13:8], self.r14_r15_cursor[7:0], self.r16_r17_light_pen[13:8], self.r16_r17_light_pen[7:0]))
 
         # TODO: what to do with the difference between bus-clock and character-clock?
         # In the CPC6128 the CCLK is 1MHz, while the CPU clock is 4MHz. The oscillator is running at 16MHz. nCPU also seems to be a 1MHz clock, which also drives the audio chip. nCPU drives the address muxes, so
@@ -124,7 +124,7 @@ class mc6845(Module):
         h_sync_cnt <<= Reg(next_h_sync_cnt)
         h_sync_end = next_h_sync_cnt == self.r3_sync_width
 
-        self.hs = Reg(
+        self.hs <<= Reg(
             Select(self.pclk_en,
                 self.hs,
                 Select(h_sync_end,
@@ -141,7 +141,7 @@ class mc6845(Module):
                 Select(h_disp_end, h_disp_valid, 0),
                 1
             )
-        ),
+        )
         h_disp_valid <<= Reg(next_h_disp_valid)
 
         # Verical timing logic
@@ -181,12 +181,12 @@ class mc6845(Module):
 
         v_sync_end = v_sync_cnt == v_sync_width
 
-        self.vs = Reg(Select(v_sync_start, Select(v_sync_end, self.vs, 0), 1))
+        self.vs <<= Reg(Select(v_sync_start, Select(v_sync_end, self.vs, 0), 1))
 
         disp_valid = Wire(logic)
         next_disp_valid = Select(self.pclk_en, disp_valid, next_h_disp_valid & next_v_disp_valid)
         disp_valid <<= Reg(next_disp_valid)
-        self.de = disp_valid
+        self.de <<= disp_valid
 
         # Address generation
         char_addr = Wire(Unsigned(length=14))
@@ -203,8 +203,8 @@ class mc6845(Module):
         char_addr <<= Reg(next_char_addr)
 
         line_start_addr <<= Reg(Select(v_end, Select(scan_line_end, line_start_addr, char_addr), self.r12_r13_start_addr))
-        self.ma = char_addr
-        self.ra = scan_line_cnt
+        self.ma <<= char_addr
+        self.ra <<= scan_line_cnt
 
         # Cursor generation
         cursor_blink = self.r10_cursor_start[6]
@@ -234,7 +234,7 @@ class mc6845(Module):
         next_cursor_addr_match = Select(self.pclk_en, cursor_addr_match, next_char_addr == self.r14_r15_cursor)
         cursor_addr_match <<= Reg(next_cursor_addr_match)
         next_cursor = next_disp_valid & next_cursor_addr_match & cursor_on & next_cursor_rows
-        self.cursor = Reg(next_cursor)
+        self.cursor <<= Reg(next_cursor)
 
         # Light pen
         self.r16_r17_light_pen <<= Reg(Select(self.n_lpstb, char_addr, self.r16_r17_light_pen))
@@ -248,77 +248,77 @@ def test_sim():
             self.pclk_cnt = 0
             def clk() -> int:
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 0
                 self.pclk_cnt += 1
                 if self.pclk_cnt == 4:
                     self.pclk_cnt = 0
-                    self.pclk_en = 1
+                    self.pclk_en <<= 1
                 else:
-                    self.pclk_en = 0
+                    self.pclk_en <<= 0
 
             print("Simulation started")
-            self.rst = 1
-            self.clk = 1
+            self.rst <<= 1
+            self.clk <<= 1
             yield 10
             for i in range(5):
                 yield from clk()
-            self.bus_en = 0
-            self.n_cs = 1
-            self.n_wr = None
-            self.data_in = 0
-            self.addr = 0
+            self.bus_en <<= 0
+            self.n_cs <<= 1
+            self.n_wr <<= None
+            self.data_in <<= 0
+            self.addr <<= 0
 
-            self.n_lpstb = 1
+            self.n_lpstb <<= 1
 
             yield from clk()
-            self.rst = 0
+            self.rst <<= 0
             for i in range(5):
                 yield from clk()
 
             def read(reg_idx: int) -> Optional[int]:
                 # Select register by writing to the index
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 0
-                self.data_in = reg_idx
+                self.n_cs <<= 0
+                self.n_wr <<= 0
+                self.bus_en <<= 1
+                self.addr <<= 0
+                self.data_in <<= reg_idx
                 yield from clk()
                 # Read from data register and return it
-                self.n_cs = 0
-                self.n_wr = 1
-                self.bus_en = 1
-                self.addr = 1
-                self.data_in = None
+                self.n_cs <<= 0
+                self.n_wr <<= 1
+                self.bus_en <<= 1
+                self.addr <<= 1
+                self.data_in <<= None
                 yield from clk()
-                self.n_cs = 1
-                self.n_wr = None
-                self.bus_en = 0
-                self.addr = None
-                self.data_in = None
+                self.n_cs <<= 1
+                self.n_wr <<= None
+                self.bus_en <<= 0
+                self.addr <<= None
+                self.data_in <<= None
                 return self.data_out.sim_value
 
             def write(reg_idx:int, data:int) -> None:
                 # Select register by writing to the index
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 0
-                self.data_in = reg_idx
+                self.n_cs <<= 0
+                self.n_wr <<= 0
+                self.bus_en <<= 1
+                self.addr <<= 0
+                self.data_in <<= reg_idx
                 yield from clk()
                 # Write data into data register
-                self.n_cs = 0
-                self.n_wr = 0
-                self.bus_en = 1
-                self.addr = 1
-                self.data_in = data
+                self.n_cs <<= 0
+                self.n_wr <<= 0
+                self.bus_en <<= 1
+                self.addr <<= 1
+                self.data_in <<= data
                 yield from clk()
-                self.n_cs = 1
-                self.n_wr = 1
+                self.n_cs <<= 1
+                self.n_wr <<= 1
                 #self.n_wr = None
-                self.bus_en = 0
+                self.bus_en <<= 0
                 #self.addr = None
                 #self.data_in = None
 

@@ -14,7 +14,7 @@ from fft import *
 
 
 def test_butterfly_mem_verilog():
-    test.rtl_generation(ButterflyMem(addr_len=8,level=4), "butterfly_mem")
+    test.rtl_generation(lambda: ButterflyMem(addr_len=8,level=4), "butterfly_mem")
 
 def test_butterfly_mem_sim():
 
@@ -26,8 +26,8 @@ def test_butterfly_mem_sim():
             self.clk = Wire(logic)
             self.rst = Wire(logic)
 
-            self.input_data = Wire(ComplexStream())
-            self.output_data = Wire(ComplexStream())
+            self.input_data = Wire(ComplexStream)
+            self.output_data = Wire(ComplexStream)
             self.flush_in = Wire(trigger)
             self.flush_out = Wire(trigger)
 
@@ -84,7 +84,8 @@ def test_butterfly_mem_sim():
                 self.rst <<= 0
 
             def send_input(real: int = 0, img: int = 0, last: bool=False, wait: bool=False):
-                self.input_data.data <<= ComplexType()(real, img)
+                self.input_data.data.real <<= real
+                self.input_data.data.img <<= img
                 self.input_data.last <<= last
                 self.input_data.valid <<= 1
                 if wait:
@@ -99,9 +100,10 @@ def test_butterfly_mem_sim():
                 pass
 
             def send_frame():
+                # The range of the data is -2...2
                 for i in range(frame_size-1):
-                    yield from send_input(i, 0, last=False, wait=True)
-                yield from send_input(i,0, last=True, wait=True)
+                    yield from send_input(i / frame_size, 0, last=False, wait=True)
+                yield from send_input((frame_size-1) / frame_size, 0, last=True, wait=True)
 
             print("Simulation started")
             yield from do_reset()

@@ -18,10 +18,10 @@ class OneHotDecode(Module):
     output_port = Output(Unsigned(length=4))
 
     def body(self):
-        self.output_port[0] = self.input_port == 0
-        self.output_port[1] = self.input_port == 1
-        self.output_port[2] = self.input_port == 2
-        self.output_port[3] = self.input_port == 3
+        self.output_port[0] <<= self.input_port == 0
+        self.output_port[1] <<= self.input_port == 1
+        self.output_port[2] <<= self.input_port == 2
+        self.output_port[3] <<= self.input_port == 3
 
 class intel_8255(Module):
     rst = RstPort()
@@ -65,10 +65,10 @@ class intel_8255(Module):
         pa_i_not_o = ctrl[4]
         group_a_mode = ctrl[6:5]
 
-        self.pa_out_valid = ~pa_i_not_o
-        self.pb_out_valid = ~pb_i_not_o
-        self.pcl_out_valid = ~pcl_i_not_o
-        self.pch_out_valid = ~pch_i_not_o
+        self.pa_out_valid <<= ~pa_i_not_o
+        self.pb_out_valid <<= ~pb_i_not_o
+        self.pcl_out_valid <<= ~pcl_i_not_o
+        self.pch_out_valid <<= ~pch_i_not_o
 
         direct_pcl_i_not_o = self.data_in[0]
         direct_pb_i_not_o = self.data_in[1]
@@ -98,14 +98,14 @@ class intel_8255(Module):
         reg_cl <<= Reg(Select(cw_wr & ~direct_pcl_i_not_o & pcl_i_not_o, Select(pcl_i_not_o, Select(pc_wr, reg_cl_update, self.data_in[3:0]), self.pc_in[3:0]), 0))
         reg_ch <<= Reg(Select(cw_wr & ~direct_pch_i_not_o & pch_i_not_o, Select(pch_i_not_o, Select(pc_wr, reg_ch_update, self.data_in[7:4]), self.pc_in[7:4]), 0))
 
-        self.pa_out = reg_a
-        self.pb_out = reg_b
-        self.pc_out = (reg_ch, reg_cl)
+        self.pa_out <<= reg_a
+        self.pb_out <<= reg_b
+        self.pc_out <<= concat(reg_ch, reg_cl)
 
-        self.data_out = SelectOne(
+        self.data_out <<= SelectOne(
             pa_sel & ~self.n_cs & ~self.n_rd, reg_a,
             pb_sel & ~self.n_cs & ~self.n_rd, reg_b,
-            pc_sel & ~self.n_cs & ~self.n_rd, (reg_ch, reg_cl),
+            pc_sel & ~self.n_cs & ~self.n_rd, concat(reg_ch, reg_cl),
             #(cw_sel | pc_bit_sel) & ~self.n_cs & ~self.n_rd, (ConstantModule(logic, 0), ctrl) # For reads, always return ctrl word, independent of data_in[7] as that was not available on the bi-directional data-bus of the original design.
             (cw_sel | pc_bit_sel) & ~self.n_cs & ~self.n_rd, concat("1'b1", ctrl) # For reads, always return ctrl word, independent of data_in[7] as that was not available on the bi-directional data-bus of the original design.
         )
@@ -118,52 +118,52 @@ def test_sim():
         def simulate(self) -> TSimEvent:
             def clk() -> int:
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 0
                 yield 10
-                self.clk = ~self.clk
+                self.clk <<= ~self.clk
                 yield 0
 
             print("Simulation started")
-            self.rst = 1
-            self.clk = 1
+            self.rst <<= 1
+            self.clk <<= 1
             yield 10
             for i in range(5):
                 yield from clk()
-            self.n_cs = 1
-            self.n_rd = 1
-            self.n_wr = 1
-            self.data_in = 0
-            self.addr = 0
-            self.pa_in = 0x12
-            self.pb_in = 0x34
-            self.pc_in = 0x56
+            self.n_cs <<= 1
+            self.n_rd <<= 1
+            self.n_wr <<= 1
+            self.data_in <<= 0
+            self.addr <<= 0
+            self.pa_in <<= 0x12
+            self.pb_in <<= 0x34
+            self.pc_in <<= 0x56
             yield from clk()
-            self.rst = 0
+            self.rst <<= 0
             for i in range(5):
                 yield from clk()
 
             def read(addr: int) -> Optional[int]:
-                self.n_cs = 0
-                self.n_rd = 0
-                self.n_wr = 1
-                self.addr = addr
+                self.n_cs <<= 0
+                self.n_rd <<= 0
+                self.n_wr <<= 1
+                self.addr <<= addr
                 yield from clk()
-                self.n_cs = 1
-                self.n_rd = 1
-                self.n_wr = 1
+                self.n_cs <<= 1
+                self.n_rd <<= 1
+                self.n_wr <<= 1
                 print("r", end="", flush=True)
                 return self.data_out.sim_value
             def write(addr:int, data:int) -> None:
-                self.n_cs = 0
-                self.n_rd = 1
-                self.n_wr = 0
-                self.addr = addr
-                self.data_in = data
+                self.n_cs <<= 0
+                self.n_rd <<= 1
+                self.n_wr <<= 0
+                self.addr <<= addr
+                self.data_in <<= data
                 yield from clk()
-                self.n_cs = 1
-                self.n_rd = 1
-                self.n_wr = 1
+                self.n_cs <<= 1
+                self.n_rd <<= 1
+                self.n_wr <<= 1
                 print("w", end="", flush=True)
 
             assert self.pa_out_valid == 0
