@@ -605,6 +605,87 @@ def test_sim_assert_default_message(assert_type):
     assert f"{assert_type.__name__}failedat" in message
     assert f"test_sim.py:{inst.line}at" in message
 
+@pytest.mark.parametrize("pattern", [".", "in_1|val"])
+def test_sim_vcd_names(tmp_path, pattern):
+    """All the names of a net are in the VCD file, but its changes are only stored once"""
+    from vcd.reader import TokenKind, tokenize
+    class E1(Enum):
+        first = 0
+        second = 1
+
+    class Inner(Module):
+        val = Input(Unsigned(8))
+        flag = Input(logic)
+        choice = Input(EnumNet(E1))
+        out_1 = Output(Unsigned(8))
+        out_2 = Output(EnumNet(E1))
+
+        def body(self):
+            self.copy = Wire(Unsigned(8))
+            self.copy <<= self.val
+            self.out_1 <<= self.copy
+            self.out_2 <<= self.choice
+
+    class top(Module):
+        in_1 = Input(Unsigned(8))
+        in_2 = Input(logic)
+        in_3 = Input(EnumNet(E1))
+        out_1 = Output(Unsigned(8))
+        out_2 = Output(EnumNet(E1))
+        out_3 = Output(logic)
+
+        def body(self):
+            self.inner = Inner()
+            self.inner.val <<= self.in_1
+            self.inner.flag <<= self.in_2
+            self.inner.choice <<= self.in_3
+            self.out_1 <<= self.inner.out_1
+            self.out_2 <<= self.inner.out_2
+            self.out_3 <<= ~self.in_2
+
+        def simulate(self):
+            for i in range(1, 4):
+                self.in_1 <<= 10 * i
+                self.in_2 <<= i % 2
+                self.in_3 <<= E1.second if i == 2 else E1.first
+                yield 5
+
+    with Netlist().elaborate() as netlist:
+        top()
+    vcd = tmp_path / "names.vcd"
+    netlist.simulate(vcd, signal_pattern=pattern)
+
+    scope = []
+    ids = {}
+    changes = {}
+    with vcd.open("rb") as f:
+        for token in tokenize(f):
+            if token.kind is TokenKind.SCOPE:
+                scope.append(token.scope.ident)
+            elif token.kind is TokenKind.UPSCOPE:
+                scope.pop()
+            elif token.kind is TokenKind.VAR:
+                ids[".".join(scope + [token.var.reference])] = token.var.id_code
+            elif token.kind in (TokenKind.CHANGE_VECTOR, TokenKind.CHANGE_SCALAR, TokenKind.CHANGE_STRING):
+                changes.setdefault(token.data.id_code, []).append(token.data.value)
+    def values(name):
+        return changes[ids[name]]
+
+    assert values("top.in_1") == [10, 20, 30]
+    if pattern != ".":
+        assert set(ids) == {"top.in_1", "top.inner.val"}
+        assert values("top.inner.val") == [10, 20, 30]
+        return
+    for name in ("top.out_1", "top.inner.val", "top.inner.copy", "top.inner.out_1"):
+        assert values(name) == [10, 20, 30], name
+    assert [str(value) for value in values("top.in_2")] == ["1", "0", "1"]
+    assert [str(value) for value in values("top.inner.flag")] == ["1", "0", "1"]
+    assert [str(value) for value in values("top.out_3")] == ["0", "1", "0"]
+    for name in ("top.in_3", "top.out_2", "top.inner.choice", "top.inner.out_2"):
+        assert values(name) == ["first", "second", "first"], name
+    # One for each net that we drive, and one for the output of the inverter
+    assert len(changes) == 4
+
 def test_sim_sensitivity_list_changes():
     """The simulator remembers what generators wait for. That must not get in the way if that changes, even within the same object"""
     wakes = []

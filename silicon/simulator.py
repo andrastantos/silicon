@@ -34,6 +34,20 @@ def debug_print(*args, **kwargs):
     #print(*args, **kwargs)
     pass
 
+class AliasingVCDWriter(VCDWriter):
+    """
+    A VCDWriter that can give several names to the same variable. The file only contains the changes of these once.
+    """
+    def register_alias(self, vcd_var: 'Variable', scope: str, name: str) -> None:
+        # The VCD format supports this (several $var lines with the same identifier), but pyvcd has no API for it.
+        # NOTE: this depends on some internals of pyvcd. If those change, calling 'register_var' for every name gives the same waveforms.
+        scope_tuple = self._get_scope_tuple(scope)
+        names = self._scope_var_names.setdefault(scope_tuple, set())
+        if name in names:
+            raise KeyError(f"Duplicate var {name} in scope {scope}")
+        names.add(name)
+        self._scope_var_strs.setdefault(scope_tuple, []).append(f"$var {vcd_var.type} {vcd_var.size} {vcd_var.ident} {name} $end")
+
 class SimXNetState(object):
     """
     A state object to be attached to each XNet in the system during simulation.
@@ -49,7 +63,7 @@ class SimXNetState(object):
         self.previous_value: Any = None # Previous value
         self.sim_context: 'Simulator.SimulatorContext' = sim_context
         self.parent_xnet = parent_xnet
-        self.vcd_vars = []
+        self.vcd_var = None # Set if the net is in the VCD file. All the names of the net share this
         self._last_changed = None
         self._last_changed_delta = None
         self._vcd_value_converter = None
@@ -119,14 +133,11 @@ class SimXNetState(object):
         return self._last_changed
 
     def record_change(self, when: int):
-        if not self.vcd_vars:
+        if self.vcd_var is None:
             return
         if self._vcd_value_converter is None:
             self._vcd_value_converter = self.parent_xnet.get_net_type().convert_to_vcd_type
-        vcd_val = self._vcd_value_converter(self.value)
-        writer = self.sim_context.vcd_writer
-        for vcd_var in self.vcd_vars:
-            writer.change(vcd_var, when, vcd_val)
+        self.sim_context.vcd_writer.change(self.vcd_var, when, self._vcd_value_converter(self.value))
 
 
 
@@ -301,7 +312,7 @@ class Simulator(object):
             from .utils import FQN_DELIMITER
 
             self.simulator = simulator
-            self.vcd_writer = VCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER)
+            self.vcd_writer = AliasingVCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER)
             self.netlist = simulator.netlist # Cache the netlist object
             self._last_now = None
             self._delta = 0
@@ -382,12 +393,16 @@ class Simulator(object):
                         names_in_scope = xnet.get_names(scope)
                         for name in names_in_scope:
                             if filter.match(name):
-                                xnet.sim_state.vcd_vars.append(self.vcd_writer.register_var(
+                                sim_state = xnet.sim_state
+                                if sim_state.vcd_var is not None:
+                                    self.vcd_writer.register_alias(sim_state.vcd_var, module_name, name)
+                                    continue
+                                sim_state.vcd_var = self.vcd_writer.register_var(
                                     scope = module_name,
                                     name = name,
                                     var_type = port.vcd_type,
                                     size = port.get_num_bits()
-                                ))
+                                )
 
         @property
         def now(self) -> int:
