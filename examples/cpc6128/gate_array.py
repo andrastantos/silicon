@@ -56,7 +56,7 @@ class gate_array(Module):
         # Register interface
         ##########################################################################################
         reg_sel = self.addr == 1
-        reg_wr = reg_sel & ~self.n_wr & ~self.n_iorq & self.n_rd & ~self.n_m1
+        reg_wr = reg_sel & ~self.n_wr & ~self.n_iorq & self.n_rd & self.n_m1
 
         int_ack = ~self.n_m1 & ~self.n_iorq
 
