@@ -4,7 +4,7 @@ from .net_type import NetType, KeyKind, NetTypeFactory, NetTypeMeta, suppress_in
 from .netlist import Netlist
 from .back_end import BackEnd
 from .exceptions import SimulationException, SyntaxErrorException
-from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement
+from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement, InlineComposite
 from .port import Input, Output, Junction
 from .utils import TSimEvent, adapt, Context, is_net_type
 from collections import OrderedDict
@@ -353,7 +353,63 @@ class Struct(Composite, support_reverse=False):
 
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
             assert len(self.get_outputs()) == 1
-            yield InlineStatement((self.output_port,), self.generate_inline_statement(back_end, target_namespace))
+            member_values = self._get_constant_member_values()
+            if member_values is None:
+                yield InlineStatement((self.output_port,), self.generate_inline_statement(back_end, target_namespace))
+                return
+            # Generate a constant for each member instead of assigning all of them at once. Apart from being easier to read,
+            # these can be used directly in expressions. That matters for initial values: an 'initial' assignment that
+            # reads a net could be executed before the net gets its value.
+            inline_block = InlineComposite(self.output_port)
+            for member, value in member_values:
+                expression = member.get_net_type().generate_const_val(value, back_end)
+                inline_block.add_member_inlines((InlineExpression(member, expression, 0), ))
+            yield inline_block
+
+        def _get_constant_input(self) -> Optional[int]:
+            """
+            Returns the bit-pattern of the input if that's a (known) constant, None otherwise
+            """
+            from .constant import ConstantModule
+            from .trivial_adaptor import TrivialAdaptor
+            port = self.input_port
+            while True:
+                source = self._impl.netlist.get_xnet_for_junction(port).get_source()
+                module = source.get_parent_module() if source is not None else None
+                if not isinstance(module, (TrivialAdaptor, Number.TrivialAdaptor)):
+                    break
+                # These don't change the value
+                port = module.input_port
+            if not isinstance(module, ConstantModule) or not is_number(module.constant.net_type) or module.constant.value is None:
+                return None
+            return module.constant.value & ((1 << self.input_port.get_num_bits()) - 1)
+
+        def _get_constant_member_values(self) -> Optional[Sequence[Tuple[Junction, Any]]]:
+            """
+            Returns the leaf members of the output with their constant values, or None if those aren't known
+            """
+            from .sil_enum import is_enum
+            value = self._get_constant_input()
+            if value is None:
+                return None
+            ret_val = []
+            for member in reversed(self.output_port.get_leaf_member_junctions()):
+                net_type = member.get_net_type()
+                num_bits = net_type.get_num_bits()
+                bits = value & ((1 << num_bits) - 1)
+                value >>= num_bits
+                if not is_number(net_type):
+                    return None
+                member_value = net_type.bits_to_net_value(bits).value
+                if is_enum(net_type):
+                    try:
+                        member_value = net_type.base_type(member_value)
+                    except ValueError:
+                        # Not one of the values of the enum, so there's no name for it
+                        return None
+                ret_val.append((member, member_value))
+            ret_val.reverse()
+            return ret_val
 
         def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module) -> str:
             assert back_end.language == "SystemVerilog"

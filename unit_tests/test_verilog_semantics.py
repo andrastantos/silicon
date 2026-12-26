@@ -167,6 +167,25 @@ def _(s):
 def _(s):
     s.o <<= s.a + S(4)(5)
     s.p <<= s.a < S(4)(-8)
+# The members of a constant that is converted to a struct are constants as well. They must keep their size and signedness.
+def constant_struct():
+    return explicit_adapt(U(NESTED_BITS)(0b0110_011_10_1000_101), NestedStruct)
+@case("constant_struct_signed", {"a": S(6)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= s.a + constant_struct().a.s
+    s.p <<= s.a + constant_struct().c.s
+    s.q <<= s.a < constant_struct().a.s
+    s.r <<= s.a * constant_struct().b
+@case("constant_struct_fraction", {"a": S(6)}, ("o", "p"))
+def _(s):
+    s.o <<= s.a + constant_struct().a.f
+    s.p <<= s.a + constant_struct().c.f
+@case("constant_struct_select", {"c": logic, "a": U(NESTED_BITS)}, ("o", "p"))
+def _(s):
+    k = constant_struct()
+    s.o <<= explicit_adapt(Select(s.c, explicit_adapt(s.a, NestedStruct), k), U(NESTED_BITS))
+    s.p <<= explicit_adapt(k, U(NESTED_BITS))
+
 # Latches holding plain numbers, structs and structs within structs
 @case("latch", {"en": logic, "a": U(NESTED_BITS)}, ("o", "p"))
 def _(s):
@@ -712,7 +731,7 @@ def test_latch_reset_value_change(kind: str):
 
 
 @requires_iverilog
-@pytest.mark.parametrize("data", ("number", "struct"))
+@pytest.mark.parametrize("data", ("number", "struct", "struct_from_number"))
 @pytest.mark.parametrize("kind", ("reg", "latch_reg", "high_latch", "low_latch"))
 def test_initial_value_without_reset(kind: str, data: str):
     """
@@ -723,6 +742,8 @@ def test_initial_value_without_reset(kind: str, data: str):
             return value if data == "number" else explicit_adapt(value, InnerStruct)
         if data == "number":
             initial_value = 90
+        elif data == "struct_from_number":
+            initial_value = cast(U(7)(90))
         else:
             # The same bits: 1011 for 'f', 010 for 's'
             initial_value = Wire(InnerStruct)
