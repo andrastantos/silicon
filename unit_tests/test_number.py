@@ -677,9 +677,9 @@ def test_slice_bounds():
         (Unsigned(4), (0, 3, slice(3, 0), slice(0, 4)), (4, slice(4, 0), slice(0, 5), slice(9, 8), -1)),
         (Signed(4), (3, slice(3, 0)), (4, slice(4, 1))),
         (logic, (0, ), (1, slice(1, 0), -1)),
-        (F42, (0, 1, slice(1, 0)), (2, 3, 4, slice(2, 0), slice(3, 0), -3, slice(1, -3))),
-        (SF62, (3, slice(3, 0)), (4, 5, slice(5, 2))),
-        (F22, (), (0, 1)),
+        (F42, (0, 1, slice(1, 0), -1, -2, slice(1, -2), slice(-1, -2), slice(None)), (2, 3, 4, slice(2, 0), slice(3, 0), -3, slice(1, -3))),
+        (SF62, (3, slice(3, 0), slice(3, -2)), (4, 5, slice(5, 2), -3)),
+        (F22, (-1, -2, slice(-1, -2), slice(None)), (0, 1, slice(0, -2))),
     )
 
     def make_top(net_type, key):
@@ -714,7 +714,7 @@ def test_slice_bounds():
                 for key in good:
                     wire[key]
                 for key in bad:
-                    with pytest.raises(SyntaxErrorException, match="out of bounds|negative"):
+                    with pytest.raises(SyntaxErrorException, match="out of bounds"):
                         wire[key]
             self.checked = True
 
@@ -724,12 +724,81 @@ def test_slice_bounds():
             netlist.simulate(os.devnull)
             assert top.checked
         for key in bad:
-            with pytest.raises(SyntaxErrorException, match="out of bounds|negative"):
+            with pytest.raises(SyntaxErrorException, match="out of bounds"):
                 make_top(net_type, key)
     with Netlist().elaborate() as netlist:
         testbench = Testbench()
     netlist.simulate(os.devnull)
     assert testbench.checked
+
+@pytest.mark.parametrize("net_type, keys, message", [
+    (Unsigned(4), (slice(3, 1), ), "Not all bits"),
+    (Unsigned(4), (slice(2, 0), ), "Not all bits"),
+    (Unsigned(4), (3, slice(1, 0)), "Not all bits"),
+    (Unsigned(4), (slice(3, 1), slice(1, 0)), "multiple sources"),
+    (Unsigned(4), (slice(4, 0), ), "out of bounds"),
+    (Unsigned(4), (slice(3, 0), -1), "out of bounds"),
+    # Fractional bits must be assigned as well
+    (Number(length=4, signed=False, precision=2), (slice(1, 0), ), "Not all bits"),
+    (Number(length=4, signed=False, precision=2), (slice(1, -1), ), "Not all bits"),
+    (Number(length=4, signed=False, precision=2), (slice(1, -1), slice(-1, -2)), "multiple sources"),
+    # The position of the bits in Verilog is not a valid index
+    (Number(length=4, signed=False, precision=2), (slice(3, 0), ), "out of bounds"),
+    (Number(length=4, signed=False, precision=2), (slice(1, 0), slice(-1, -3)), "out of bounds"),
+])
+@pytest.mark.parametrize("mode", ["rtl", "sim"])
+def test_bad_slice_assignments(net_type, keys, message, mode):
+    """All bits of a number must be assigned exactly once. If not, that's an error in both simulation and RTL generation"""
+    class Top(Module):
+        in_a = Input(logic)
+        out_a = Output(net_type)
+
+        def body(self):
+            self.w = Wire(net_type)
+            for key in keys:
+                self.w[key] <<= self.in_a
+            self.out_a <<= self.w
+
+        def simulate(self):
+            self.in_a <<= 1
+            yield 1
+
+    with pytest.raises(SyntaxErrorException, match=message):
+        with Netlist().elaborate() as netlist:
+            Top()
+        if mode == "rtl":
+            netlist.generate(SystemVerilog(StrStream()))
+        else:
+            netlist.simulate(os.devnull)
+
+@pytest.mark.parametrize("key", [slice(None, 0), slice(1, None)])
+def test_fractional_open_slice(key):
+    """It's not clear if the missing end includes the fractional bits or not"""
+    class Top(Module):
+        in_a = Input(Number(length=4, signed=False, precision=2))
+        out_a = Output()
+
+        def body(self):
+            self.out_a <<= self.in_a[key]
+
+    with pytest.raises(SyntaxErrorException, match="either both ends"):
+        with Netlist().elaborate():
+            Top()
+
+@pytest.mark.parametrize("key", [2, -1, slice(1, -1)])
+def test_bad_slice_of_slice_assignment(key):
+    class Top(Module):
+        in_a = Input(Unsigned(4))
+        out_a = Output(Unsigned(4))
+
+        def body(self):
+            self.w = Wire(Unsigned(4))
+            self.w[3:2][key] <<= self.in_a[0]
+            self.out_a <<= self.w
+
+    with pytest.raises(SyntaxErrorException, match="Slice of slices is out of bounds"):
+        with Netlist().elaborate():
+            Top()
 
 def test_sim_int_assignment():
     """

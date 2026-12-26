@@ -964,7 +964,7 @@ def test_negative_slice(mode="rtl"):
             pass
 
     si.set_verbosity_level(VerbosityLevels.instantiation)
-    with t.ExpectError(si.FixmeException):
+    with t.ExpectError(si.SyntaxErrorException):
         if mode == "rtl":
             t.test.rtl_generation(Top, inspect.currentframe().f_code.co_name)
         else:

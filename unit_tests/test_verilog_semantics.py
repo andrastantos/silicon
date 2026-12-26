@@ -280,6 +280,61 @@ def _(s): s.o <<= S(2)(s.a)
 @case("fractional_cast_truncate", {"a": Number(length=6, signed=True, precision=2)})
 def _(s): s.o <<= SF42(s.a)
 
+# Index 0 is the lowest integer bit: fractional bits have negative indices. Slices are always unsigned integers.
+@case("fractional_slice_bits", {"a": SF53})
+def _(s): s.o <<= concat(s.a[-3], s.a[-1:-2], s.a[1:0])
+@case("fractional_slice_across", {"a": F42})
+def _(s): s.o <<= s.a[0:-1]
+@case("fractional_slice_all", {"a": SF42})
+def _(s): s.o <<= s.a[:]
+@case("fractional_slice_of_slice", {"a": F42})
+def _(s): s.o <<= concat(s.a[1:-2][3], s.a[:][1:0])
+@case("fractional_iterate", {"a": SF42})
+def _(s): s.o <<= concat(*(bit for bit in s.a)) # Reverses the order of the bits
+@case("integer_slice_all", {"a": S(4)})
+def _(s): s.o <<= s.a[:]
+
+def assign_slices(s, net_type, assign):
+    s.w = Wire(net_type)
+    assign(s.w)
+    s.o <<= s.w
+@case("fractional_slice_assign", {"a": U(2), "b": U(2)})
+def _(s):
+    def assign(w):
+        w[1:0] <<= s.a
+        w[-1:-2] <<= s.b
+    assign_slices(s, F42, assign)
+@case("fractional_slice_assign_across", {"a": U(3), "b": logic})
+def _(s):
+    def assign(w):
+        w[-2] <<= s.b
+        w[1:-1] <<= s.a
+    assign_slices(s, SF42, assign)
+@case("fractional_slice_assign_nested", {"a": U(2), "b": U(2)})
+def _(s):
+    def assign(w):
+        w[:][3:2] <<= s.a
+        w[0:-2][1:0] <<= s.b
+    assign_slices(s, F42, assign)
+@case("fractional_slice_assign_all", {"a": U(4)})
+def _(s):
+    def assign(w):
+        w[:] <<= s.a
+    assign_slices(s, SF42, assign)
+@case("integer_slice_assign_open", {"a": U(2), "b": U(4)})
+def _(s):
+    def assign(w):
+        w[:4] <<= s.a # The missing end is the top of the wire, and has nothing to do with the width of the source
+        w[3:] <<= s.b
+    assign_slices(s, U(6), assign)
+@case("fractional_slice_assign_narrow", {"a": S(2), "b": U(1)})
+def _(s):
+    def assign(w):
+        w[1:-1] <<= s.a # Sign-extended
+        w[-2] <<= s.b
+    assign_slices(s, F42, assign)
+
+
 # Fractional constants
 @case("fractional_const_add", {"a": F42})
 def _(s): s.o <<= s.a + F42(1.5)

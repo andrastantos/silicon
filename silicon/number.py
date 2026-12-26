@@ -616,8 +616,6 @@ class Number(NetTypeFactory):
             op_precedence = back_end.get_operator_precedence("[]")
             # Apparently Verilog really doesn't like cascaded [] expressions. So we explicitly disallow it
             rhs_name, _ = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence, allow_expression = False)
-            if self.key.start < 0 or self.key.end < 0:
-                raise FixmeException("Number slices with negative ranges are not yet supported!!")
             assert self.key.start >= self.key.end
             if end == start:
                 return f"{rhs_name}[{start}]", op_precedence
@@ -654,10 +652,11 @@ class Number(NetTypeFactory):
     class Iterator(object):
         def __init__(self, net_type: 'NumberMeta', junction: Junction):
             self.parent_junction = junction
-            self.idx = 0
-            self.length = net_type.length
+            # Go through all the bits, starting with the lowest one. For fractional numbers, that has a negative index.
+            self.idx = -net_type.precision
+            self.end = net_type.int_length
         def __next__(self):
-            if self.idx == self.length:
+            if self.idx == self.end:
                 raise StopIteration
             ret_val = self.parent_junction[self.idx]
             self.idx += 1
@@ -767,7 +766,9 @@ class Number(NetTypeFactory):
         NOTE: range is inclusive because Pythons 'range' concept (stop is not in the range, but start is) is
         just too obnoxious to use
 
-        NOTE: negative slice-indices are couting backwards from the fractional point. That is a[-1] is the first fractional bit.
+        NOTE: slice-indices are relative to the fractional point: a[0] is the lowest integer bit and a[-1] is the first fractional bit.
+            This is true for both reading and assigning slices. a[:] is the whole number, including the fractional bits.
+            Slices themselves are always unsigned integers, containing the selected bit-pattern.
 
         NOTE: as of now, only ranges that are greater then one are supported. For example a range from 0 to 0.125 is not supported
             even though it should be perfectly valid to do so. This causes complications for floating-point constant representation
@@ -794,17 +795,13 @@ class Number(NetTypeFactory):
                 try:
                     # We will need to make [:-2] - style ranges work. This would be a Verilog-style range from MSB to MSB-2
                     #                      [-2:] - this would be a Verilog-style range from MSB-2 to 0
-                    # NOTE: this is broken for fractional types, but I wanted to get rid of them anyways.
-                    #       we can also simply assert that for these slice-notations, we expect integer types.
-                    #       At least that would be a graceful degradation.
-                    if thing.start is None or thing.stop is None:
-                        try:
-                            precision = outer_type.precision
-                            if precision != 0: raise SyntaxErrorException("For fractional number slices, both ends of the range must be specified")
-                        except AttributeError:
-                            pass
-                    start = int(thing.start) if thing.start is not None else outer_type.get_num_bits() - 1
-                    end = int(thing.stop) if thing.stop is not None else 0
+                    # NOTE: for fractional types, it's not obvious if a missing end means the lowest integer or the lowest fractional bit,
+                    #       so we only support specifying both ends or neither of them: [:] is the whole number.
+                    precision = getattr(outer_type, "precision", 0) # Slices of slices have a Key as their outer_type: those are integers
+                    if precision != 0 and (thing.start is None) != (thing.stop is None):
+                        raise SyntaxErrorException("For fractional number slices, either both ends of the range must be specified or neither of them")
+                    start = int(thing.start) if thing.start is not None else outer_type.get_num_bits() - precision - 1
+                    end = int(thing.stop) if thing.stop is not None else -precision
                     step = thing.step
                     if step is not None:
                         step = int(step)
@@ -846,7 +843,7 @@ class Number(NetTypeFactory):
                 result = Number.Instance.Key(0, None) # Just to have it initialized. We'll override members below...
                 result.end = self.end + inner_key.end
                 result.start = self.end + inner_key.start
-                if result.end > self.start or result.start > self.start:
+                if result.end > self.start or result.start > self.start or result.end < self.end:
                     raise SyntaxErrorException("Slice of slices is out of bounds. The inner slice cannot fit in the outer one")
                 return result
             def check_bounds(self, net_type: 'NumberMeta') -> None:
@@ -857,9 +854,7 @@ class Number(NetTypeFactory):
                 """
                 highest = net_type.int_length - 1
                 lowest = -net_type.precision
-                if self.end < lowest:
-                    raise FixmeException("Number slices with negative ranges are not yet supported!!")
-                if self.start > highest:
+                if self.end < lowest or self.start > highest:
                     slice_str = f"[{self.start}]" if self.start == self.end else f"[{self.start}:{self.end}]"
                     raise SyntaxErrorException(f"Slice {slice_str} is out of bounds for {net_type.__name__}, which has bits [{highest}:{lowest}]")
             def get_num_bits(self):
@@ -964,7 +959,6 @@ class Number(NetTypeFactory):
                     raise SyntaxErrorException(f"Can't figure out output port type for PhiSlice {self}")
                 if not is_number(common_net_type):
                     raise SyntaxErrorException(f"PhiSlice result type is {common_net_type}. It should be a Number")
-                self.finalize_input_map(common_net_type)
                 sinks = self.output_port.get_all_sinks()
                 min_val = None
                 max_val = None
@@ -978,7 +972,10 @@ class Number(NetTypeFactory):
                     assert max_val is not None
                     assert precision is not None
                     output_type = Number(min_val=min_val, max_val=max_val, precision=precision)
+                    # The slices are relative to what we assign to, and not to the type of the assigned values
+                    self.finalize_input_map(output_type)
                 else:
+                    self.finalize_input_map(common_net_type)
                     output_type = common_net_type.concatenated_type(self.input_map)
                 return output_type
 
@@ -1542,6 +1539,33 @@ class Number(NetTypeFactory):
             return Number(length=length, signed=signed)
 
         @classmethod
+        def get_source_bits(cls, input_map: Dict['Number.Instance.Key', Junction]) -> Sequence[Tuple[Junction, int, int]]:
+            """
+            Returns the source and the top- and bottom-most bits it drives (both inclusive) for each element of the input map, in MSB->LSB order.
+
+            These are positions in the bit-vector that represents the number, so contrary to slice-indices, the lowest (fractional) bit is always 0.
+            Raises an exception unless every bit has exactly one source.
+            """
+            source_bits = []
+            last_top_idx = cls.length
+            for key in cls.sort_source_keys(input_map, None):
+                sub_port = input_map[key]
+                if key.is_sequential:
+                    top, bottom = last_top_idx - 1, last_top_idx - sub_port.length
+                else:
+                    key.check_bounds(cls)
+                    top, bottom = key.start + cls.precision, key.end + cls.precision
+                if top >= last_top_idx:
+                    raise SyntaxErrorException("Some bits in Number have multiple sources")
+                if top < last_top_idx - 1:
+                    raise SyntaxErrorException("Not all bits in Number have sources")
+                source_bits.append((sub_port, top, bottom))
+                last_top_idx = bottom
+            if last_top_idx > 0:
+                raise SyntaxErrorException("Not all bits in Number have sources")
+            return source_bits
+
+        @classmethod
         def compose_concatenated_expression(cls, back_end: 'BackEnd', input_map: Dict['Number.Instance.Key', Junction], target_namespace: Module) -> Tuple[str, int]:
             def compose_sub_source_expression(sub_port: Junction, section_length: int) -> Tuple[str, int]:
                 raw_expr, precedence = sub_port.get_rhs_expression(back_end, target_namespace)
@@ -1560,20 +1584,7 @@ class Number(NetTypeFactory):
             if len(input_map) == 0:
                 return f"{cls.length}'bX", 0
 
-            sorted_keys = cls.sort_source_keys(input_map, back_end)
-            last_top_idx = cls.length
-            rtl_parts = []
-            for sub_port_key in sorted_keys:
-                current_top_idx = sub_port_key.start if not sub_port_key.is_sequential else last_top_idx - 1
-                assert current_top_idx < last_top_idx
-                if current_top_idx < last_top_idx - 1:
-                    raise SyntaxErrorException("Not all bits in Number have sources")
-                sub_port = input_map[sub_port_key]
-                last_top_idx = sub_port_key.end if not sub_port_key.is_sequential else last_top_idx - sub_port.length
-                slice_length = sub_port_key.length if not sub_port_key.is_sequential else sub_port.length
-                rtl_parts.append(compose_sub_source_expression(sub_port, slice_length))
-            if last_top_idx > 0:
-                raise SyntaxErrorException("Not all bits in Number have sources")
+            rtl_parts = tuple(compose_sub_source_expression(sub_port, top - bottom + 1) for sub_port, top, bottom in cls.get_source_bits(input_map))
             if len(rtl_parts) == 1:
                 return rtl_parts[0]
             # For now we're assuming that concatenation returns an UNSIGNED vector independent of the SIGNED-ness of the sources.
@@ -1592,18 +1603,8 @@ class Number(NetTypeFactory):
             simulate_concatenated_expression below.
             """
             concat_map = []
-            sorted_keys = cls.sort_source_keys(input_map, None)
-            last_top_idx = cls.length
-            value = 0
-            for sub_port_key in sorted_keys:
-                current_top_idx = sub_port_key.start + cls.precision if not sub_port_key.is_sequential else last_top_idx - 1
-                assert current_top_idx < last_top_idx
-                if current_top_idx < last_top_idx - 1:
-                    raise SyntaxErrorException("Not all bits in Number have sources")
-                sub_port = input_map[sub_port_key]
-                last_top_idx = sub_port_key.end + cls.precision if not sub_port_key.is_sequential else last_top_idx - sub_port.length
-                mask = (1 << (current_top_idx - last_top_idx + 1)) - 1
-                concat_map.append((sub_port, last_top_idx, mask))
+            for sub_port, top, bottom in cls.get_source_bits(input_map):
+                concat_map.append((sub_port, bottom, (1 << (top - bottom + 1)) - 1))
             return concat_map
 
         @classmethod
