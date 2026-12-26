@@ -40,7 +40,7 @@ def AssertOnPosClk(assert_wire, message=None):
 
     return GenericAssertOnClk(EdgeType.Positive, message)(assert_wire)
 
-def AssertOnNegClk(assert_wire, message):
+def AssertOnNegClk(assert_wire, message=None):
     if message is None:
         caller = getframeinfo(stack()[1][0])
         message = f"AssertOnNegClk failed at {caller.filename}:{caller.lineno}"
@@ -56,10 +56,16 @@ class GenericAssertAlways(GenericModule):
     def construct(self, message: str):
         self.message = message
 
+    def is_combinational(self) -> bool:
+        # Makes sure that we only run after all the logic that drives our inputs, so we don't see values that are not final yet
+        return True
+
     def simulate(self):
         has_reset = self.rst.has_driver()
+        # The input might already be wrong when reset ends, so check it then as well
+        wait_for = (self.input_port, self.rst) if has_reset else (self.input_port, )
         while True:
-            now = yield self.input_port
+            now = yield wait_for
             # Nothing should be checked during reset, or before we know if we're in reset
             if has_reset and not (self.rst.sim_value == 0):
                 continue

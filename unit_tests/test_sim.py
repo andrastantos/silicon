@@ -499,6 +499,12 @@ _X = None
     (AssertOnPosClk, None, (1, 0, 1), "15"),
     (AssertAlways, None, (1, 1, 1), None),
     (AssertAlways, None, (1, 0, 1), "10"),
+    # The value doesn't change when reset ends
+    (AssertAlways, (1, 0, 0), (0, 0, 0), "10"),
+    (AssertAlways, (1, 0, 0), (1, 1, 1), None),
+    (AssertAlways, (1, 0, 0), (_X, _X, _X), "10 (the value is X)"),
+    (AssertAlways, (1, 0, 0), (0, 1, 1), None), # Changes at the same time
+    (AssertAlways, (1, 1, 1), (0, 0, 0), None),
     # We don't know if we're in reset
     (AssertOnPosClk, (_X, _X, 0), (0, _X, 1), None),
     (AssertOnPosClk, (_X, _X, 0), (0, _X, 0), "25"),
@@ -543,6 +549,61 @@ def test_sim_assert_unknown(assert_type, rst, values, fails, expression):
         with pytest.raises(SimulationException) as ex:
             netlist.simulate(os.devnull)
         assert " ".join(str(ex.value).split()).endswith(f"condition failed at {fails}")
+
+def test_sim_assert_always_reset_logic():
+    """The end of reset can change the condition through some logic. The assert must only see the final value"""
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        in_1 = Input(Unsigned(8))
+        out_1 = Output(Unsigned(8))
+
+        def body(self):
+            self.out_1 <<= Reg(self.in_1)
+            masked = Select(self.rst, self.in_1, 0)
+            AssertAlways(((masked + 1) ^ 1) != 0, "condition failed")
+
+        def simulate(self):
+            self.clk <<= 0
+            self.rst <<= 1
+            self.in_1 <<= 5
+            yield 10
+            self.clk <<= 1
+            yield 10
+            self.rst <<= 0 # The condition changes from 0 to 1 because of this
+            yield 10
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(os.devnull)
+
+@pytest.mark.parametrize("assert_type", [AssertOnPosClk, AssertOnNegClk, AssertAlways])
+def test_sim_assert_default_message(assert_type):
+    """Without a message, the location of the assert is reported"""
+    class top(Module):
+        clk = ClkPort()
+        cond = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.out_1 <<= self.cond
+            self.line = inspect.currentframe().f_lineno + 1
+            assert_type(self.cond)
+
+        def simulate(self):
+            self.cond <<= 0
+            for clk in (0, 1, 0):
+                self.clk <<= clk
+                yield 5
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    with pytest.raises(SimulationException) as ex:
+        netlist.simulate(os.devnull)
+    # Long messages are broken up into lines
+    message = "".join(str(ex.value).split())
+    assert f"{assert_type.__name__}failedat" in message
+    assert f"test_sim.py:{inst.line}at" in message
 
 def test_sim_sensitivity_list_changes():
     """The simulator remembers what generators wait for. That must not get in the way if that changes, even within the same object"""
