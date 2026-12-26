@@ -450,6 +450,94 @@ def test_sim_bad_yield(bad_value):
     with pytest.raises(SimulationException, match="can only yield"):
         netlist.simulate(os.devnull)
 
+def test_sim_sensitivity_list_changes():
+    """The simulator remembers what generators wait for. That must not get in the way if that changes, even within the same object"""
+    wakes = []
+    class top(Module):
+        in_1 = Input(logic)
+        in_2 = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.watcher = watcher()
+            self.watcher.in_1 <<= self.in_1
+            self.watcher.in_2 <<= self.in_2
+            self.out_1 <<= self.watcher.out_1
+
+        def simulate(self, simulator):
+            for i in range(1, 9):
+                yield 10
+                if i % 2 == 1:
+                    self.in_1 <<= i // 2 % 2
+                else:
+                    self.in_2 <<= i // 2 % 2
+
+    class watcher(Module):
+        in_1 = Input(logic)
+        in_2 = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.out_1 <<= self.in_1
+
+        def simulate(self, simulator):
+            both = (self.in_1, self.in_2)
+            ports = [self.in_1]
+            for wait_for in (ports, ports, both, both, self.in_2, self.in_2):
+                yield wait_for
+                wakes.append(simulator.now)
+                if len(wakes) == 1:
+                    ports[0] = self.in_2 # Same list, different content
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(os.devnull)
+    # in_1 changes at 10, 30, 50, 70, in_2 at 20, 40, 60, 80
+    assert wakes == [10, 20, 30, 40, 60, 80]
+
+@pytest.mark.parametrize("bad_value", [None, 1.5, (1, 2)])
+def test_sim_bad_yield_later(bad_value):
+    class top(Module):
+        in_1 = Input(logic)
+        out_1 = Output(logic)
+
+        def body(self):
+            self.out_1 <<= self.in_1
+
+        def simulate(self):
+            self.in_1 <<= 1
+            yield [self.in_1]
+            yield bad_value
+
+    with Netlist().elaborate() as netlist:
+        top()
+    with pytest.raises(SimulationException, match="can only yield"):
+        netlist.simulate(os.devnull)
+
+def test_sim_zero_delay():
+    """Yielding 0 continues at the same time, but in the next delta: after everything else that's caused by the previous changes"""
+    class top(Module):
+        in_1 = Input(Unsigned(8))
+        out_1 = Output(Unsigned(8))
+
+        def body(self):
+            value = self.in_1
+            for _ in range(5):
+                value = (value + 1)[7:0]
+            self.out_1 <<= value
+
+        def simulate(self, simulator):
+            yield 10
+            for i in range(5):
+                self.in_1 <<= i
+                yield 0
+                assert self.out_1.sim_value == i + 5
+                assert simulator.now == 10
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(os.devnull)
+
 if __name__ == "__main__":
     #test_sim_gates()
     test_sim_counter()

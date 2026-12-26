@@ -151,7 +151,11 @@ class Number(NetTypeFactory):
 
 
         def __init__(self, value: Optional[Union[int,'Number.NetValue']]= None, precision: int = 0):
-            if isinstance(value, Number.NetValue):
+            if type(value) is int and type(precision) is int:
+                # By far the most common case during simulation
+                self.value = value
+                self.precision = precision
+            elif isinstance(value, Number.NetValue):
                 self.value = value.value
                 self.precision = value.precision
             else:
@@ -206,6 +210,15 @@ class Number(NetTypeFactory):
                 return value << (out_precision - precision)
 
         def _coerce_precisions(self, other) -> Tuple[int, int, int]:
+            # Get the most common cases out of the way quickly: this is called for almost every operation in simulation
+            if isinstance(other, NetValue):
+                if other.value is None:
+                    return None, None, None
+                if self.precision == other.precision:
+                    return self.value, other.value, self.precision
+            elif type(other) is int and self.precision == 0:
+                return self.value, other, 0
+
             other_precision, other_value = Number.NetValue._precision_and_value(other)
             if other_precision is None or other_value is None:
                 #return self.value, None, self.precision
@@ -982,8 +995,9 @@ class Number(NetTypeFactory):
             def simulate(self) -> TSimEvent:
                 net_type = self.output_port.get_net_type()
                 cache = net_type.prep_simulate_concatenated_expression(self.input_map)
+                inputs = tuple(self.get_inputs().values())
                 while True:
-                    yield self.get_inputs().values()
+                    yield inputs
                     self.output_port <<= net_type.simulate_concatenated_expression(cache)
 
             def is_combinational(self) -> bool:

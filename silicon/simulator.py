@@ -4,6 +4,7 @@ from vcd import VCDWriter
 from .netlist import Netlist, XNet
 from .ordered_set import OrderedSet
 from collections import OrderedDict
+from heapq import heappush, heappop
 from .port import is_junction_base, EdgeType
 from .utils import Context, EdgeTrigger, raise_for_caller, profile
 from .exceptions import SimulationException, SyntaxErrorException
@@ -58,8 +59,7 @@ class SimXNetState(object):
         """
         Returns True if there is a change on the port at the current moment in the simulation.
         """
-        ret_val = self._last_changed == self.sim_context.now and self._last_changed_delta == self.sim_context.delta
-        return ret_val
+        return self._last_changed_delta == self.sim_context._delta and self._last_changed == self.sim_context.now
 
     def get_last_edge(self) -> EdgeType:
         """
@@ -99,11 +99,13 @@ class SimXNetState(object):
             self._last_changed_delta = delta
             self.record_change(now)
 
-            for listener in self.listeners:
+            if self.listeners:
                 # Inlining schedule_generator
                 #self.sim_context.schedule_generator(listener) # Schedule the action on all the modules that registered to this value change
-                self.sim_context.simulator.current_event.add_generator(listener)
-            self.listeners.clear()
+                add_generator = self.sim_context.simulator.current_event.add_generator
+                for listener in self.listeners:
+                    add_generator(listener)
+                self.listeners.clear()
 
             if self.edge_listeners:
                 last_edge = self.get_last_edge()
@@ -117,6 +119,8 @@ class SimXNetState(object):
         return self._last_changed
 
     def record_change(self, when: int):
+        if not self.vcd_vars:
+            return
         if self._vcd_value_converter is None:
             self._vcd_value_converter = self.parent_xnet.get_net_type().convert_to_vcd_type
         vcd_val = self._vcd_value_converter(self.value)
@@ -127,9 +131,17 @@ class SimXNetState(object):
 
 
 class Simulator(object):
+    _not_constant = object() # Never the same as anything that a generator yields
+
     @staticmethod
     def _process_yield(generator: Generator, yielded_value: Any, sim_context: 'SimulatorContext', now: int) -> None:
-        if isinstance(yielded_value, int):
+        # Most generators wait for the same thing all the time. Only the net that woke the generator forgot about it,
+        # so in that case there's nothing to remove it from.
+        waiting_for = sim_context.waiting_generators.get(generator)
+        if waiting_for is not None and waiting_for[0] is yielded_value:
+            for listeners in waiting_for[1]:
+                listeners.add(generator)
+        elif isinstance(yielded_value, int):
             Simulator._stop_waiting(generator, sim_context)
             next_trigger_time = now + yielded_value
             sim_context.schedule_generator(generator, next_trigger_time)
@@ -151,11 +163,12 @@ class Simulator(object):
                 listener_sets = Simulator._get_listener_sets(ports, sim_context)
                 # Also store the ports: that makes sure that their ids don't get re-used
                 sim_context.sensitivity_lists[key] = (listener_sets, ports)
-            # Only the net that woke the generator forgot about it. If it waits for something else now, remove it from the others.
-            # Most generators wait for the same thing all the time though, in which case there's nothing to remove.
-            if sim_context.waiting_generators.get(generator) is not listener_sets:
+            # If the generator waits for something else now, remove it from the nets it was waiting for before.
+            if waiting_for is None or waiting_for[1] is not listener_sets:
                 Simulator._stop_waiting(generator, sim_context)
-                sim_context.waiting_generators[generator] = listener_sets
+                # Remember the yielded object as well, but only if its content can't change
+                is_constant = ports is yielded_value
+                sim_context.waiting_generators[generator] = (yielded_value if is_constant else Simulator._not_constant, listener_sets)
             for listeners in listener_sets:
                 listeners.add(generator)
 
@@ -164,8 +177,10 @@ class Simulator(object):
         """
         Removes the generator from the listeners of all the nets it was waiting for
         """
-        for listeners in sim_context.waiting_generators.pop(generator, ()):
-            listeners.discard(generator)
+        waiting_for = sim_context.waiting_generators.pop(generator, None)
+        if waiting_for is not None:
+            for listeners in waiting_for[1]:
+                listeners.discard(generator)
 
     @staticmethod
     def _invalid_yield(value: Any) -> SimulationException:
@@ -204,21 +219,31 @@ class Simulator(object):
         the amount of churn in XNet value updates and make the simulation that much faster.
         """
         def __init__(self, when: int, sim_context: 'SimulatorContext'):
-            self.max_rank = len(sim_context.simulator.netlist.rank_list)
             self.value_changes: Dict[XNet, Any] = OrderedDict()
             self.when = when
             self.rank_map = sim_context.simulator.netlist.rank_map
+            self.generator_ranks = sim_context.generator_ranks
 
-            self.generators = []
-            for _ in range(self.max_rank):
-                self.generators.append(set())
+            # The generators to be called for each rank. Only contains ranks that have any: usually, that's just a few of them.
+            self.generators: Dict[int, Set[Generator]] = {}
+            self.current_rank = -1
+            self.next_ranks: List[int] = [] # A heap of all the keys in self.generators that are higher than current_rank
 
         def add_generator(self, generator: Generator) -> None:
-            module = generator.gi_frame.f_locals['self'] # Limitation: We must have a 'self' in the generator params. Else: KeyError is raised
-            module_rank = self.rank_map[module]
+            try:
+                module_rank = self.generator_ranks[generator]
+            except KeyError:
+                module = generator.gi_frame.f_locals['self'] # Limitation: We must have a 'self' in the generator params. Else: KeyError is raised
+                module_rank = self.generator_ranks[generator] = self.rank_map[module]
             # Disabling assert for perf reasons...
             #assert module_rank == 0 or module.is_combinational()
-            self.generators[module_rank].add(generator)
+            try:
+                self.generators[module_rank].add(generator)
+            except KeyError:
+                generators_in_rank = self.generators[module_rank] = set()
+                generators_in_rank.add(generator)
+                if module_rank > self.current_rank:
+                    heappush(self.next_ranks, module_rank)
 
         def add_value_change(self, xnet: XNet, value: Any) -> None:
             self.value_changes[xnet] = value
@@ -244,12 +269,13 @@ class Simulator(object):
             # Now call all remaining generators in the normal way
 
             while True:
-                for current_rank, generators_in_rank in enumerate(self.generators):
+                while self.next_ranks:
+                    self.current_rank = heappop(self.next_ranks)
                     # When yielding to generators, it's possible that they re-schedule themselves at 0 time.
                     # That would result in them being re-inserted into the same generators[current_rank] set.
-                    # As such, we can't clear the set after-the-fact. We have to replace it with an empty set
-                    # before entering the for loop below
-                    self.generators[current_rank] = set()
+                    # As such, we can't clear the set after-the-fact. We have to remove it before entering the
+                    # for loop below. Anything added to this (or a lower) rank from now on is for the next delta.
+                    generators_in_rank = self.generators.pop(self.current_rank)
                     for generator in generators_in_rank:
                         #debug_print(f"--- CG: {generator.gi_frame.f_locals['self']}")
                         try:
@@ -259,13 +285,16 @@ class Simulator(object):
                             # The generator decided not to yield again: don't schedule it and make sure that nothing else wakes it up either
                             Simulator._stop_waiting(generator, sim_context)
                     # The previous loop re-populated value_changes with new things, so let's apply those changes (which will trigger a bunch of listeners, added to the generators)
-                    for xnet, value in self.value_changes.items():
-                        xnet.sim_state.set_value(value,now, sim_context.delta+1)
-                    self.value_changes = OrderedDict()
-                if len(self.generators[0]) == 0:
+                    if self.value_changes:
+                        for xnet, value in self.value_changes.items():
+                            xnet.sim_state.set_value(value, now, sim_context.delta+1)
+                        self.value_changes = OrderedDict()
+                if 0 not in self.generators:
                     break
                 sim_context.inc_delta()
-            assert sum(len(p) for p in self.generators) == 0
+                self.current_rank = -1
+                self.next_ranks = sorted(self.generators.keys()) # A sorted list is a valid heap
+            assert len(self.generators) == 0
 
     class SimulatorContext(object):
         def __init__(self, simulator: 'Simulator', vcd_stream: IO, timescale: str):
@@ -277,7 +306,9 @@ class Simulator(object):
             self._last_now = None
             self._delta = 0
             self.sensitivity_lists: Dict[Union[int, Tuple[int]], Tuple] = {} # See Simulator._process_yield
-            self.waiting_generators: Dict[Generator, Tuple[Set[Generator]]] = {} # The 'listeners' sets each generator was last added to
+            # What each generator yielded last (or _not_constant, if its content could change) and the 'listeners' sets it was added to because of that
+            self.waiting_generators: Dict[Generator, Tuple[Any, Tuple[Set[Generator]]]] = {}
+            self.generator_ranks: Dict[Generator, int] = {} # The rank of the module each generator belongs to
 
         def _setup(self) -> None:
             """

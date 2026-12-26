@@ -4,7 +4,7 @@ import inspect
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
 from .exceptions import SyntaxErrorException, SimulationException
-from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first
+from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first, adapt
 from .port import KeyKind
 from collections import OrderedDict
 from enum import Enum
@@ -864,12 +864,12 @@ class Junction(JunctionBase):
         #    return None
         #assert not self.is_composite(), "Simulator should never ask for the value of compound types"
         #return self._xnet.sim_state.value
-        if self.is_composite():
+        if self._member_junctions: # Same as is_composite, but this is called a lot
             sim_value = CompositeSimValue()
             for member_name, (member_junction, reversed) in self.get_member_junctions().items():
                 setattr(sim_value, member_name, member_junction.sim_value)
             return sim_value
-        return self._xnet.sim_value
+        return self._xnet.sim_state.value
 
     @property
     def previous_sim_value(self) -> Any:
@@ -964,11 +964,10 @@ class Junction(JunctionBase):
 
     def _set_sim_val(self, value: Any, when: Optional[int] = None) -> None:
         assert not self.is_composite(), "Simulator should never set the value of compound types"
-        # using hasattr instead of is_junction_base to speed up simulation. It also catches PortSlices not just Ports
-        if hasattr(value, "sim_value"):
+        # Not using is_junction_base to speed up simulation. It also catches PortSlices not just Ports
+        try:
             new_sim_value = value.sim_value
-        else:
-            from .utils import adapt
+        except AttributeError:
             new_sim_value = adapt(value, self.get_net_type(), implicit=False, force=False, allow_memberwise_adapt=False)
 
         xnet_source = self._xnet.get_source()

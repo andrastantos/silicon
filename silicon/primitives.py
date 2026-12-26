@@ -103,8 +103,9 @@ class Select(Module):
             self.output_port.set_net_type(new_net_type)
 
     def simulate(self) -> TSimEvent:
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             if self.selector_port.sim_value is None:
                 self.output_port <<= None
                 continue
@@ -330,8 +331,9 @@ class SelectOne(_SelectOneHot):
 
     def simulate(self, simulator) -> TSimEvent:
         self.init_map()
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             found = False
             selected_value = None
             for selector in self.selector_ports.values():
@@ -426,8 +428,9 @@ class SelectFirst(_SelectOneHot):
     """
     def simulate(self, simulator) -> TSimEvent:
         self.init_map()
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             use_default = True
             for idx in range(len(self.selector_ports)):
                 try:
@@ -573,8 +576,9 @@ class Concatenator(Module):
     def simulate(self) -> TSimEvent:
         net_type = self.output_port.get_net_type()
         cache = net_type.prep_simulate_concatenated_expression(self.input_map)
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             self.output_port <<= net_type.simulate_concatenated_expression(cache)
 
     def is_combinational(self) -> bool:

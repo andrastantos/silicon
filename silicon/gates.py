@@ -3,7 +3,7 @@ from typing import Dict, Optional, Tuple, Any, Generator, Union
 from .port import Input, Output, Port
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, TSimEvent, adjust_precision
+from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue
 
 def _is_sim_none(arg: Any) -> bool:
     if arg is None:
@@ -19,6 +19,8 @@ def _sim_value(arg: Any) -> Any:
         raw_val = arg.sim_value
     except AttributeError:
         raw_val = arg
+    if isinstance(raw_val, NetValue):
+        return raw_val
     try:
         return raw_val.as_number()
     except AttributeError:
@@ -202,15 +204,16 @@ class NInputGate(Gate):
         """
         return output
     def simulate(self) -> TSimEvent:
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             # We take all the known inputs first, then the ones that are X.
             # The reason is the following: let's assume we compute the two-bit OR of None | 1 | 2.
             # In this case, the result should be 3. But, if we initialize the partial output with
             # None first, then we never arrive at the right conclusion
             unknown_inputs = []
             out_val = None
-            for input in self.get_inputs().values():
+            for input in inputs:
                 value = _sim_value(input)
                 if value is None or getattr(value, "value", value) is None:
                     unknown_inputs.append(input)
@@ -388,8 +391,9 @@ class UnaryGate(Gate):
     def sim_op(cls, input: Port) -> Any:
         raise NotImplementedError
     def simulate(self) -> TSimEvent:
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             self.output_port <<= self.sim_op(self.input_port_0)
 
 class not_gate(UnaryGate):
@@ -499,8 +503,9 @@ class BinaryGate(Gate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
         raise NotImplementedError
     def simulate(self) -> TSimEvent:
+        inputs = tuple(self.get_inputs().values())
         while True:
-            yield self.get_inputs().values()
+            yield inputs
             self.output_port <<= self.sim_op(self.input_port_0, self.input_port_1)
     def get_verilog_bit_width(self) -> int:
         raise NotImplementedError()

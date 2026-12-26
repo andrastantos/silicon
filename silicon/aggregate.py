@@ -241,8 +241,9 @@ class Aggregate(NetType):
         def simulate(self) -> TSimEvent:
             net_type = self.output_port.get_net_type()
             cache = net_type.prep_simulate_concatenated_expression(self.input_map)
+            inputs = tuple(self.get_inputs().values())
             while True:
-                yield self.get_inputs().values()
+                yield inputs
                 self.output_port <<= net_type.simulate_concatenated_expression(cache)
 
         def is_combinational(self) -> bool:
@@ -439,8 +440,9 @@ class Struct(Composite, support_reverse=False):
             return ret_val, op_precedence
 
         def simulate(self) -> TSimEvent:
+            inputs = tuple(self.get_inputs().values())
             while True:
-                yield self.get_inputs().values()
+                yield inputs
                 xnets = self._impl.netlist.get_xnets_for_junction(self.input_port)
                 value = 0
                 for xnet, _ in xnets.values():
@@ -490,8 +492,9 @@ class Struct(Composite, support_reverse=False):
             return ret_val
 
         def simulate(self) -> TSimEvent:
+            inputs = tuple(self.get_inputs().values())
             while True:
-                yield self.get_inputs().values()
+                yield inputs
                 members = self.output_port.get_all_member_junctions(add_self=False)
                 value = self.input_port.sim_value
                 for member in reversed(members):
@@ -784,8 +787,9 @@ class Array(NetTypeFactory, net_type=_ArrayType):
             return True
 
         def simulate(self) -> TSimEvent:
+            inputs = tuple(self.get_inputs().values())
             while True:
-                yield self.get_inputs().values()
+                yield inputs
                 self.output_port <<= getattr(self.input_port.sim_value, self.member)
 
     class StructCombiner(GenericModule):

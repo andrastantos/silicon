@@ -38,9 +38,8 @@ class Context(object):
 
     @staticmethod
     def current() -> Any:
-        if len(Context.stack) == 0:
-            return None
-        return Context.stack[-1]
+        stack = Context.stack
+        return stack[-1] if stack else None
 
     construction = 1
     elaboration = 2
@@ -104,6 +103,8 @@ def convert_to_junction(thing: Any, type_hint: Optional['NetType']=None) -> Opti
     """
     Convert the input 'thing' into a port, if possible. Returns None if such conversion is not possible
     """
+    if isinstance(thing, NetValue) and Context.current() == Context.simulation:
+        return thing
     if type(thing) is int and Context.current() == Context.simulation:
         # Same result as below, but without creating a constant: that needs a new Number type for every different value,
         # which is slow, and those types are never freed. (Subclasses of int, such as bool and IntEnum have their own conversion.)
@@ -244,14 +245,17 @@ def adapt(input: Any, output_type: 'NetType', implicit: bool, force: bool, allow
     This later one is for Composites and it's the responsibility of the 'adapt_from' or
     'adapt_to' to decide which of the two methods are used.
     """
+    # Values don't have a type. Not even asking makes a difference in simulation speed.
+    is_value = input is None or type(input) is int or isinstance(input, NetValue)
+
     try:
-        if output_type is input.get_net_type():
+        if not is_value and output_type is input.get_net_type():
             return input
     except AttributeError:
         pass
 
     try:
-        if not input.is_specialized():
+        if not is_value and not input.is_specialized():
             from .module import GenericModule, InlineExpression
             from .port import Input, Output
 
