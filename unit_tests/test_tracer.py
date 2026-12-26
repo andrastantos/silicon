@@ -2,15 +2,17 @@
 """
 Local variables of module bodies give their names to wires and instances
 """
+import contextlib
 import functools
+import gc
 import re
 import sys
+import weakref
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
 
 import pytest
 from silicon import *
-from silicon.tracer import Tracer
 
 
 class _Leaf(Module):
@@ -86,6 +88,28 @@ def test_local_names_of_replaced_arguments():
     rtl = _generate(body, method=method)
     assert "assign value = a ^ 1'h1;" in rtl
 
+def test_local_names_through_python_library():
+    """Decorators and context managers of Python are transparent"""
+    @functools.lru_cache
+    def cached(self):
+        cached_wire = self.a & self.b
+        return cached_wire ^ self.b
+    @contextlib.contextmanager
+    def context(self):
+        context_wire = self.a ^ self.b
+        yield context_wire & self.b
+    @functools.singledispatch
+    def dispatched(self):
+        dispatched_wire = self.a | self.b
+        return dispatched_wire & self.a
+    def body(self):
+        with context(self) as value:
+            self.y <<= value ^ cached(self) ^ dispatched(self)
+    rtl = _generate(body)
+    assert "assign cached_wire = a & b;" in rtl
+    assert "assign context_wire = a ^ b;" in rtl
+    assert "assign dispatched_wire = a | b;" in rtl
+
 def test_local_names_of_generators():
     def method(self):
         for idx in range(2):
@@ -150,79 +174,6 @@ def _names_method(self, value):
     self.attr_wire = method_leaf.y ^ self.a
     return self.attr_wire
 
-@pytest.mark.parametrize("call_first", [True, False])
-def test_no_recursive_names(call_first):
-    """Applies to the whole body, no matter where it's called"""
-    def body(self):
-        if call_first:
-            Tracer.no_recursive_names()
-        body_wire = self.method(self.a) & self.b
-        if not call_first:
-            Tracer.no_recursive_names()
-        body_leaf = _Leaf()
-        body_leaf.a <<= body_wire
-        self.y <<= body_leaf.y
-    rtl = _generate(body, method=_names_method)
-    assert "method_" not in rtl
-    assert "assign body_wire = attr_wire & b;" in rtl
-    assert " body_leaf (" in rtl
-    # Names of attributes are not affected
-    assert "logic attr_wire;" in rtl
-    # Other modules are not affected
-    assert "assign leaf_wire = " in rtl
-
-def test_no_recursive_names_only_in_one_module():
-    class Inner(Module):
-        a = Input(logic)
-        b = Input(logic)
-        y = Output(logic)
-        method = _names_method
-        def body(self):
-            inner_wire = self.method(self.a)
-            self.y <<= inner_wire
-    def body(self):
-        Tracer.no_recursive_names()
-        inner = Inner()
-        inner.a <<= self.a
-        inner.b <<= self.b
-        self.y <<= self.method(inner.y)
-    rtl = _generate(body, method=_names_method)
-    top, inner_rtl = rtl.split("module Inner")
-    assert "method_" not in top
-    assert "assign method_wire = a & b;" in inner_rtl
-
-def test_no_recursive_names_modularized():
-    @module(1)
-    def decorated(a, b):
-        Tracer.no_recursive_names()
-        decorated_wire = _helper(a, b) ^ _helper(b, a)
-        return decorated_wire & a
-    def body(self):
-        self.y <<= decorated(self.a, self.b) ^ self.method(self.a)
-    rtl = _generate(body, method=_names_method)
-    top, decorated_rtl = rtl.split("module DecoratorModule")
-    assert "assign method_wire = a & b;" in top
-    assert "decorated_wire" in decorated_rtl and "helper_wire" not in decorated_rtl
-
-def test_no_recursive_names_in_construct():
-    """Must not have any effect on the parent, that's still being traced"""
-    class Constructed(GenericModule):
-        a = Input(logic)
-        y = Output(logic)
-        def construct(self):
-            Tracer.no_recursive_names()
-        def body(self):
-            self.y <<= self.a ^ 1
-    def body(self):
-        inst = Constructed()
-        inst.a <<= self.a
-        self.y <<= self.method(inst.y)
-    assert "assign method_wire = inst_y & b;" in _generate(body, method=_names_method)
-
-def test_no_recursive_names_outside_of_body():
-    with pytest.raises(SyntaxErrorException, match="can only be called from the body"):
-        Tracer.no_recursive_names()
-
 def test_local_names_last_value():
     """Values at the end of the body are used, including the ones used in closures"""
     def body(self):
@@ -249,43 +200,70 @@ def test_local_names_partial():
     rtl = _generate(functools.partialmethod(body, extra=1))
     assert "assign my_wire = a & b;" in rtl
 
-@pytest.mark.parametrize("recursive", [True, False])
-def test_profile_hook_restored(recursive):
-    """If someone else uses the profile hook, they should see matching calls and returns, and still be installed at the end"""
-    def body(self):
-        if not recursive:
-            Tracer.no_recursive_names()
-        my_wire = _helper(self.a, self.b)
-        self.y <<= my_wire
-    calls = []
-    unmatched = []
-    def hook(frame, event, arg):
-        if event == "call":
-            calls.append(frame.f_code)
-        elif event == "return":
-            if len(calls) == 0 or calls.pop() is not frame.f_code:
-                unmatched.append(frame.f_code.co_name)
-    old_hook = sys.getprofile()
-    sys.setprofile(hook)
-    try:
-        rtl = _generate(body)
-        installed = sys.getprofile()
-    finally:
-        sys.setprofile(old_hook)
-    assert installed is hook
-    assert unmatched == []
-    assert "assign my_wire = a & b;" in rtl
+def _free_tool_ids():
+    return tuple(tool_id for tool_id in range(6) if sys.monitoring.get_tool(tool_id) is None)
 
-def test_profile_hook_removed_after_exception():
+def test_exception_in_body():
     def body(self):
         my_wire = self.a & self.b
         raise ValueError("on purpose")
-    old_hook = sys.getprofile()
+    free_tool_ids = _free_tool_ids()
     with pytest.raises(Exception, match="on purpose"):
         _generate(body)
-    assert sys.getprofile() is old_hook
+    assert _free_tool_ids() == free_tool_ids
     # Must not have any effect on the next one
     assert "assign my_wire = a & b;" in _generate(_simple_body)
+    assert _free_tool_ids() == free_tool_ids
+
+def test_exception_in_helper():
+    """Whatever got created before the exception is still there"""
+    def method(self):
+        method_wire = self.a & self.b
+        self.y <<= method_wire
+        raise ValueError("on purpose")
+    def body(self):
+        try:
+            self.method()
+        except ValueError:
+            pass
+    assert "assign method_wire = a & b;" in _generate(body, method=method)
+
+def test_helpers_do_not_leak():
+    """The local variables of helpers must not be kept alive after they return"""
+    class Big(object):
+        pass
+    references = []
+    def method(self):
+        big = Big()
+        references.append(weakref.ref(big))
+        method_wire = self.a & self.b
+        return method_wire ^ self.a
+    def body(self):
+        self.y <<= self.method()
+        gc.collect()
+        assert references[0]() is None
+    assert "assign method_wire = a & b;" in _generate(body, method=method)
+
+def test_other_hooks():
+    """Must not interfere with debuggers and profilers"""
+    events = []
+    def profile_hook(frame, event, arg):
+        if event in ("call", "return"):
+            events.append((event, frame.f_code))
+    def trace_hook(frame, event, arg):
+        return None
+    old_profile, old_trace = sys.getprofile(), sys.gettrace()
+    sys.settrace(trace_hook)
+    sys.setprofile(profile_hook)
+    try:
+        rtl = _generate(_simple_body)
+        installed = (sys.getprofile(), sys.gettrace())
+    finally:
+        sys.setprofile(old_profile)
+        sys.settrace(old_trace)
+    assert installed == (profile_hook, trace_hook)
+    assert "assign my_wire = a & b;" in rtl
+    assert ("call", _simple_body.__code__) in events and ("return", _simple_body.__code__) in events
 
 def test_cprofile():
     """Names must also be right if elaboration gets profiled"""
@@ -296,4 +274,17 @@ def test_cprofile():
         rtl = _generate(_simple_body)
     finally:
         profile.disable()
+    assert "assign my_wire = a & b;" in rtl
+
+def test_monitoring_tool_id_in_use():
+    """Someone else can use the same facility"""
+    for tool_id in _free_tool_ids()[:-1]:
+        sys.monitoring.use_tool_id(tool_id, "test")
+    used = tuple(tool_id for tool_id in range(6) if sys.monitoring.get_tool(tool_id) == "test")
+    try:
+        rtl = _generate(_simple_body)
+        assert all(sys.monitoring.get_tool(tool_id) == "test" for tool_id in used)
+    finally:
+        for tool_id in used:
+            sys.monitoring.free_tool_id(tool_id)
     assert "assign my_wire = a & b;" in rtl

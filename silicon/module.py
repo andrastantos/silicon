@@ -978,7 +978,7 @@ class Module(object):
 
         def trace_call(self, fn: Callable, *args, **kwargs) -> Any:
             """
-            Calls 'fn' and collects the local variables of all functions called. Can only be used from within 'call_and_trace'.
+            Calls 'fn' and collects the wires and modules in the local variables of all functions called. Can only be used from within 'call_and_trace'.
             """
             ret_val, local_variables = Tracer.call(fn, *args, **kwargs)
             self.traced_local_variables += local_variables
@@ -987,7 +987,7 @@ class Module(object):
         def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
             old_attr_list = set(dir(self._true_module))
-            self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of local variables for each function called
+            self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of the wires and modules in the local variables of each function called
 
             if do_trace:
                 self.trace_call(fn, *args, **kwargs)
@@ -1004,8 +1004,7 @@ class Module(object):
                     # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
                     #       There are not accounted for at the moment as even though they get registered, they are
                     #       not picked up during XNet naming.
-                    if local_name != "self" and (is_junction_base(local_value) or is_module(local_value)) and
-                        (add_aliases or not has_name(local_value))
+                    if add_aliases or not has_name(local_value)
                 )
                 for local_name, local_value in symbols:
                     scope_table.add_soft_symbol(local_value, local_name)

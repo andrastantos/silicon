@@ -587,15 +587,19 @@ class Netlist(object):
         def __init__(self, netlist: 'Netlist'):
             self.netlist = netlist
         def __enter__(self):
+            from .tracer import Tracer
+            Tracer.start()
             self.netlist.__enter__()
             self.marker = ContextMarker(Context.elaboration)
             self.marker.__enter__()
             return self.netlist
         def __exit__(self, exception_type, exception_value, traceback):
+            from .tracer import Tracer
             try:
                 if exception_type is None:
                     self.netlist._elaborate()
             finally:
+                Tracer.stop()
                 self.marker.__exit__(exception_type, exception_value, traceback)
                 self.netlist.__exit__(exception_type, exception_value, traceback)
 

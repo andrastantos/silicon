@@ -1,3 +1,7 @@
+import sys as _sys
+if _sys.version_info < (3, 12):
+    raise ImportError(f"Silicon needs Python 3.12 or later. This is Python {_sys.version.split()[0]}")
+
 from .net_type import *
 from .port import *
 from .module import Module, GenericModule, DecoratorModule, modularize, module, InlineBlock, InlineComposite, InlineExpression, InlineStatement, has_port
