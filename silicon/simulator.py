@@ -415,11 +415,21 @@ class Simulator(object):
         self.module_context.__enter__()
 
         self.current_event = self._get_event(0)
-        self.context._setup()
+        try:
+            self.context._setup()
+        except BaseException as ex:
+            # This already runs all the 'simulate' methods up to their first 'yield', so user code can fail here.
+            # Python doesn't call __exit__ in this case, but we must not stay in simulation context.
+            self.__exit__(type(ex), ex, ex.__traceback__)
+            raise
         return self.context
 
     def __exit__(self, exception_type, exception_value, traceback):
-        self.context._done()
+        try:
+            self.context._done()
+        finally:
+            if self.vcd_stream is not self.vcd_file:
+                self.vcd_stream.close() # We've opened it, we have to close it
         self.context = None
         self.top_level._impl.netlist.simulator_context = None
         self.module_context.__exit__(exception_type, exception_value, traceback)
