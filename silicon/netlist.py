@@ -618,9 +618,10 @@ class Netlist(object):
             scope_table.add_hard_symbol(self.top_level, type(self.top_level).__name__)
 
         with Module.Context(top_impl):
-            all_inputs_specialized = all(tuple(input.is_specialized() for input in top_impl.get_inputs().values()))
-            if not all_inputs_specialized:
-                raise SyntaxErrorException(f"Top level module must have all its inputs specialized before it can be elaborated")
+            untyped_inputs = tuple(input for input in top_impl.get_input_ports(recursive=True) if not input.is_specialized())
+            if len(untyped_inputs) > 0:
+                input_list = ", ".join(input.get_diagnostic_name(add_location=False) for input in untyped_inputs)
+                raise SyntaxErrorException(f"Top level module must have all its inputs specialized before it can be elaborated. These have no type: {input_list}")
             top_impl._elaborate(trace=True)
 
         # Deal with all the cleanup after elaboration.
