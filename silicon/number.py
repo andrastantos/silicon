@@ -4,7 +4,7 @@ from .exceptions import FixmeException, SyntaxErrorException, SimulationExceptio
 from .net_type import NetType, KeyKind, NetTypeFactory, NetTypeMeta
 from .module import GenericModule, Module, InlineBlock, InlineExpression, inline_statement_from_expression
 from .port import Input, Output, Junction, Port, is_junction_base
-from .utils import first, TSimEvent, get_common_net_type, min_none, max_none, adjust_precision, adjust_precision_sim, first_bit_set, Context, NetValue, is_power_of_two
+from .utils import first, TSimEvent, get_common_net_type, min_none, max_none, adjust_precision, adjust_precision_sim, first_bit_set, Context, NetValue, is_power_of_two, get_sim_bits
 from collections import OrderedDict
 import re
 try:
@@ -197,6 +197,8 @@ class Number(NetTypeFactory):
             thing = _sim_value(thing)
             if thing is None:
                 return None, None
+            if isinstance(thing, int):
+                return 0, int(thing)
             return thing.precision, thing.value
         @staticmethod
         def _value_in_precision(value: int, precision: int, out_precision: int) -> int:
@@ -483,6 +485,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def lt(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self < other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -495,6 +499,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def le(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self <= other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -507,6 +513,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def eq(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self == other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -519,6 +527,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def ne(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self != other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -531,6 +541,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def gt(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self > other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -543,6 +555,8 @@ class Number(NetTypeFactory):
 
         @staticmethod
         def ge(self, other: Any) -> Any:
+            if type(self) is int and type(other) is int:
+                return 1 if self >= other else 0
             if isinstance(self, Number.NetValue):
                 my_value, other_value, result_precision = self._coerce_precisions(other)
             elif isinstance(other, Number.NetValue):
@@ -629,12 +643,11 @@ class Number(NetTypeFactory):
             end = key.end + precision
             shift = end
             mask = (1 << (start - end + 1)) - 1
-            if in_val is None:
+            bits = get_sim_bits(in_val)
+            if bits is None:
                 return None
-            if in_val.value is None:
-                return Number.NetValue(None)
             # Slices work on the bit-pattern of the input, and the result is always an integer
-            return Number.NetValue((in_val.value >> shift) & mask)
+            return (bits >> shift) & mask
 
         def simulate(self) -> TSimEvent:
             precision = self.input_port.get_net_type().precision
@@ -732,11 +745,11 @@ class Number(NetTypeFactory):
         def simulate(self) -> TSimEvent:
             while True:
                 yield self.input_port
-                input_val = self.input_port.sim_value
-                if input_val is None or input_val.value is None:
+                input_bits = get_sim_bits(self.input_port.sim_value)
+                if input_bits is None:
                     self.output_port <<= None
                 else:
-                    bits = adjust_precision_sim(input_val.value, self.input_port.precision, self.output_port.precision)
+                    bits = adjust_precision_sim(input_bits, self.input_port.precision, self.output_port.precision)
                     # So far we've done what the RTL is doing. However, that might still be a mistake if output is not a full power-of-two range.
                     # This however will get caught in the implementation if __ilshift__
                     self.output_port <<= self.output_port.get_net_type().bits_to_net_value(bits)
@@ -1146,6 +1159,10 @@ class Number(NetTypeFactory):
                 val = cls.min_val
             return val
         @classmethod
+        def has_int_sim_values(cls) -> bool:
+            # Whether a net can have fractions is known from its type, and most of them can't
+            return cls.precision == 0
+        @classmethod
         def validate_sim_value(cls, sim_value: Any, parent_junction: Junction) -> Any:
             """
             Validates the new sim value before assignment.
@@ -1156,18 +1173,24 @@ class Number(NetTypeFactory):
 
             Returns potentially modified sim_value for assignment.
             """
-            if sim_value is None or sim_value.value is None:
-                return sim_value
+            bits = sim_value if type(sim_value) is int else get_sim_bits(sim_value)
+            if bits is None:
+                return None
             # Values on a net must have the precision of the net, or the bit-pattern of them would be wrong: that's what
             # slices, concatenations, inversions and the VCD file use.
-            if sim_value.precision != cls.precision:
-                sim_value = Number.NetValue(adjust_precision_sim(sim_value.value, sim_value.precision, cls.precision), cls.precision)
-            if sim_value.value > cls.max_sim_val or sim_value.value < cls.min_sim_val:
+            if type(sim_value) is not int or cls.precision != 0:
+                precision = getattr(sim_value, "precision", 0)
+                bits = adjust_precision_sim(bits, precision, cls.precision)
+                if cls.precision == 0:
+                    sim_value = bits
+                elif precision != cls.precision:
+                    sim_value = Number.NetValue(bits, cls.precision)
+            if bits > cls.max_sim_val or bits < cls.min_sim_val:
                 raise SimulationException(f"Can't assign to net '{parent_junction}' the value '{sim_value}'. That value is outside of the representable range.", parent_junction)
             return sim_value
 
         @classmethod
-        def bits_to_net_value(cls, bits: int) -> 'Number.NetValue':
+        def bits_to_net_value(cls, bits: int) -> Union[int, 'Number.NetValue']:
             """
             Returns the simulation value for a bit-pattern (including the fractional bits) on a net of this type.
 
@@ -1176,13 +1199,13 @@ class Number(NetTypeFactory):
             bits &= (1 << cls.length) - 1
             if cls.signed and bits >= 1 << (cls.length - 1):
                 bits -= 1 << cls.length
-            return Number.NetValue(bits, cls.precision)
+            return bits if cls.precision == 0 else Number.NetValue(bits, cls.precision)
 
         @classmethod
-        def sim_constant_to_net_value(cls, value: 'Constant') -> 'Number.NetValue':
+        def sim_constant_to_net_value(cls, value: 'Constant') -> Union[int, 'Number.NetValue']:
             if value.net_type is not cls:
                 raise SimulationException(f"Can't assign a constant of type {value.net_type} to a net of type {cls}")
-            return Number.NetValue(value.value, cls.precision)
+            return value.value if cls.precision == 0 else Number.NetValue(value.value, cls.precision)
 
         @classmethod
         def generate_const_val(cls, value: Optional[int], back_end: 'BackEnd') -> str:
@@ -1210,32 +1233,28 @@ class Number(NetTypeFactory):
             """
             if value is None:
                 return 'X'
-            if isinstance(value, Number.NetValue):
-                return value.value
-            assert False
-            return value
+            return get_sim_bits(value)
 
         @classmethod
         def adapt_from(cls, input: Any, implicit: bool, force: bool, allow_memberwise_adapt: bool) -> Any:
             context = Context.current()
 
             if context == Context.simulation:
-                if input is None or input.value is None:
-                    return None
                 if is_junction_base(input):
                     input = input.sim_value
-                elif isinstance(input, Number.NetValue):
-                    pass
-                else:
-                    try:
-                        input = Number.NetValue(int(input))
-                    except TypeError:
-                        raise SimulationException(f"Don't support input type f{type(input)}")
+                if type(input) is not int:
+                    if input is None or input.value is None:
+                        return None
+                    if not isinstance(input, Number.NetValue):
+                        try:
+                            input = int(input)
+                        except TypeError:
+                            raise SimulationException(f"Don't support input type f{type(input)}")
 
                 if force:
                     # Do what the RTL (that is SizeAdaptor) does. That might still be a mistake if output is not a full power-of-two range.
                     # This however will get caught in the implementation of __ilshift__
-                    return cls.bits_to_net_value(adjust_precision_sim(input.value, input.precision, cls.precision))
+                    return cls.bits_to_net_value(adjust_precision_sim(get_sim_bits(input), getattr(input, "precision", 0), cls.precision))
                 int_input = int(input)
                 if cls.min_val > int_input or cls.max_val < int_input:
                     raise AdaptTypeError
@@ -1610,14 +1629,14 @@ class Number(NetTypeFactory):
             return concat_map
 
         @classmethod
-        def simulate_concatenated_expression(cls, prep_cache: Any) -> Optional['Number.NetValue']:
+        def simulate_concatenated_expression(cls, prep_cache: Any) -> Optional[Union[int, 'Number.NetValue']]:
             bits = 0
             for sub_port, last_top_idx, mask in prep_cache:
-                sub_source_value = sub_port.sim_value
-                if sub_source_value is None or sub_source_value.value is None:
+                sub_source_bits = get_sim_bits(sub_port.sim_value)
+                if sub_source_bits is None:
                     return None
                 # Concatenation works on bit-patterns. The mask is needed for negative values: they would set all the bits above them
-                bits |= (sub_source_value.value & mask) << last_top_idx
+                bits |= (sub_source_bits & mask) << last_top_idx
             return cls.bits_to_net_value(bits)
 
 
@@ -1634,6 +1653,20 @@ class Number(NetTypeFactory):
 
 
 
+
+def int_sim_op(value: int, name: str, *others) -> Any:
+    """
+    Calls the operator 'name' (such as '__add__') for the value of a net in simulation, which is a plain integer.
+
+    The operators of Python integers don't know what to do with ports, X, enums and fractional numbers. For these, NetValue does the work.
+    """
+    # Shifts are left to NetValue as well: it reports negative shift amounts properly
+    if all(type(other) is int for other in others) and "shift" not in name:
+        return getattr(int, name)(value, *others)
+    result = getattr(Number.NetValue, name)(Number.NetValue(value), *others)
+    if type(result) is Number.NetValue and result.precision == 0 and result.value is not None:
+        return result.value
+    return result
 
 def int_to_const(value: int, type_hint: Optional[NetType]) -> Tuple[NetType, int]:
     return Number(min_val=value, max_val=value), value

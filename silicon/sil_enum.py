@@ -195,6 +195,9 @@ class EnumNet(Number):
         def get_default_sim_value(cls) -> Any:
             return first(cls.base_type)
         @classmethod
+        def has_int_sim_values(cls) -> bool:
+            return False # The values know the name of the enum
+        @classmethod
         def validate_sim_value(cls, sim_value: Any, parent_junction: 'Junction') -> Any:
             if sim_value is None:
                 return sim_value

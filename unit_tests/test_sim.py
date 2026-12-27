@@ -443,7 +443,7 @@ def test_sim_reg_groups(monkeypatch):
                     if random.random() < chance:
                         port <<= None if random.random() < 0.03 else random.choice(values)
                 yield 5
-                self.values.append(tuple(None if reg.sim_value is None else reg.sim_value.value for reg in self.regs))
+                self.values.append(tuple(reg.sim_value for reg in self.regs))
 
     def simulate():
         with Netlist().elaborate() as netlist:

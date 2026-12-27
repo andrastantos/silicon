@@ -3,23 +3,17 @@ from typing import Dict, Optional, Tuple, Any, Generator, Union
 from .port import Input, Output, Port
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue
+from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue, get_sim_bits
 
 def _is_sim_none(arg: Any) -> bool:
-    if arg is None:
-        return True
-    if arg.sim_value is None:
-        return True
-    if arg.sim_value.value is None:
-        return True
-    return False
+    return arg is None or get_sim_bits(arg.sim_value) is None
 
 def _sim_value(arg: Any) -> Any:
     try:
         raw_val = arg.sim_value
     except AttributeError:
         raw_val = arg
-    if isinstance(raw_val, NetValue):
+    if type(raw_val) is int or isinstance(raw_val, NetValue):
         return raw_val
     try:
         return raw_val.as_number()
@@ -38,13 +32,13 @@ def _covers_unknown(value: Any, unknown: 'Junction', output: 'Junction') -> bool
     """
     # All inputs and the output have the same precision: result_type doesn't allow anything else
     unknown_bits = (1 << (output if _is_signed(unknown) else unknown).get_num_bits()) - 1
-    return unknown_bits & ~Number.NetValue(value).value == 0
+    return unknown_bits & ~get_sim_bits(value) == 0
 
-def _invert(value: Any, output: 'Junction') -> 'Number.NetValue':
+def _invert(value: Any, output: 'Junction') -> Union[int, 'Number.NetValue']:
     """
     Inverts all bits of 'value' (which is not X and has the precision of 'output'), in the type of 'output'.
     """
-    return output.get_net_type().bits_to_net_value(~Number.NetValue(value).value)
+    return output.get_net_type().bits_to_net_value(~get_sim_bits(value))
 
 def _is_signed(port: 'Junction') -> bool:
     if not port.is_specialized():
@@ -214,8 +208,12 @@ class NInputGate(Gate):
             unknown_inputs = []
             out_val = None
             for input in inputs:
-                value = _sim_value(input)
-                if value is None or getattr(value, "value", value) is None:
+                value = input.sim_value
+                if type(value) is not int: # By far the most common case
+                    value = _sim_value(value)
+                    if get_sim_bits(value) is None:
+                        value = None
+                if value is None:
                     unknown_inputs.append(input)
                 elif out_val is None:
                     out_val = value
@@ -258,7 +256,7 @@ class and_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value & partial_output
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
-        return Number.NetValue(0) if partial_output == 0 else None
+        return 0 if partial_output == 0 else None
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
@@ -271,7 +269,7 @@ class nand_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value & partial_output
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
-        return Number.NetValue(0) if partial_output == 0 else None
+        return 0 if partial_output == 0 else None
     def final_sim_op(self, output):
         return _invert(output, self.output_port)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -399,7 +397,7 @@ class UnaryGate(Gate):
 class not_gate(UnaryGate):
     def sim_op(self, input: Port) -> Any:
         input_val = _sim_value(input)
-        if input_val is None or input_val.value is None:
+        if get_sim_bits(input_val) is None:
             return None
         return _invert(input_val, self.output_port)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -454,7 +452,7 @@ class bool_gate(UnaryGate):
         input = _sim_value(input)
         if input is None:
             return None
-        return bool(input)
+        return 1 if input else 0
     def generate_output_type(self) -> Optional['NumberMeta']:
         return None
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:

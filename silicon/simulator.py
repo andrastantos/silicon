@@ -57,6 +57,10 @@ class SimXNetState(object):
         self._last_edge = None # The result of get_last_edge, until the next change
         self._condition = SimXNetState._not_evaluated # The result of get_condition, until the next change
         self._vcd_value_converter = None
+        self.has_int_values = net_type is not None and net_type.has_int_sim_values()
+        if self.has_int_values:
+            self.min_val = net_type.min_val
+            self.max_val = net_type.max_val
         self.value_validator = net_type.validate_sim_value if net_type is not None else (lambda x, y: x)
 
     def is_edge(self) -> bool:
@@ -100,13 +104,15 @@ class SimXNetState(object):
         # It really is the simulation implementation of the != operation, not a simulation value comparison.
         # For complex sim values (Number.NetValue), there's a special method provided to check for value changes.
         # We will revert back to != only if such lookup fails.
-        try:
-            changed = self.value.is_different(new_value)
-        except AttributeError:
+        if self.has_int_values:
+            changed = self.value != new_value # Integers and None don't have any of these problems
+        elif self.value is None or new_value is None:
+            changed = self.value is not new_value
+        else:
             try:
-                changed = new_value.is_different(self.value)
+                changed = self.value.is_different(new_value)
             except AttributeError:
-                changed = self.value != new_value
+                changed = self.value != new_value # Not a NetValue
 
         if changed:
             if self._last_changed != now:

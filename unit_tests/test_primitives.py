@@ -27,6 +27,31 @@ def test_select():
 
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
+def test_select_one_unknown_conflict():
+    """
+    Two active selectors are only fine if their values are the same. If one of the values is X, we don't know that, no matter which one it is
+    """
+    results = []
+    class Top(Module):
+        a = Input(Unsigned(4))
+        b = Input(Unsigned(4))
+        o = Output(Unsigned(4))
+
+        def body(self):
+            self.sel = Wire(Unsigned(2))
+            self.o <<= SelectOne(self.sel[0], self.a, self.sel[1], self.b)
+
+        def simulate(self):
+            self.sel <<= 3
+            for a, b in ((5, 5), (None, 5), (5, 5), (5, None), (5, 5), (5, 6), (None, None)):
+                self.a <<= a
+                self.b <<= b
+                yield 10
+                results.append(self.o.sim_value)
+
+    test.simulation(Top, inspect.currentframe().f_code.co_name)
+    assert results == [5, None, 5, None, 5, None, None]
+
 def test_select_with_none():
     class top(Module):
         sout1 = Output(Signed(length=5))

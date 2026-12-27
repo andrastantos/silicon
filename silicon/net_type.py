@@ -221,6 +221,15 @@ class NetType(object, metaclass=NetTypeMeta):
         """
         raise NotImplementedError
     @classmethod
+    def has_int_sim_values(cls) -> bool:
+        """
+        Returns True if the simulation values of nets with this type are plain Python integers (or None for X).
+
+        These are a lot faster than an object for every value. If True, 'validate_sim_value' must not return anything else,
+        and the type must have 'min_val' and 'max_val'.
+        """
+        return False
+    @classmethod
     def validate_sim_value(cls, sim_value: Any, parent_junction: 'Junction') -> Any:
         """
         Validates the new sim value before assignment.

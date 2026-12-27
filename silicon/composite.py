@@ -6,7 +6,7 @@ from .back_end import BackEnd
 from .exceptions import SimulationException, SyntaxErrorException
 from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement, InlineComposite
 from .port import Input, Output, Junction
-from .utils import TSimEvent, adapt, Context, is_net_type
+from .utils import TSimEvent, adapt, Context, is_net_type, get_sim_bits
 from collections import OrderedDict
 from .number import Unsigned, Number, is_number
 from .port import Wire
@@ -334,7 +334,7 @@ class Struct(Composite, support_reverse=False):
                 value = 0
                 for xnet, _ in xnets.values():
                     # We need the bit-pattern of the members and not their value: these are different for fractional and negative numbers.
-                    bits = getattr(xnet.sim_value, "value", None)
+                    bits = get_sim_bits(xnet.sim_value)
                     if bits is None:
                         value = None
                         break
@@ -408,7 +408,7 @@ class Struct(Composite, support_reverse=False):
                 value >>= num_bits
                 if not is_number(net_type):
                     return None
-                member_value = net_type.bits_to_net_value(bits).value
+                member_value = get_sim_bits(net_type.bits_to_net_value(bits))
                 if is_enum(net_type):
                     try:
                         member_value = net_type.base_type(member_value)
@@ -440,7 +440,7 @@ class Struct(Composite, support_reverse=False):
             while True:
                 yield inputs
                 members = self.output_port.get_leaf_member_junctions()
-                value = getattr(self.input_port.sim_value, "value", None)
+                value = get_sim_bits(self.input_port.sim_value)
                 for member in reversed(members):
                     if value is None:
                         member <<= None
