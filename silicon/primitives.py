@@ -1,5 +1,5 @@
 from .module import Module, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
-from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence
+from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence, Callable
 from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
@@ -746,7 +746,21 @@ class GenericReg(GenericModule):
             ret_val += f"initial {output_name} <= {rst_val_expression};\n"
         return ret_val
 
-    def simulate(self) -> TSimEvent:
+    def get_clocked_step(self) -> Optional[Tuple[Junction, EdgeType, Callable]]:
+        """
+        The simulator calls this instead of 'simulate', if a module only does something at one edge of a clock.
+
+        Returns the clock, its edge and the function to call at that edge (or if the clock changes from or to X). If the module
+        needs to be simulated on its own, it returns None. In that case, 'simulate' is used as for any other module.
+        """
+        if self.reset_value_port.has_driver() or not self.sync_reset or type(self).simulate is not GenericReg.simulate:
+            return None
+        return self.clock_port, self.clk_edge, self._create_step()[0]
+
+    def _create_step(self) -> Tuple[Callable, Callable]:
+        """
+        Returns the functions for a clock edge and for a reset in simulation
+        """
         def reset():
             if self.reset_value_port.has_driver():
                 self.output_port <<= self.reset_value_port
@@ -787,33 +801,50 @@ class GenericReg(GenericModule):
                 else:
                     out_member <<= candidates[0]
 
-        def load():
-            for out_member, in_member, out_state, in_state in member_states:
-                if in_state.is_edge():
-                    out_member <<= None
-                    continue
-                # Registers often keep their value. The object is usually the same in that case, because it was loaded from
-                # the same net. If it's not, there's no harm in assigning it: the simulator ignores that.
-                if in_state.value is not out_state.value:
-                    out_member <<= in_member
-
         has_reset = self.reset_port.has_driver()
-        has_async_reset = not self.sync_reset and has_reset
         has_clk_en = self.clock_en.has_driver()
-        # There's nothing to do on the other edge of the clock, so don't even wake up for that
-        clock_edge = EdgeTrigger(self.clock_port, self.clk_edge)
-        if has_async_reset:
-            wait_for = (self.reset_port, clock_edge)
-        else:
-            wait_for = (clock_edge, )
+        clk_edge = self.clk_edge
         # Registers run a lot, but none of these can change during simulation
-        clock_state = self.clock_port._xnet.sim_state
         reset_state = self.reset_port._xnet.sim_state if has_reset else None
         enable_state = self.clock_en._xnet.sim_state if has_clk_en else None
         member_states = tuple(
             (out_member, in_member, out_member._xnet.sim_state, in_member._xnet.sim_state)
             for out_member, in_member in zip(members_of(self.output_port), members_of(self.input_port))
         )
+
+        def step(edge_type: EdgeType, now: int) -> None:
+            if edge_type is not clk_edge:
+                if edge_type is EdgeType.Undefined:
+                    self.output_port <<= None
+                return
+            is_reset = reset_state.get_condition() if has_reset else False
+            if is_reset:
+                reset()
+                return
+            is_enabled = enable_state.get_condition() if has_clk_en else True
+            if is_reset is None or is_enabled is None:
+                update_unknown()
+            elif is_enabled:
+                for out_member, in_member, out_state, in_state in member_states:
+                    if in_state._last_changed == now and in_state.is_edge():
+                        # The input changes together with the clock
+                        out_member <<= None
+                    elif in_state.value is not out_state.value:
+                        # Registers often keep their value. The object is usually the same in that case, because it was loaded from
+                        # the same net. If it's not, there's no harm in assigning it: the simulator ignores that.
+                        out_member <<= in_member
+
+        return step, reset
+
+    def simulate(self) -> TSimEvent:
+        step, reset = self._create_step()
+        has_async_reset = not self.sync_reset and self.reset_port.has_driver()
+        # There's nothing to do on the other edge of the clock, so don't even wake up for that
+        clock_edge = EdgeTrigger(self.clock_port, self.clk_edge)
+        if has_async_reset:
+            wait_for = (self.reset_port, clock_edge)
+        else:
+            wait_for = (clock_edge, )
         if self.reset_value_port.has_driver():
             # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
             # two rounds for the logic that provides the reset value to settle.
@@ -821,22 +852,11 @@ class GenericReg(GenericModule):
             yield 0
             reset()
         while True:
-            yield wait_for
-            # Test for rising edge on clock
-            if has_async_reset and reset_state.value == 1:
+            now = yield wait_for
+            if has_async_reset and self.reset_port.sim_value == 1:
                 reset()
             else:
-                edge_type = clock_state.get_last_edge() if clock_state.is_edge() else EdgeType.NoEdge
-                if edge_type is self.clk_edge:
-                    if has_reset and reset_state.value == 1:
-                        # This branch is never taken for async reset
-                        reset()
-                    elif (has_reset and _is_unknown(reset_state.value)) or (has_clk_en and _is_unknown(enable_state.value)):
-                        update_unknown()
-                    elif not has_clk_en or enable_state.value == 1:
-                        load()
-                elif edge_type is EdgeType.Undefined:
-                    self.output_port <<= None
+                step(self.clock_port.get_sim_edge(), now)
 
 class PosReg(GenericReg):
     def __new__(cls, *args, **kwargs):

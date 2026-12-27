@@ -395,6 +395,142 @@ def test_sim_reg_edges(reg_type, expected):
     netlist.simulate(os.devnull)
     assert inst.values == expected
 
+def test_sim_reg_groups(monkeypatch):
+    """
+    Registers on the same edge of the same clock are simulated together. This must be the same as simulating them one by one
+    """
+    class top(Module):
+        clk1 = Input(logic)
+        clk2 = Input(logic)
+        rst = Input(logic)
+        en = Input(logic)
+        d = Input(Unsigned(8))
+        q = Output(Unsigned(8))
+
+        def body(self):
+            self.regs = []
+            gated_clk = self.clk1 & self.en
+            divided_clk = Wire(logic)
+            divided_clk <<= Reg(~divided_clk, clock_port=self.clk1, reset_port=self.rst)
+            for clk in (self.clk1, self.clk2, gated_clk, divided_clk):
+                for reg_type in (PosReg, NegReg):
+                    # The second one gets the output of the first: it must get the value from before the edge
+                    first = reg_type(self.d, clock_port=clk, reset_port=self.rst)
+                    second = reg_type(first, clock_port=clk, reset_port=self.rst, clock_en=self.en)
+                    # Takes a value from another clock domain
+                    third = reg_type(self.regs[-1] if self.regs else self.d, clock_port=clk)
+                    self.regs += [first, second, third]
+            result = self.regs[0]
+            for reg in self.regs[1:]:
+                result = result ^ reg
+            self.q <<= result
+
+        def simulate(self):
+            from random import Random
+            random = Random(1)
+            self.values = []
+            self.rst <<= 1
+            self.en <<= 1
+            self.clk1 <<= 0
+            self.clk2 <<= 0
+            for idx in range(3000):
+                yield 5
+                # Most of the time change the clocks, sometimes both of them, sometimes together with the data
+                for port, chance, values in (
+                    (self.clk1, 0.6, (0, 1)), (self.clk2, 0.4, (0, 1)), (self.d, 0.4, range(256)),
+                    (self.en, 0.2, (0, 1, 1)), (self.rst, 0.2, (0, 0, 0, 0, 0, 0, 0, 1))
+                ):
+                    if random.random() < chance:
+                        port <<= None if random.random() < 0.03 else random.choice(values)
+                yield 5
+                self.values.append(tuple(None if reg.sim_value is None else reg.sim_value.value for reg in self.regs))
+
+    def simulate():
+        with Netlist().elaborate() as netlist:
+            inst = top()
+        netlist.simulate(os.devnull)
+        return inst.values
+
+    together = simulate()
+    monkeypatch.setattr(GenericReg, "get_clocked_step", lambda self: None)
+    one_by_one = simulate()
+    assert together == one_by_one
+    # Make sure that the stimulus is useful: all registers change a lot, and have X-es as well. The ones on the divided clock change
+    # the least, because that clock is often X.
+    for values in zip(*together):
+        assert None in values and len(set(values)) > 5
+        assert sum(before != after for before, after in zip(values, values[1:])) > 30
+
+@pytest.mark.parametrize("reg_type, clk", [(PosReg, 1), (NegReg, 0)])
+def test_sim_reg_input_race(reg_type, clk):
+    """
+    If the input changes together with the clock, there's no way to know which value gets loaded
+    """
+    class top(Module):
+        clk = Input(logic)
+        d = Input(Unsigned(8))
+        steady = Input(Unsigned(8))
+        q = Output(Unsigned(8))
+        steady_q = Output(Unsigned(8))
+
+        def body(self):
+            self.q <<= reg_type(self.d)
+            self.steady_q <<= reg_type(self.steady)
+
+        def simulate(self):
+            self.values = []
+            self.steady <<= 7
+            for idx in range(3):
+                self.clk <<= 1 - clk
+                yield 10
+                self.clk <<= clk
+                if idx == 1:
+                    self.d <<= 20
+                elif idx == 0:
+                    self.d <<= self.d.sim_value # Not a change
+                yield 5
+                self.values.append((self.q.sim_value, self.steady_q.sim_value))
+                self.d <<= 10 + idx
+                yield 5
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert [None if q is None else int(q) for q, _ in inst.values] == [None, None, 11]
+    assert [int(q) for _, q in inst.values] == [7, 7, 7]
+
+def test_sim_reg_override():
+    """
+    Registers with their own 'simulate' method are not simulated together with the others
+    """
+    class MyReg(PosReg):
+        def simulate(self):
+            while True:
+                yield self.input_port
+                self.output_port <<= self.input_port
+
+    class top(Module):
+        clk = Input(logic)
+        d = Input(Unsigned(8))
+        q = Output(Unsigned(8))
+        my_q = Output(Unsigned(8))
+
+        def body(self):
+            self.q <<= Reg(self.d)
+            self.my_q <<= MyReg(self.d)
+
+        def simulate(self):
+            self.clk <<= 0
+            self.d <<= 3
+            yield 10
+            self.values = (self.q.sim_value, self.my_q.sim_value)
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert inst.values[0] is None
+    assert inst.values[1] == 3
+
 @pytest.mark.parametrize("edge, expected", [
     # Changes from X (at 0 and 60) and to X (at 50) always trigger
     (EdgeType.Positive, [0, 10, 30, 50, 60, 70]),

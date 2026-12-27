@@ -1,4 +1,4 @@
-from typing import Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Generator
+from typing import Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Sequence
 from .module import Module
 from vcd import VCDWriter
 from .netlist import Netlist, XNet
@@ -52,6 +52,8 @@ class SimXNetState(object):
     """
     A state object to be attached to each XNet in the system during simulation.
     """
+    _not_evaluated = object()
+
     def __init__(self, sim_context: 'Simulator.SimulatorContext', parent_xnet: XNet):
         # All the modules that registered to get call-backs on value-change of this port
         # NOTE: never replace this set with another one, only change its content: it's cached in SimulatorContext.sensitivity_lists
@@ -67,6 +69,7 @@ class SimXNetState(object):
         self._last_changed = None
         self._last_changed_delta = None
         self._last_edge = None # The result of get_last_edge, until the next change
+        self._condition = SimXNetState._not_evaluated # The result of get_condition, until the next change
         self._vcd_value_converter = None
         self.value_validator = net_type.validate_sim_value if net_type is not None else (lambda x, y: x)
 
@@ -89,6 +92,15 @@ class SimXNetState(object):
             else:
                 self._last_edge = EdgeType.Undefined
         return self._last_edge
+
+    def get_condition(self) -> Optional[bool]:
+        """
+        Returns if the value is 1, or None if that's unknown. Meant for nets, such as resets and enables, that are used by many modules
+        """
+        if self._condition is SimXNetState._not_evaluated:
+            is_unknown = self.value is None or getattr(self.value, "value", self.value) is None
+            self._condition = None if is_unknown else bool(self.value == 1)
+        return self._condition
 
     def get_edge_listeners(self, edge: EdgeType) -> Set[Generator]:
         return self.edge_listeners.setdefault(edge, set())
@@ -115,6 +127,7 @@ class SimXNetState(object):
                 self.previous_value = self.value
             self.value = new_value
             self._last_edge = None
+            self._condition = SimXNetState._not_evaluated
             self._last_changed = now
             self._last_changed_delta = delta
             self.record_change(now)
@@ -337,10 +350,19 @@ class Simulator(object):
                 xnet.sim_state = SimXNetState(self, xnet)
             skipped_modules = self._merge_buffered_nets()
 
+            clocked_steps: Dict[Tuple[int, EdgeType, int], Tuple['Junction', List[Callable]]] = OrderedDict()
+
             # Schedule an event to call all 'simulate' methods. This will start the simulation.
             for module in self.simulator.netlist.modules:
                 if module in skipped_modules:
                     continue
+                if hasattr(module, "get_clocked_step"):
+                    clocked_step = module.get_clocked_step()
+                    if clocked_step is not None:
+                        clock_port, edge, step = clocked_step
+                        key = (id(self.netlist.get_xnet_for_junction(clock_port).sim_state), edge, self.netlist.rank_map[module])
+                        clocked_steps.setdefault(key, (clock_port, []))[1].append(step)
+                        continue
                 # We extract all generators from the 'simulate' methods and run them to the first yield.
                 # This means that:
                 # - All xnets have a sim value of None
@@ -360,6 +382,25 @@ class Simulator(object):
                         except StopIteration:
                             continue
                         Simulator._process_yield(generator, sensitivity_list, self, 0)
+
+            for (_, edge, rank), (clock_port, steps) in clocked_steps.items():
+                generator = self._run_clocked_steps(clock_port, edge, steps)
+                self.generator_ranks[generator] = rank
+                Simulator._process_yield(generator, generator.send(None), self, 0)
+
+        def _run_clocked_steps(self, clock_port: 'Junction', edge: EdgeType, steps: Sequence[Callable]) -> Generator:
+            """
+            Runs all the modules that only do something at the same edge of the same clock. Waking up each of them would take longer
+            than what most of them do. The order doesn't matter: their changes only take effect after all of them are done.
+            """
+            clock_state = self.netlist.get_xnet_for_junction(clock_port).sim_state
+            wait_for = (EdgeTrigger(clock_port, edge), )
+            while True:
+                now = yield wait_for
+                if clock_state.is_edge():
+                    edge_type = clock_state.get_last_edge()
+                    for step in steps:
+                        step(edge_type, now)
 
         def _merge_buffered_nets(self) -> Set[Module]:
             """
