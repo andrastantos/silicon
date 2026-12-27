@@ -1102,6 +1102,56 @@ def test_struct_types(name: str, struct_type, widths):
     assert silicon_results[1:] == verilog_results[1:]
 
 
+NONE_CASES = {
+    "wire": lambda s, v: None,
+    "select_2": lambda s, v: Select(s.sel[0], v[0], None),
+    "select_2_first": lambda s, v: Select(s.sel[0], None, v[0]),
+    "select_3": lambda s, v: Select(Select(s.sel == 3, s.sel, 0), v[0], None, v[1]),
+    "select_4": lambda s, v: Select(s.sel, v[0], None, v[1], v[0]),
+    "select_default": lambda s, v: Select(s.sel, v[0], None, default_port=v[1]),
+    "select_one": lambda s, v: SelectOne(s.sel == 0, v[0], s.sel == 1, None, s.sel > 1, v[1]),
+    "select_first": lambda s, v: SelectFirst(s.sel[0], v[0], s.sel[1], None, default_port=v[1]),
+    "select_first_default": lambda s, v: SelectFirst(s.sel[0], v[0], s.sel[1], v[1], default_port=None),
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("struct_type", (FixedOuter, GenericOuter))
+@pytest.mark.parametrize("name", list(NONE_CASES))
+def test_struct_none_value(name: str, struct_type):
+    """
+    None is a valid value for structs: all members are X
+    """
+    inputs = {"sel": U(2), "a0": U(5), "a1": U(5), "b0": U(4), "b1": U(4)}
+    def body(s):
+        values = []
+        for a, b in ((s.a0, s.b0), (s.a1, s.b1)):
+            value = Wire(struct_type)
+            value.a <<= a
+            value.b <<= b
+            values.append(value)
+        result = Wire(struct_type)
+        result <<= NONE_CASES[name](s, values)
+        # A generic member of None has no type of its own
+        a, b = Wire(U(5)), Wire(U(4))
+        a <<= result.a
+        b <<= result.b
+        s.o <<= a
+        s.p <<= b
+
+    rnd = random.Random(1)
+    vectors = [{port: rnd.randrange(1 << net_type.length) for port, net_type in inputs.items()} for _ in range(40)]
+    dut_name = f"struct_none_{name}_{struct_type.__name__}"
+    work_dir = OUTPUT_DIR / dut_name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(dut_name, inputs, ("o", "p"), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
+    assert silicon_results == verilog_results
+    unknown = [row["o"] is None for row in silicon_results]
+    assert any(unknown) and (name == "wire" or not all(unknown))
+    assert unknown == [row["p"] is None for row in silicon_results]
+
+
 if __name__ == "__main__":
     for case_name in CASES:
         test_verilog_matches_simulation(case_name)

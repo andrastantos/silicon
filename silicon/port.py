@@ -940,6 +940,11 @@ class Junction(JunctionBase):
                         self_member._set_sim_val(None)
                 else:
                     if self.get_net_type() is not other.get_net_type():
+                        from .constant import NoneNetType
+                        if other.get_net_type() is NoneNetType:
+                            for self_member in self.get_leaf_member_junctions():
+                                self_member._set_sim_val(None)
+                            return self
                         raise SimulationException(f"Assignment to compound types during simulation is only supported between identical net types", self)
                     for self_member, other_member in zip(self.get_leaf_member_junctions(), other.get_leaf_member_junctions()):
                         self_member._set_sim_val(other_member)

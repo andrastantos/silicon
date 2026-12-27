@@ -40,6 +40,15 @@ def _set_generic_member_types(output_port: Junction, value_ports: Sequence[Junct
         _set_generic_member_types(member, value_members)
 
 
+def _get_leaf_members(port: Junction, count: int) -> Sequence[Junction]:
+    """
+    Returns the leaf members of a value for a composite output with 'count' leaf members.
+
+    The value can also be None (or not connected): that has no members, but is a valid value for all of them.
+    """
+    return port.get_leaf_member_junctions() if port.is_composite() else (port, ) * count
+
+
 def _get_value_expression(
     port: Junction,
     back_end: 'BackEnd',
@@ -148,13 +157,10 @@ class Select(Module):
                 value_port_members.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for value_port_key, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     value_port_members[idx][value_port_key] = member_port
 
-            if self.default_port.is_composite():
-                default_members = self.default_port.get_leaf_member_junctions()
-            else:
-                default_members = (self.default_port, ) * len(output_port_members)
+            default_members = _get_leaf_members(self.default_port, len(output_port_members))
 
             for idx, output_port in enumerate(output_port_members):
                 if len(self.value_ports) >= self.outline_limit or self.has_default():
@@ -394,16 +400,14 @@ class SelectOne(_SelectOneHot):
         if self.output_port.is_composite():
             output_port_members = tuple(self.output_port.get_leaf_member_junctions())
             selector_to_value_member_map = []
-            default_member_map = []
             for idx in range(len(output_port_members)):
                 selector_to_value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.selector_to_value_map.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     selector_to_value_member_map[idx][selector] = member_port
             if self.has_default():
-                for default_member_port in self.default_port.get_leaf_member_junctions():
-                    default_member_map.append(default_member_port)
+                default_member_map = _get_leaf_members(self.default_port, len(output_port_members))
             else:
                 default_member_map = [None]*len(selector_to_value_member_map)
 
@@ -493,13 +497,10 @@ class SelectFirst(_SelectOneHot):
                 value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     value_member_map[idx][selector] = member_port
 
-            if self.default_port.is_composite():
-                default_members = self.default_port.get_leaf_member_junctions()
-            else:
-                default_members = (self.default_port, ) * len(output_port_members)
+            default_members = _get_leaf_members(self.default_port, len(output_port_members))
 
             for idx, output_port in enumerate(output_port_members):
                 expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port, value_member_map[idx], default_members[idx])

@@ -1,7 +1,7 @@
 from typing import Tuple, Union, Any, Dict, Set, Optional, Callable, Type, Generator
 
 from .net_type import NetType
-from .module import Module, GenericModule, InlineBlock, InlineExpression
+from .module import Module, GenericModule, InlineBlock, InlineExpression, InlineComposite
 from .port import Input, Output
 from .utils import TSimEvent, Context
 from .exceptions import SyntaxErrorException, AdaptTypeError
@@ -121,9 +121,21 @@ class NoneNetType(NetType):
         output_port = Output()
         def construct(self, output_type: NetType):
             self.output_port.set_net_type(output_type)
+            # There's nothing to determine the type of generic members
+            for member in self.output_port.get_all_member_junctions(add_self=False):
+                if not member.is_specialized():
+                    member.set_net_type(NoneNetType)
 
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
-            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
+            from .composite import is_struct
+            if not is_struct(self.output_port.get_net_type()):
+                yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
+                return
+            # Every member needs a value of its own size, or the upper bits of the struct would be 0
+            inline_block = InlineComposite(self.output_port)
+            for member in self.output_port.get_leaf_member_junctions():
+                inline_block.add_member_inlines((InlineExpression(member, member.get_net_type().get_unconnected_value(back_end), 0), ))
+            yield inline_block
 
         def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
             assert back_end.language == "SystemVerilog"

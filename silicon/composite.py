@@ -474,6 +474,9 @@ class Struct(Composite, support_reverse=False):
 
     @classmethod
     def adapt_from(cls, input: Any, implicit: bool, force: bool, allow_memberwise_adapt: bool) -> Any:
+        from .constant import NoneNetType
+        if input.get_net_type() is NoneNetType:
+            raise AdaptTypeError # Not a number: NoneNetType can make every member unknown
         try:
             return super().adapt_from(input, implicit, force, allow_memberwise_adapt)
         except AdaptTypeError:
