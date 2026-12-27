@@ -1,5 +1,5 @@
 from .module import Module, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
-from typing import Dict, Optional, Tuple, Any, Generator, Union
+from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence
 from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
@@ -16,6 +16,28 @@ def _output_context(output_port: Junction) -> Tuple[Optional[int], bool]:
     if not output_port.is_specialized():
         return None, False
     return output_port.get_num_bits(), _is_signed(output_port)
+
+
+def _set_generic_member_types(output_port: Junction, value_ports: Sequence[Junction]) -> None:
+    """
+    Sets the type of the generic members of 'output_port' to one that can hold the same member of any of 'value_ports'.
+
+    All ports must already have a type. The type of a composite says nothing about the type of its generic members: that
+    depends on what is connected to them, so it needs to be passed on from the inputs to the output.
+    """
+    if not output_port.is_composite():
+        return
+    value_ports = tuple(port for port in value_ports if port.is_composite()) # None is a valid value for composites as well
+    for name, (member, reversed) in output_port.get_member_junctions().items():
+        if reversed:
+            continue # The type comes from the other side
+        value_members = tuple(port.get_member_junctions()[name][0] for port in value_ports)
+        if not member.is_specialized():
+            common_net_type = get_common_net_type(value_members)
+            if common_net_type is None:
+                raise SyntaxErrorException(f"Can't figure out the type of generic member {name}")
+            member.set_net_type(common_net_type.result_type(tuple(value_member.get_net_type() for value_member in value_members), "SELECT"))
+        _set_generic_member_types(member, value_members)
 
 
 def _get_value_expression(
@@ -101,6 +123,8 @@ class Select(Module):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = tuple(self.value_ports.values()) + ((self.default_port, ) if self.has_default() else ())
+        _set_generic_member_types(self.output_port, value_ports)
 
     def simulate(self) -> TSimEvent:
         inputs = tuple(self.get_inputs().values())
@@ -127,9 +151,14 @@ class Select(Module):
                 for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
                     value_port_members[idx][value_port_key] = member_port
 
+            if self.default_port.is_composite():
+                default_members = self.default_port.get_leaf_member_junctions()
+            else:
+                default_members = (self.default_port, ) * len(output_port_members)
+
             for idx, output_port in enumerate(output_port_members):
                 if len(self.value_ports) >= self.outline_limit or self.has_default():
-                    statement = self.generate_inline_statement(back_end, target_namespace, output_port_members[idx], value_port_members[idx])
+                    statement = self.generate_inline_statement(back_end, target_namespace, output_port_members[idx], value_port_members[idx], default_members[idx])
                     sub_block = InlineStatement(output_port, statement)
                     inline_block.add_member_inlines((sub_block, ))
                 else:
@@ -139,11 +168,11 @@ class Select(Module):
             yield inline_block
         else:
             if len(self.value_ports) >= self.outline_limit or self.has_default():
-                yield InlineStatement((self.output_port, ), self.generate_inline_statement(back_end, target_namespace, self.output_port, self.value_ports))
+                yield InlineStatement((self.output_port, ), self.generate_inline_statement(back_end, target_namespace, self.output_port, self.value_ports, self.default_port))
             else:
                 yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.output_port, self.value_ports))
 
-    def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction]) -> str:
+    def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction], default_port: Junction) -> str:
         assert back_end.language == "SystemVerilog"
         assert is_module(target_namespace)
 
@@ -151,7 +180,7 @@ class Select(Module):
         assert output_name is not None
 
         selector_type = self.selector_port.get_net_type()
-        output_type = self.output_port.get_net_type()
+        output_type = output_port.get_net_type()
 
         if back_end.support_always_comb:
             ret_val  = "always_comb begin\n"
@@ -165,10 +194,10 @@ class Select(Module):
 
         for selector_idx in sorted(value_ports.keys()):
             value_port = value_ports[selector_idx]
-            value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
+            value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, output_port.get_net_type(), None, output_port)
             ret_val += f"\t\t{selector_type.length}'d{selector_idx}: {output_name} = {value_expression};\n"
         if self.has_default():
-            default_expression, _ = _get_value_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
+            default_expression, _ = _get_value_expression(default_port, back_end, target_namespace, output_port.get_net_type(), None, output_port)
             ret_val += f"\t\tdefault: {output_name} = {default_expression};\n"
         else:
             ret_val += f"\t\tdefault: {output_name} = {output_type.get_unconnected_value(back_end)};\n"
@@ -191,8 +220,8 @@ class Select(Module):
         if len(value_ports) == 2 and self.selector_port.get_net_type().length == 1:
             # The selector is a condition here, which Verilog evaluates at its own width
             selector_expression, _ = self.selector_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), eq_precedence)
-            false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
-            true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
+            true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{selector_expression} ? {true_expression} : {false_expression}"
         else:
             # The selector is compared against an unsized (32-bit) index
@@ -203,7 +232,7 @@ class Select(Module):
                     final_precedence = back_end.get_operator_precedence("|",False)
                 first = False
                 value_port = value_ports[selector_idx]
-                value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+                value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
                 ret_val += f"({selector_expression} == {selector_idx} ? {value_expression} : {zero})"
             # We don't add the default expression, because that's not the right thing to do: we would have to guard it with an 'else' clause, but that doesn't really exist in a series of and-or gates
             #default_expression, _ = self.default_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
@@ -306,6 +335,8 @@ class _SelectOneHot(Module):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = tuple(self.value_ports.values()) + ((self.default_port, ) if self.has_default() else ())
+        _set_generic_member_types(self.output_port, value_ports)
 
     def init_map(self) -> None:
         if self.selector_to_value_map is not None:
@@ -399,7 +430,7 @@ class SelectOne(_SelectOneHot):
         prefix = "\n\t" if len(selector_to_value_map) >= self.outline_limit else ""
         for selector, value in selector_to_value_map.items():
             selector_expression, _ = selector.get_rhs_expression(back_end, target_namespace, None, op_precedence)
-            value_expression, _ = _get_value_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            value_expression, _ = _get_value_expression(value, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({selector_expression} ? {value_expression} : {zero}) | "
         assert default_member is None or default_member.is_specialized()
         if default_member is not None:
@@ -411,7 +442,7 @@ class SelectOne(_SelectOneHot):
             # delete the last '&'
             assert default_selector[-3:] == " | "
             default_selector = default_selector[:-3]
-            default_expression, _ = _get_value_expression(default_member, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            default_expression, _ = _get_value_expression(default_member, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({default_selector} ? {zero} : {default_expression})"
         else:
             assert ret_val[-2:] == "| "
@@ -631,6 +662,8 @@ class GenericReg(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = (self.input_port, self.reset_value_port) if self.reset_value_port.has_driver() else (self.input_port, )
+        _set_generic_member_types(self.output_port, value_ports)
         _check_reset_value(self)
 
 
@@ -697,7 +730,7 @@ class GenericReg(GenericModule):
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))
@@ -895,6 +928,8 @@ class GenericLatch(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = (self.input_port, self.reset_value_port) if self.reset_value_port.has_driver() else (self.input_port, )
+        _set_generic_member_types(self.output_port, value_ports)
         _check_reset_value(self)
 
 
@@ -953,7 +988,7 @@ class GenericLatch(GenericModule):
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))

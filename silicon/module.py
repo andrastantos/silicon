@@ -1166,9 +1166,11 @@ class Module(object):
                             old_source = junction.get_source()
                             if junction.is_specialized() and old_source is not None and old_source.is_specialized():
                                 if junction.get_net_type() is not old_source.get_net_type():
-                                    rerun = insert_adaptor(old_source, junction, junction.get_net_type(), junction.source_scope, force=False)
+                                    rerun |= insert_adaptor(old_source, junction, junction.get_net_type(), junction.source_scope, force=False)
                             elif old_source is not None and old_source.is_specialized():
+                                # This is a member that didn't exist above. Others, that we've already looked at, can depend on its type
                                 junction.set_net_type(old_source.get_net_type())
+                                rerun = True
                 # We also need to insert adaptors for loopbacks: This forces XNets with loopbacks to be broken up into
                 # multiple pieces thus generating proper RTL and simulation.
                 # Consider the following cenario:
@@ -1511,7 +1513,13 @@ class Module(object):
                     return False
                 if not my_junction.is_specialized():
                     return True
-                return my_junction.get_net_type() is other_junction.get_net_type()
+                if my_junction.get_net_type() is not other_junction.get_net_type():
+                    return False
+                # The type of generic members is not part of the type of the composite, so these can still be different
+                return all(
+                    my_member.get_net_type() is other_member.get_net_type()
+                    for my_member, other_member in zip_longest(my_junction.get_all_member_junctions(add_self=False), other_junction.get_all_member_junctions(add_self=False))
+                )
 
             ports_are_ok = all(
                 are_junctions_equivalent(my_port_name, my_port, other_port_name, other_port)
