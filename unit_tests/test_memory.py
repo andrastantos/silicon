@@ -530,7 +530,7 @@ def test_simple_dual_port_ram_sim(mode = "sim", read_new_data_a = True, read_new
                 if i > 0:
                     if read_new_data_a and read_new_data_b:
                         assert self.data_out_a == new_data, f"{self.data_out_a} == {new_data} failed"
-                        assert self.data_out_b == new_old_data, f"{self.data_out_b} == {new_old_data} failed"
+                        assert self.data_out_b == new_data, f"{self.data_out_b} == {new_data} failed"
                     elif not read_new_data_a and read_new_data_b:
                         assert self.data_out_a == new_old_data, f"{self.data_out_a} == {new_data} failed"
                         assert self.data_out_b == new_data, f"{self.data_out_b} == {new_old_data} failed"
@@ -557,7 +557,7 @@ def test_simple_dual_port_ram_sim(mode = "sim", read_new_data_a = True, read_new
                 simulator.log(f"testing")
                 if i > 0:
                     if read_new_data_a and read_new_data_b:
-                        assert self.data_out_a == new_old_data, f"{self.data_out_a} == {new_data} failed"
+                        assert self.data_out_a == new_data, f"{self.data_out_a} == {new_data} failed"
                         assert self.data_out_b == new_data, f"{self.data_out_b} == {new_data} failed"
                     elif not read_new_data_a and read_new_data_b:
                         assert self.data_out_a == new_old_data, f"{self.data_out_a} == {new_data} failed"

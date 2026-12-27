@@ -10,6 +10,7 @@ generated code with the same inputs, and compare the results bit for bit.
 
 Needs 'iverilog' and 'vvp' on the PATH; skipped otherwise.
 """
+import os
 import random
 import shutil
 import subprocess
@@ -559,7 +560,7 @@ def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path
     for vector in vectors:
         for k, value in vector.items():
             bits = inputs[k].length
-            lines.append(f"    {k} = {bits}'d{raw_bits(value, inputs[k].precision) & ((1 << bits) - 1)};")
+            lines.append(f"    {k} = {bits}'" + ("bx;" if value is None else f"d{raw_bits(value, inputs[k].precision) & ((1 << bits) - 1)};"))
         lines.append("    #1;")
         lines.append('    $display("' + " ".join("%0d" for _ in outputs) + '", ' + ", ".join(outputs) + ");")
     lines += ["  end", "endmodule"]
@@ -777,6 +778,169 @@ def test_initial_value_without_reset(kind: str, data: str):
     expected = [step[3 if kind == "reg" else 4] for step in steps]
     assert [None if row["o"] is None else row["o"] & 127 for row in silicon_results] == expected
     assert [row["o"] for row in verilog_results] == expected
+
+
+MEMORY_SETTINGS = [(registered_input, registered_output) for registered_input in (False, True) for registered_output in (False, True)]
+
+@requires_iverilog
+@pytest.mark.parametrize("variant", ("plain", "clk_en", "two_clocks", "narrow_b", "narrow_a", "always_write"))
+@pytest.mark.parametrize("b_settings", MEMORY_SETTINGS)
+@pytest.mark.parametrize("a_settings", MEMORY_SETTINGS)
+def test_memory(a_settings, b_settings, variant: str):
+    """
+    Compares two-port memories before and after each clock edge, with many reads and writes of the same address.
+    In 'always_write', port 'a' has no write enable and port 'b' only reads.
+    """
+    addr_bits = {"a": 4 if variant == "narrow_a" else 3, "b": 4 if variant == "narrow_b" else 3}
+    data_bits = {port: 8 if bits == 3 else 4 for port, bits in addr_bits.items()}
+    always_write = variant == "always_write"
+    clk_en = variant in ("clk_en", "always_write")
+
+    inputs = {}
+    for port in "ab":
+        inputs.update({f"{port}_clk": logic, f"{port}_addr": U(addr_bits[port])})
+        if port == "a" or not always_write:
+            inputs[f"{port}_data_in"] = U(data_bits[port])
+        if not always_write:
+            inputs[f"{port}_write_en"] = logic
+        if clk_en:
+            inputs[f"{port}_clk_en"] = logic
+    outputs = ("a_data_out", "b_data_out")
+
+    def body(s):
+        s.mem = Memory(MemoryConfig(tuple(
+            MemoryPortConfig(U(addr_bits[port]), U(data_bits[port]), registered_input, registered_output, prefix=port)
+            for port, (registered_input, registered_output) in (("a", a_settings), ("b", b_settings))
+        )))
+        for name in inputs:
+            port = getattr(s.mem, name)
+            port <<= getattr(s, name)
+        for name in outputs:
+            port = getattr(s, name)
+            port <<= getattr(s.mem, name)
+
+    rnd = random.Random(1)
+    vectors = []
+    def clock(values: dict, edges: str):
+        low = {"a_clk": 0, "b_clk": 0}
+        vectors.append({**values, **low})
+        vectors.append({**values, **low, **{f"{port}_clk": 1 for port in edges}})
+
+    def random_values() -> dict:
+        return {name: rnd.randrange(1 << net_type.length) for name, net_type in inputs.items()}
+
+    # Fill the memory and all registers, so that nothing is X afterwards
+    for idx in range((1 << addr_bits["a"]) + 3):
+        values = random_values()
+        values.update({name: 1 for name in inputs if name.endswith("clk_en")})
+        values.update({"a_addr": idx % (1 << addr_bits["a"]), "b_addr": 0})
+        if not always_write:
+            values.update({"a_write_en": 1, "b_write_en": 0})
+        clock(values, "ab")
+    fill_steps = len(vectors)
+
+    collisions = 0
+    for _ in range(80):
+        values = random_values()
+        if rnd.random() < 0.6:
+            # Use the same word on both ports
+            values["b_addr"] = (values["a_addr"] << addr_bits["b"] >> addr_bits["a"]) | (rnd.randrange(2) if variant == "narrow_b" else 0)
+        same_word = values["a_addr"] << 4 >> addr_bits["a"] >> 1 == values["b_addr"] << 4 >> addr_bits["b"] >> 1
+        if same_word and not always_write and values["a_write_en"] and values["b_write_en"]:
+            # The result of two writes is undefined
+            values[rnd.choice(("a_write_en", "b_write_en"))] = 0
+        collisions += same_word
+        clock(values, rnd.choice(("a", "b", "ab")) if variant == "two_clocks" else "ab")
+    assert collisions > 30
+
+    settings = "_".join("".join("t" if setting else "f" for setting in settings) for settings in (a_settings, b_settings))
+    name = f"memory_{variant}_{settings}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert all(row[name] is not None for row in silicon_results[fill_steps:] for name in outputs)
+    assert silicon_results[fill_steps:] == verilog_results[fill_steps:]
+
+
+@requires_iverilog
+@pytest.mark.parametrize("registered_input", (False, True))
+@pytest.mark.parametrize("unknown", ("write_en", "clk_en"))
+def test_memory_unknown_enable(unknown: str, registered_input: bool):
+    """
+    Unknown enables (before a reset, for example) don't write, so they don't destroy the content of the memory either
+    """
+    inputs = {"clk": logic, "addr": U(2), "data_in": U(8), "write_en": logic, "clk_en": logic, "rd_addr": U(2)}
+    def body(s):
+        s.mem = Memory(MemoryConfig((
+            MemoryPortConfig(U(2), U(8), registered_input, False, prefix="wr"),
+            MemoryPortConfig(U(2), U(8), registered_input, False, prefix="rd")
+        ), init_content=lambda width, depth: (value for value in range(10, 14))))
+        for name in ("clk", "addr", "data_in", "write_en", "clk_en"):
+            port = getattr(s.mem, f"wr_{name}")
+            port <<= getattr(s, name)
+        s.mem.rd_clk <<= s.clk
+        s.mem.rd_addr <<= s.rd_addr
+        s.o <<= s.mem.rd_data_out
+
+    vectors = []
+    for addr in range(8):
+        # The second half writes
+        values = {"addr": addr % 4, "data_in": 100 + addr, "write_en": 1, "clk_en": 1, "rd_addr": addr % 4}
+        if addr < 4:
+            values[unknown] = None
+        vectors += [{**values, "clk": 0}, {**values, "clk": 1}]
+    name = f"memory_unknown_{unknown}_{registered_input}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    assert [row["o"] for row in silicon_results[1::2]] == [10, 11, 12, 13, 104, 105, 106, 107]
+    assert silicon_results[1:] == verilog_results[1:]
+
+
+@pytest.mark.parametrize("registered_input", (False, True))
+def test_memory_same_address(registered_input: bool):
+    """
+    Reading an address while it's written returns the new data on both ports if the address is registered. Otherwise
+    the registered output captures the old data.
+    """
+    results = []
+    class Top(Module):
+        clk = ClkPort()
+        addr = Input(U(3))
+        data = Input(U(8))
+        we = Input(logic)
+        a_out = Output(U(8))
+        b_out = Output(U(8))
+        def body(self):
+            self.mem = Memory(MemoryConfig(tuple(
+                MemoryPortConfig(U(3), U(8), registered_input, not registered_input, prefix=port) for port in "ab"
+            )))
+            self.mem.a_addr <<= self.addr
+            self.mem.b_addr <<= self.addr
+            self.mem.a_data_in <<= self.data
+            self.mem.a_write_en <<= self.we
+            self.a_out <<= self.mem.a_data_out
+            self.b_out <<= self.mem.b_data_out
+        def simulate(self):
+            self.clk <<= 0
+            self.addr <<= 5
+            self.we <<= 1
+            for data in (10, 20, 30):
+                self.data <<= data
+                yield 5
+                self.clk <<= 1
+                yield 1
+                results.append((self.a_out.sim_value, self.b_out.sim_value))
+                yield 4
+                self.clk <<= 0
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(os.devnull)
+    assert results[1:] == ([(20, 20), (30, 30)] if registered_input else [(10, 10), (20, 20)])
 
 
 if __name__ == "__main__":

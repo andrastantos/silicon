@@ -20,8 +20,8 @@
 # - 1-cycle latency (registered address and data)
 # READ-WRITE PORTS
 # - All of the above, plus:
-# - WRITE_FIRST (output data = write data during writes)        <--- I DON'T THINK WE SUPPORT THIS!!!
-# - READ_FIRST (output data = old memory condent during writes) <--- THIS IS WHAT WE SUPPORT
+# - WRITE_FIRST (output data = write data during writes)        <--- WITH REGISTERED INPUTS
+# - READ_FIRST (output data = old memory condent during writes) <--- WITH UNREGISTERED INPUTS AND REGISTERED OUTPUT
 # - NO_CHANGE (output data = data from last read during writes) <--- I DON'T THINK WE SUPPORT THIS!!!
 # PORT CONFLICTS (SYNC PORTS)
 # - read  while write to same address: results in old memory content
@@ -187,23 +187,27 @@ def init_mem(init_content, content_width, content_depth):
     return content
 
 """
-_BasicMemory only supports 'read-old-data' behavior for multiple ports.
-What does it mean? Let's assume a dual-port configuration, where port A
-writes to the same address as port B is reading from in the same clock
-cycle (i.e. assuming clocks are shared). Will port B return the newly
-written data or the old data in the array? _BasicMemory will return the
-old data.
+What happens if the same address is written and read in the same clock cycle?
+The array itself is asynchronous for reads. Writes always happen at the clock
+edge: registering the address, the data and the write-enable and then writing
+an asynchronous array gives the same result. So, it only depends on the
+settings of the *read* port, if it sees the new or the old data:
 
-Why? It seems that that's the safe choice when looking at available options
-from FPGA vencors.
+  registered_input  registered_output   the array is read         returns
+      True              False           after the clock edge      new data
+      True              True            after the clock edge      new data, a clock cycle later
+      False             True            before the clock edge     old data
+      False             False           continuously              old data before, new data after the edge
 
-NOTE: while most (all?) vendors allow for configuring read-new-data /
-read-old-data behavior within a single port, this is not the question at hand:
-it's about reading/writing on different ports.
+This is true for both reads on the same port and on the other one, and it is
+what the generated RTL does as well.
 
-NOTE: _BasicMemory only supports 'read-old-data' behavior on the same port
-as well, something that is overly conservative and should probably be
-configurable.
+_BasicMemory is the asynchronous array: it doesn't have any registers. If its
+output is registered, that captures the old data.
+
+NOTE: not all vendors support read-new-data behavior between different ports. If
+they don't, the synthesis tool has to add bypass logic around the memory. Within
+a single port, most (all?) vendors allow for configuring this.
 
 Altera seems to *NOT* support read-new-data behavior on mixed-port setups, at
 least in the MAX10 series:
@@ -226,10 +230,13 @@ class _BasicMemory(GenericModule):
     class MemoryPort(object):
         def __init__(self):
             self.data_in = Input(default_value=None)
-            self.write_en = Input(default_value=0)
-            self.write_clk = Input(default_value=0)
+            self.write_en = Input(logic, default_value=0)
+            self.write_clk = Input(logic, default_value=0)
+            self.write_clk_en = Input(logic, default_value=1)
             self.addr = Input()
             self.data_out = Output()
+            self.write_only = False # If set, data_out is not updated
+            self.registered_write = False # If set, inputs changing together with write_clk are races, just like for registers
 
     def construct(self, port_cnt: int, init_content: Optional[Union[str, Callable]] = None):
         self.mem_ports: List[_BasicMemory.MemoryPort] = []
@@ -240,6 +247,7 @@ class _BasicMemory(GenericModule):
             setattr(self, f"data_in_{idx}_port", port.data_in)
             setattr(self, f"write_en_{idx}_port", port.write_en)
             setattr(self, f"write_clk_{idx}_port", port.write_clk)
+            setattr(self, f"write_clk_en_{idx}_port", port.write_clk_en)
             setattr(self, f"addr_{idx}_port", port.addr)
             setattr(self, f"data_out_{idx}_port", port.data_out)
             self.mem_ports.append(port)
@@ -277,7 +285,7 @@ class _BasicMemory(GenericModule):
                     raise SyntaxErrorException(f"_BasicMemory {self} only support Number-based interface types")
             except AttributeError:
                 raise SyntaxErrorException(f"Memory port {idx} for {self} has doesn't have its address port connected")
-            port.has_read = port.data_out.get_net_type() is not None # Not precise, but good enough: the only reason reads would fail if the output junction has no type
+            port.has_read = not port.write_only and port.data_out.get_net_type() is not None # Not precise, but good enough: the only reason reads would fail if the output junction has no type
             port.mem_size_in_bits = port.depth * port.width
 
         max_width = max(port.width for port in self.mem_ports)
@@ -290,15 +298,16 @@ class _BasicMemory(GenericModule):
     def simulate(self, simulator: 'Simulator') -> TSimEvent:
         # We have some optional ports, but those would have drivers by this stage: a constant 'None' or '0' driver
         # We will simply trigger on all write clock and address ports, plus our own internal content_trigger
+        self._setup()
         trigger_ports = []
         for port in self.mem_ports:
             # Nothing is written on the falling edge, so don't even wake up for that
             trigger_ports.append(EdgeTrigger(port.write_clk, EdgeType.Positive))
-            trigger_ports.append(port.addr)
+            if port.has_read:
+                trigger_ports.append(port.addr)
         trigger_ports.append(self.content_trigger)
         trigger_ports = tuple(trigger_ports) # The simulator is faster if it knows that this can't change
 
-        self._setup()
         content_width = min(port.width for port in self.mem_ports)
         content_depth = 0
         for port in self.mem_ports:
@@ -337,6 +346,17 @@ class _BasicMemory(GenericModule):
                 else:
                     content[burst_addr] = None
 
+        def sample(port: _BasicMemory.MemoryPort, input: Junction):
+            # Same as in Reg: we don't know the value of an input that changes together with the clock
+            if port.registered_write and input.get_sim_edge() != EdgeType.NoEdge:
+                return None
+            return input.sim_value
+
+        def sample_write_en(port: _BasicMemory.MemoryPort) -> Optional[int]:
+            enables = (sample(port, port.write_en), sample(port, port.write_clk_en))
+            if any(enable == 0 for enable in enables): return 0
+            return 1 if all(enable == 1 for enable in enables) else None
+
         while True:
             yield trigger_ports
 
@@ -369,30 +389,28 @@ class _BasicMemory(GenericModule):
                 we_edge_type = port.write_clk.get_sim_edge()
                 if we_edge_type == EdgeType.Undefined:
                     # We don't know if there was an edge: clear the whole memory
-                    if port.write_en != 0 and simulator.now > 0:
+                    if simulator.now > 0 and sample_write_en(port) != 0:
                         content.clear()
                     content_changed = True
                     continue
                 if we_edge_type == EdgeType.Positive:
-                    if port.write_en == 1:
+                    # Nothing is written if the enables are unknown: that's what 'if (write_en)' does in the generated RTL
+                    if sample_write_en(port) == 1:
                         try:
-                            addr = int(port.addr.sim_value)
+                            addr = int(sample(port, port.addr))
                         except (TypeError, ValueError):
                             # There was an edge, but we don't know which address was written: clear the whole memory
                             content.clear()
                             content_changed = True
                             continue
                         try:
-                            raw_value = int(port.data_in.sim_value)
+                            raw_value = int(sample(port, port.data_in))
                         except (TypeError, ValueError):
                             raw_value = None
 
                         if self.do_log: simulator.log(f"writing port {idx} addr {addr} with value {raw_value}")
                         write_mem(addr, raw_value, port.width)
 
-                        content_changed = True
-                    elif port.write_en == None:
-                        content.clear()
                         content_changed = True
 
                     if self.do_log: simulator.log(f"     content: {content}")
@@ -600,27 +618,31 @@ class _Memory(GenericModule):
     def body(self):
         self._setup()
 
-        inner_mem = _BasicMemory(len(self.config.port_configs), self.config.init_content)
+        # Reads and writes use separate ports on the array, as only the address of the reads goes through a register:
+        # the array writes at the clock edge, which already is the same as registering all inputs of an asynchronous write.
+        port_ports = tuple(self._get_port_ports(port_config) for port_config in self.config.port_configs)
+        inner_port_cnt = sum((data_in_port is not None) + (data_out_port is not None) for data_in_port, data_out_port, *_ in port_ports)
+        inner_mem = _BasicMemory(inner_port_cnt, self.config.init_content)
         #inner_mem.do_log = True
-        for idx, port_config in enumerate(self.config.port_configs):
-            inner_mem.set_port_type(idx, Unsigned(port_config.data_type.get_num_bits()))
-            data_in_port, data_out_port, write_en_port, addr_port, clk_port, clk_en_port = self._get_port_ports(port_config)
-            if write_en_port is None: write_en_port = 0
-            if port_config.registered_input:
-                addr_port = Reg(addr_port, clock_port=clk_port, clock_en=clk_en_port)
-                data_in_port = Reg(data_in_port, clock_port=clk_port, clock_en=clk_en_port)
-                write_en_port = Reg(write_en_port, clock_port=clk_port, clock_en=clk_en_port)
-            async_data_out = getattr(inner_mem, f"data_out_{idx}_port")
+        inner_ports = iter(enumerate(inner_mem.mem_ports))
+        for port_config, (data_in_port, data_out_port, write_en_port, addr_port, clk_port, clk_en_port) in zip(self.config.port_configs, port_ports):
+            data_type = Unsigned(port_config.data_bits)
+            if data_in_port is not None:
+                idx, inner_port = next(inner_ports)
+                inner_mem.set_port_type(idx, data_type)
+                inner_port.write_only = True
+                inner_port.registered_write = port_config.registered_input
+                inner_port.data_in <<= data_in_port
+                inner_port.addr <<= addr_port
+                inner_port.write_en <<= write_en_port if write_en_port is not None else 1
+                inner_port.write_clk <<= clk_port
+                if clk_en_port is not None:
+                    inner_port.write_clk_en <<= clk_en_port
             if data_out_port is not None:
-                data_out_port <<= Reg(async_data_out, clock_port=clk_port, clock_en=clk_en_port) if port_config.registered_output else Select(write_en_port, async_data_out, data_in_port)
-            inner_data_in = getattr(inner_mem, f"data_in_{idx}_port")
-            inner_addr = getattr(inner_mem, f"addr_{idx}_port")
-            inner_write_en = getattr(inner_mem, f"write_en_{idx}_port")
-            inner_write_clk = getattr(inner_mem, f"write_clk_{idx}_port")
-            inner_data_in <<= data_in_port
-            inner_addr <<= addr_port
-            inner_write_en <<= write_en_port
-            inner_write_clk <<= clk_port
+                idx, inner_port = next(inner_ports)
+                inner_mem.set_port_type(idx, data_type)
+                inner_port.addr <<= Reg(addr_port, clock_port=clk_port, clock_en=clk_en_port) if port_config.registered_input else addr_port
+                data_out_port <<= Reg(inner_port.data_out, clock_port=clk_port, clock_en=clk_en_port) if port_config.registered_output else inner_port.data_out
 
     def generate_init_content(self, back_end: 'BackEnd', memory_name: str) -> str:
         rtl_body = ""
@@ -990,7 +1012,8 @@ class SimpleDualPortMemory(Memory):
 
 Altera describes the inter-port read-write behavior the best: https://www.intel.com/programmable/technical-pdfs/654378.pdf, page 42.
 They claim that you either get the old data (and in that case you *must* use the same clock on both ports) or you don't care.
-This means that my current behavior in simulation is compliant with what Altera can do.
+This means that new data between ports (see _BasicMemory) needs the bypass logic that Quartus adds around the memory.
+With ADD_PASS_THROUGH_LOGIC_TO_INFERRED_RAMS set to OFF, it doesn't add that, and the result is 'don't care'.
 
 Altera/Xilinx read-old-data inference:
 
