@@ -641,6 +641,10 @@ class Netlist(object):
                 populate_names(sub_module)
 
         def populate_module_variants(module: 'Module'):
+            # The names and instances of the variants for each module class and variant key. Large designs have hundreds of
+            # variants of the same primitive, so comparing each instance to all of them would take very long.
+            variants_by_key: Dict[Tuple, List[Tuple[str, List['Module']]]] = {}
+
             def _populate_module_variants(module: 'Module'):
                 # First recurse into all sub-modules, then deal with this one...
                 for sub_module in module._impl.get_sub_modules():
@@ -653,17 +657,16 @@ class Netlist(object):
                 found = False
                 if module_class_base_name not in self.module_variants:
                     self.module_variants[module_class_base_name] = OrderedDict()
-                else:
-                    for variant_name, variant_instances in self.module_variants[module_class_base_name].items():
-                        # We assume that if we're compatible with one variant instance, we're compatible with all of them.
-                        # Now, this is potentially a bit restrictive, but the alternative is an O(N^2) search, which would be bad (TM)
-                        variant_instance = variant_instances[0]
-                        if not module._impl.is_equivalent(variant_instance, self):
-                            continue
-                        variant_instances.append(module)
-                        self.module_to_class_map[module] = variant_name
-                        found = True
-                        break
+                candidates = variants_by_key.setdefault((module_class_base_name, module._impl.get_variant_key(self)), [])
+                for variant_name, variant_instances in candidates:
+                    # We assume that if we're compatible with one variant instance, we're compatible with all of them.
+                    # Now, this is potentially a bit restrictive, but the alternative is an O(N^2) search, which would be bad (TM)
+                    if not module._impl.is_equivalent(variant_instances[0]):
+                        continue
+                    variant_instances.append(module)
+                    self.module_to_class_map[module] = variant_name
+                    found = True
+                    break
                 if not found:
                     # We need to come up with a module class name
                     # Try to use the short name, but revert to the long one, if there's a collision
@@ -676,7 +679,9 @@ class Netlist(object):
                             module_class_name = module_class_base_name
                     if variant_cnt != 0:
                         module_class_name += "_" + str(variant_cnt+1)
-                    self.module_variants[module_class_base_name][module_class_name] = [module]
+                    variant_instances = [module]
+                    self.module_variants[module_class_base_name][module_class_name] = variant_instances
+                    candidates.append((module_class_name, variant_instances))
                     self.module_to_class_map[module] = module_class_name
 
             _populate_module_variants(module)

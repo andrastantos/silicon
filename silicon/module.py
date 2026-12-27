@@ -12,7 +12,7 @@ from enum import Enum
 from .ordered_set import OrderedSet
 from .exceptions import SimulationException, SyntaxErrorException, InvalidPortError
 from threading import RLock
-from itertools import chain, zip_longest
+from itertools import chain
 from .utils import is_input_port, is_output_port, is_wire, is_module, fill_arg_names, is_iterable, MEMBER_DELIMITER, first, implicit_adapt, convert_to_junction
 from .utils import ScopedAttr
 from .state_stack import StateStackElement
@@ -1473,76 +1473,37 @@ class Module(object):
         def is_top_level(self) -> bool:
             return self.netlist.top_level is self._true_module
 
-        def is_equivalent(self, other: 'module', netlist: 'NetList') -> bool:
+        def get_variant_key(self, netlist: 'NetList') -> Tuple:
             """
-            Determines if 'self' and 'other' can share the same module body. We use the following rules:
+            Two instances of the same module class can only share the same module body if their keys are the same (and 'is_equivalent'
+            returns True). The key contains the following:
 
-            1. Both have exactly the same ports (names and types)
-            2. Both have exactly the same wires (names and types)
-            3. Both have exactly the same sub-modules (they're all equivalent) <-- THIS MEANS RECURSION!!
-            4. Both have exactly the same generic arguments (as passed in to 'Construct'. Names, types and values of arguments must match)
-            5. Both have exactly the same custom parameters (as determined by the custom_parameters dict member)
-
-            If 'generate' of a module is customized, most likely this method needs customization as well.
-
-            IMPORTANT: All implementation must be transitive. That is, if is_equivalent(A, B) and is_equivalent(B, C)
-                       then is_equivalent(A, C) must be True as well.
-
-            NOTE: in order to not call is_equivalent many many times, an equivalency-map is stored in the netlist.
-            NOTE: this function will be called from Netlist in inverse hierarchy order, that is, leaf nodes first,
-                  top level last. This ensures that all sub-modules within 'self' and 'other' are already visited
-                  and can be quickly checked for equivalency.
+            1. All ports (names and types)
+            2. All wires (names and types)
+            3. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
+               that is, leaf nodes first, top level last.
             """
-
-            if other is self:
-                return True
-            # Short-circuit recursion if we've seen these modules already
-            my_class_name = netlist.get_module_class_name(self._true_module)
-            other_class_name = netlist.get_module_class_name(other)
-            if my_class_name is not None and other_class_name is not None:
-                return my_class_name == other_class_name
-
-            def are_junctions_equivalent(my_junction_name, my_junction, other_junction_name, other_junction) -> bool:
-                if my_junction_name is None or my_junction is None or other_junction_name is None or other_junction is None:
-                    return False
-                if my_junction_name != other_junction_name:
-                    return False
-                if type(my_junction.get_underlying_junction()) is not type(other_junction.get_underlying_junction()):
-                    return False
-                if my_junction.is_specialized() != other_junction.is_specialized():
-                    return False
-                if not my_junction.is_specialized():
-                    return True
-                if my_junction.get_net_type() is not other_junction.get_net_type():
-                    return False
+            def junction_key(name: str, junction: 'Junction') -> Tuple:
+                kind = type(junction.get_underlying_junction())
+                if not junction.is_specialized():
+                    return (name, kind)
+                # Types are compared by identity: '==' could mean something else for them.
                 # The type of generic members is not part of the type of the composite, so these can still be different
-                return all(
-                    my_member.get_net_type() is other_member.get_net_type()
-                    for my_member, other_member in zip_longest(my_junction.get_all_member_junctions(add_self=False), other_junction.get_all_member_junctions(add_self=False))
-                )
+                member_types = tuple(id(member.get_net_type()) for member in junction.get_all_member_junctions(add_self=False)) if junction.is_composite() else ()
+                return (name, kind, id(junction.get_net_type()), member_types)
 
-            ports_are_ok = all(
-                are_junctions_equivalent(my_port_name, my_port, other_port_name, other_port)
-                for ((my_port_name, my_port), (other_port_name, other_port)) in zip_longest(self._true_module.get_ports().items(), other.get_ports().items(), fillvalue=(None, None))
+            return (
+                tuple(junction_key(name, port) for name, port in self.get_ports().items()),
+                tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
+                tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules)
             )
-            if not ports_are_ok:
-                return False
-            wires_are_ok = all(
-                are_junctions_equivalent(my_wire_name, my_wire, other_wire_name, other_wire)
-                for ((my_wire_name, my_wire), (other_wire_name, other_wire)) in zip_longest(self._true_module.get_wires().items(), other.get_wires().items(), fillvalue=(None, None))
-            )
-            if not wires_are_ok:
-                return False
 
-            if len(self._sub_modules) != len(other._impl._sub_modules):
-                return False
-            sub_modules_are_ok = all(
-                my_submodule._impl.is_equivalent(other_submodule, netlist)
-                for my_submodule, other_submodule in zip(self._sub_modules, other._impl._sub_modules)
-            )
-            if not sub_modules_are_ok:
-                return False
-
+        def is_equivalent(self, other: 'Module') -> bool:
+            """
+            Determines if 'self' and 'other', which have the same class and the same 'get_variant_key', can share the same module body.
+            This is the case if both have exactly the same generic arguments (as passed in to 'construct'. Names, types and values of
+            arguments must match). These are not part of the key, because they can be anything, including things that can't be hashed.
+            """
             if len(self._construct_args) != len(other._impl._construct_args):
                 return False
             all_construct_args_are_ok = all(
