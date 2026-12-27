@@ -1427,16 +1427,17 @@ class Module(object):
                     while progress:
                         progress = False
                         for sub_module in tuple(incomplete_sub_modules):
-                            # Pick up the types that other sub-modules have just determined. Without this, propagate_net_types would have to
-                            # be called for every stage of a chain of sub-modules, and that's slow.
-                            fetch_input_types(sub_module)
-
                             input: Port
                             for name, input in sub_module.get_inputs().items():
                                 if not input.has_driver() and input.is_optional() and not input.is_deleted():
                                     # This is an unconnected optional input that can't be deleted:
                                     # create and insert a constant source for it in ourselves
                                     input.assign_default_value(self._true_module)
+
+                            # Pick up the types that other sub-modules (or the default values above) have just determined. Without this,
+                            # propagate_net_types would have to be called for every stage of a chain of sub-modules, and that's slow.
+                            fetch_input_types(sub_module)
+
                             all_inputs_specialized = all(tuple(input.is_specialized() or input.is_deleted() for input in sub_module._impl.get_input_ports(recursive=True)))
                             if all_inputs_specialized:
                                 with Module.Context(sub_module._impl):

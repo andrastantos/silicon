@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import os
 import sys
 from pathlib import Path
 
@@ -127,6 +128,59 @@ def test_untyped_wire_loop():
             self.y <<= stage.y
     with pytest.raises(SyntaxErrorException, match="Can't determine net types"):
         _elaborate(Top)
+
+class _DefaultInput(Module):
+    a = Input(Unsigned(4))
+    b = Input(default_value=3)
+    y = Output()
+    def body(self):
+        self.y <<= self.a + self.b
+
+class _OnlyDefaultInput(Module):
+    b = Input(default_value=3)
+    y = Output()
+    def body(self):
+        self.y <<= self.b
+
+@pytest.mark.parametrize("sub_class, expected", ((_DefaultInput, 8), (_OnlyDefaultInput, 3)))
+def test_untyped_default_value(sub_class, expected: int):
+    """
+    An untyped, unconnected input gets its type from its default value, even if nothing else is left to elaborate
+    """
+    results = []
+    class Top(Module):
+        a = Input(Unsigned(4))
+        y = Output(Unsigned(8))
+        def body(self):
+            self.sub = sub_class()
+            if sub_class is _DefaultInput:
+                self.sub.a <<= self.a
+            self.y <<= self.sub.y
+        def simulate(self):
+            self.a <<= 5
+            yield 10
+            results.append(self.y.sim_value)
+
+    netlist, _ = _elaborate(Top)
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "2'h3" in str(rtl)
+    netlist.simulate(os.devnull)
+    assert results == [expected]
+
+def test_untyped_input_error():
+    """An input without a type, a source or a default value is an error, which names the input"""
+    class Top(Module):
+        y = Output(Unsigned(8))
+        def body(self):
+            self.stage = _Stage()
+            self.y <<= self.stage.y
+
+    with pytest.raises(SyntaxErrorException) as error:
+        _elaborate(Top)
+    message = " ".join(str(error.value).split())
+    assert "Can't determine net types for" in message and "Top.stage.a" in message and "Top.stage.b" in message
+
 
 if __name__ == "__main__":
     pytest.main([__file__])
