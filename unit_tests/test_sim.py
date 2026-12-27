@@ -461,6 +461,92 @@ def test_sim_reg_groups(monkeypatch):
         assert None in values and len(set(values)) > 5
         assert sum(before != after for before, after in zip(values, values[1:])) > 30
 
+def _record_changes(stimulus: Callable) -> List[Tuple[int, Optional[int], EdgeType]]:
+    """
+    Runs 'stimulus' at time 20 with an output that is 1. Returns the time, the value and the edge for each time that a listener is woken
+    """
+    class Source(Module):
+        a = Output(Unsigned(4))
+
+        def simulate(self):
+            yield 10
+            self.a <<= 1
+            yield 10
+            yield from stimulus(self.a)
+
+    class Listener(Module):
+        a = Input(Unsigned(4))
+
+        def simulate(self):
+            self.changes = []
+            while True:
+                now = yield self.a
+                self.changes.append((now, None if self.a.sim_value is None else int(self.a.sim_value), self.a.get_sim_edge()))
+
+    class top(Module):
+        def body(self):
+            self.source = Source()
+            self.listener = Listener()
+            self.listener.a <<= self.source.a
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    netlist.simulate(os.devnull)
+    assert inst.listener.changes[0] == (10, 1, EdgeType.Undefined)
+    return inst.listener.changes[1:]
+
+def _plain_value(value: Optional[int]) -> Optional[int]:
+    return value
+
+def _gate_value(value: Optional[int]) -> Optional[Number.NetValue]:
+    """Gates assign these. They are handled differently from plain numbers in assignments."""
+    return None if value is None else Number.NetValue(value)
+
+@pytest.mark.parametrize("make_value", [_plain_value, _gate_value])
+def test_sim_same_value(make_value):
+    """
+    Assigning the same value again is not a change: it doesn't wake anything
+    """
+    def stimulus(port):
+        for value in (1, 1, 1, 2, 2, None, None, 1):
+            port <<= make_value(value)
+            yield 10
+
+    assert _record_changes(stimulus) == [(50, 2, EdgeType.Undefined), (70, None, EdgeType.Undefined), (90, 1, EdgeType.Undefined)]
+
+@pytest.mark.parametrize("make_value", [_plain_value, _gate_value])
+@pytest.mark.parametrize("values, expected", [
+    ((0, 1), []), # This is the current value: the 0 must not take effect
+    ((None, 1), []),
+    ((0, None, 1), []),
+    ((1, 0), [(20, 0, EdgeType.Negative)]),
+    ((0, 1, 0), [(20, 0, EdgeType.Negative)]),
+    ((1, 1), []),
+])
+def test_sim_overwritten_value(values, expected, make_value):
+    """
+    If a port is assigned several times at once, the last one wins, even if that's the current value
+    """
+    def stimulus(port):
+        for value in values:
+            port <<= make_value(value)
+        yield 10
+
+    assert _record_changes(stimulus) == expected
+
+@pytest.mark.parametrize("make_value", [_plain_value, _gate_value])
+def test_sim_same_value_later(make_value):
+    """
+    A change that's scheduled for later is not ignored, even if the port has the same value when it's scheduled
+    """
+    def stimulus(port):
+        port._set_sim_val(make_value(1), 50)
+        yield 10
+        port <<= 0
+        yield 50
+
+    assert _record_changes(stimulus) == [(30, 0, EdgeType.Negative), (50, 1, EdgeType.Positive)]
+
 @pytest.mark.parametrize("reg_type, clk", [(PosReg, 1), (NegReg, 0)])
 def test_sim_reg_input_race(reg_type, clk):
     """

@@ -4,7 +4,7 @@ import inspect
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
 from .exceptions import SyntaxErrorException, SimulationException
-from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first, adapt
+from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first, adapt, NetValue
 from .port import KeyKind
 from collections import OrderedDict
 from enum import Enum
@@ -969,13 +969,32 @@ class Junction(JunctionBase):
 
     def _set_sim_val(self, value: Any, when: Optional[int] = None) -> None:
         assert not self.is_composite(), "Simulator should never set the value of compound types"
-        # Not using is_junction_base to speed up simulation. It also catches PortSlices not just Ports
-        try:
-            new_sim_value = value.sim_value
-        except AttributeError:
-            new_sim_value = adapt(value, self.get_net_type(), implicit=False, force=False, allow_memberwise_adapt=False)
+        if value is None or isinstance(value, NetValue):
+            new_sim_value = value
+            needs_adapt = True
+        else:
+            # Not using is_junction_base to speed up simulation. It also catches PortSlices not just Ports
+            try:
+                new_sim_value = value.sim_value
+                needs_adapt = False
+            except AttributeError:
+                new_sim_value = value
+                needs_adapt = True
 
         xnet_source = self._xnet.get_source()
+        if xnet_source is self and when is None:
+            # Most of the time, gates compute the value that their output already has. The simulator ignores these assignments, so
+            # save the time to get there. If there's already a change scheduled for this net, we still need to overwrite that.
+            sim_state = self._xnet.sim_state
+            current_value = sim_state.value
+            is_same = new_sim_value is current_value or (
+                isinstance(new_sim_value, NetValue) and isinstance(current_value, NetValue) and not current_value.is_different(new_sim_value)
+            )
+            if is_same and self._xnet not in sim_state.sim_context.simulator.current_event.value_changes:
+                return
+        if needs_adapt:
+            new_sim_value = adapt(value, self.get_net_type(), implicit=False, force=False, allow_memberwise_adapt=False)
+
         if xnet_source is self:
             self._xnet.sim_state.sim_context.schedule_value_change(self._xnet, new_sim_value, when)
             return
