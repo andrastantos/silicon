@@ -66,6 +66,7 @@ class SimXNetState(object):
         self.vcd_var = None # Set if the net is in the VCD file. All the names of the net share this
         self._last_changed = None
         self._last_changed_delta = None
+        self._last_edge = None # The result of get_last_edge, until the next change
         self._vcd_value_converter = None
         self.value_validator = net_type.validate_sim_value if net_type is not None else (lambda x, y: x)
 
@@ -79,11 +80,15 @@ class SimXNetState(object):
         """
         Returns the kind of the last change, no matter when that happened
         """
-        if self.previous_value == 0 and self.value == 1:
-            return EdgeType.Positive
-        if self.previous_value == 1 and self.value == 0:
-            return EdgeType.Negative
-        return EdgeType.Undefined
+        # Everything that is clocked by the same net asks for this at every clock edge
+        if self._last_edge is None:
+            if self.previous_value == 0 and self.value == 1:
+                self._last_edge = EdgeType.Positive
+            elif self.previous_value == 1 and self.value == 0:
+                self._last_edge = EdgeType.Negative
+            else:
+                self._last_edge = EdgeType.Undefined
+        return self._last_edge
 
     def get_edge_listeners(self, edge: EdgeType) -> Set[Generator]:
         return self.edge_listeners.setdefault(edge, set())
@@ -109,6 +114,7 @@ class SimXNetState(object):
             if self._last_changed != now:
                 self.previous_value = self.value
             self.value = new_value
+            self._last_edge = None
             self._last_changed = now
             self._last_changed_delta = delta
             self.record_change(now)

@@ -787,6 +787,16 @@ class GenericReg(GenericModule):
                 else:
                     out_member <<= candidates[0]
 
+        def load():
+            for out_member, in_member, out_state, in_state in member_states:
+                if in_state.is_edge():
+                    out_member <<= None
+                    continue
+                # Registers often keep their value. The object is usually the same in that case, because it was loaded from
+                # the same net. If it's not, there's no harm in assigning it: the simulator ignores that.
+                if in_state.value is not out_state.value:
+                    out_member <<= in_member
+
         has_reset = self.reset_port.has_driver()
         has_async_reset = not self.sync_reset and has_reset
         has_clk_en = self.clock_en.has_driver()
@@ -796,6 +806,14 @@ class GenericReg(GenericModule):
             wait_for = (self.reset_port, clock_edge)
         else:
             wait_for = (clock_edge, )
+        # Registers run a lot, but none of these can change during simulation
+        clock_state = self.clock_port._xnet.sim_state
+        reset_state = self.reset_port._xnet.sim_state if has_reset else None
+        enable_state = self.clock_en._xnet.sim_state if has_clk_en else None
+        member_states = tuple(
+            (out_member, in_member, out_member._xnet.sim_state, in_member._xnet.sim_state)
+            for out_member, in_member in zip(members_of(self.output_port), members_of(self.input_port))
+        )
         if self.reset_value_port.has_driver():
             # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
             # two rounds for the logic that provides the reset value to settle.
@@ -805,32 +823,19 @@ class GenericReg(GenericModule):
         while True:
             yield wait_for
             # Test for rising edge on clock
-            if has_async_reset and self.reset_port.sim_value == 1:
+            if has_async_reset and reset_state.value == 1:
                 reset()
             else:
-                edge_type = self.clock_port.get_sim_edge()
-                if edge_type == self.clk_edge:
-                    if has_reset and self.reset_port.sim_value == 1:
+                edge_type = clock_state.get_last_edge() if clock_state.is_edge() else EdgeType.NoEdge
+                if edge_type is self.clk_edge:
+                    if has_reset and reset_state.value == 1:
                         # This branch is never taken for async reset
                         reset()
-                    elif (has_reset and _is_unknown(self.reset_port.sim_value)) or (has_clk_en and _is_unknown(self.clock_en.sim_value)):
+                    elif (has_reset and _is_unknown(reset_state.value)) or (has_clk_en and _is_unknown(enable_state.value)):
                         update_unknown()
-                    else:
-                        if not has_clk_en or self.clock_en.sim_value == 1:
-                            if self.output_port.is_composite():
-                                out_members = self.output_port.get_leaf_member_junctions()
-                                in_members = self.input_port.get_leaf_member_junctions()
-                                for out_member, in_member in zip(out_members, in_members):
-                                    if in_member.get_sim_edge() != EdgeType.NoEdge:
-                                        out_member <<= None
-                                    else:
-                                        out_member <<= in_member
-                            else:
-                                if self.input_port.get_sim_edge() != EdgeType.NoEdge:
-                                    self.output_port <<= None
-                                else:
-                                    self.output_port <<= self.input_port
-                elif edge_type == EdgeType.Undefined:
+                    elif not has_clk_en or enable_state.value == 1:
+                        load()
+                elif edge_type is EdgeType.Undefined:
                     self.output_port <<= None
 
 class PosReg(GenericReg):
