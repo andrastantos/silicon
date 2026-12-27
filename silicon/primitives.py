@@ -6,7 +6,7 @@ from .exceptions import FixmeException, SyntaxErrorException, SimulationExceptio
 from collections import OrderedDict
 from .utils import ScopedAttr, get_common_net_type, adjust_precision
 from .number import NumberMeta, logic, is_number
-from .utils import TSimEvent, EdgeTrigger, is_module
+from .utils import TSimEvent, EdgeTrigger, is_module, is_junction
 from .sil_enum import is_enum
 from .gates import get_operand_expression, restore_operand_sign, _is_signed
 
@@ -606,6 +606,9 @@ def _check_reset_value(module: Module) -> None:
             "If you only need an initial value and no reset, connect the reset port to constant 0."
         )
 
+def _is_unknown(sim_value: Any) -> bool:
+    return sim_value is None or getattr(sim_value, "value", sim_value) is None
+
 class GenericReg(GenericModule):
     output_port = Output()
     input_port = Input()
@@ -721,6 +724,35 @@ class GenericReg(GenericModule):
                 else:
                     self.output_port <<= self.output_port.get_net_type().get_default_sim_value()
 
+        def members_of(port: Junction) -> Tuple[Junction, ...]:
+            return tuple(port.get_leaf_member_junctions()) if port.is_composite() else (port, )
+
+        def update_unknown():
+            # Either the reset or the enable is X, so we don't know which of these values gets loaded. The generated RTL
+            # is a series of ?: operators: the result is X, unless all possible values are the same.
+            reset = self.reset_port.sim_value if has_reset else 0
+            enable = self.clock_en.sim_value if has_clk_en else 1
+            out_members = members_of(self.output_port)
+            in_members = members_of(self.input_port)
+            if not _is_unknown(reset):
+                reset_members = (None, ) * len(out_members)
+            elif self.reset_value_port.has_driver():
+                reset_members = members_of(self.reset_value_port)
+            else:
+                reset_members = tuple(member.get_net_type().get_default_sim_value() for member in out_members)
+            for out_member, in_member, reset_member in zip(out_members, in_members, reset_members):
+                candidates = []
+                if _is_unknown(reset):
+                    candidates.append(reset_member.sim_value if is_junction(reset_member) else reset_member)
+                if _is_unknown(enable) or enable == 1:
+                    candidates.append(None if in_member.get_sim_edge() != EdgeType.NoEdge else in_member.sim_value)
+                if _is_unknown(enable) or enable != 1:
+                    candidates.append(out_member.sim_value)
+                if any(_is_unknown(candidate) or candidate != candidates[0] for candidate in candidates):
+                    out_member <<= None
+                else:
+                    out_member <<= candidates[0]
+
         has_reset = self.reset_port.has_driver()
         has_async_reset = not self.sync_reset and has_reset
         has_clk_en = self.clock_en.has_driver()
@@ -747,6 +779,8 @@ class GenericReg(GenericModule):
                     if has_reset and self.reset_port.sim_value == 1:
                         # This branch is never taken for async reset
                         reset()
+                    elif (has_reset and _is_unknown(self.reset_port.sim_value)) or (has_clk_en and _is_unknown(self.clock_en.sim_value)):
+                        update_unknown()
                     else:
                         if not has_clk_en or self.clock_en.sim_value == 1:
                             if self.output_port.is_composite():

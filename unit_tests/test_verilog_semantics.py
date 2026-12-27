@@ -943,6 +943,63 @@ def test_memory_same_address(registered_input: bool):
     assert results[1:] == ([(20, 20), (30, 30)] if registered_input else [(10, 10), (20, 20)])
 
 
+@requires_iverilog
+@pytest.mark.parametrize("has_reset_value", (False, True))
+@pytest.mark.parametrize("ports", ("reset", "enable", "both"))
+@pytest.mark.parametrize("kind", ("number", "struct"))
+def test_register_unknown_controls(kind: str, ports: str, has_reset_value: bool):
+    """
+    If the reset or the enable of a register is X at the clock edge, the result is X as well, unless every value that
+    could be loaded is the same.
+    """
+    has_reset, has_enable = ports != "enable", ports != "reset"
+    if has_reset_value and not has_reset:
+        pytest.skip("There's no reset value without a reset")
+    inputs = {"clk": logic, "a": U(7)}
+    if has_reset: inputs["rst"] = logic
+    if has_enable: inputs["en"] = logic
+    if has_reset_value: inputs["v"] = U(7)
+
+    def body(s):
+        def cast(value):
+            return value if kind == "number" else explicit_adapt(value, InnerStruct)
+        controls = {}
+        if has_reset: controls["reset_port"] = s.rst
+        if has_enable: controls["clock_en"] = s.en
+        if has_reset_value: controls["reset_value_port"] = cast(s.v)
+        q = Wire(U(7) if kind == "number" else InnerStruct)
+        q <<= Reg(cast(s.a), clock_port=s.clk, **controls)
+        if kind == "number":
+            s.o <<= q
+            s.p <<= q
+        else:
+            s.o <<= q.f[:]
+            s.p <<= q.s[:]
+
+    rnd = random.Random(1)
+    vectors = []
+    # Few values, so that the possible results are often the same. In 0 and 8, 's' is the same for the struct
+    values = (0, 8, 90)
+    for idx in range(200):
+        step = {"clk": 0, "a": rnd.choice(values)}
+        if has_reset: step["rst"] = 1 if idx == 0 else rnd.choice((None, None, 0, 0, 1))
+        if has_enable: step["en"] = 1 if idx == 0 else rnd.choice((None, 0, 1, 1))
+        if has_reset_value: step["v"] = rnd.choice(values)
+        vectors += [step, {**step, "clk": 1}]
+    name = f"register_unknown_controls_{kind}_{ports}_{has_reset_value}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", "p"), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
+    # Verilog decides bit by bit if the result is X, Silicon for the whole value. The harness converts both to None
+    assert silicon_results[1:] == verilog_results[1:]
+    after_edge = [row["o"] for row in silicon_results[1::2]]
+    assert after_edge.count(None) > 10
+    # A known result in spite of an unknown control
+    assert any(o is not None and None in step.values() for o, step in zip(after_edge, vectors[1::2]))
+
+
 if __name__ == "__main__":
     for case_name in CASES:
         test_verilog_matches_simulation(case_name)
