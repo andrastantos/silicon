@@ -51,13 +51,13 @@ class Build:
         return netlist
 
     @staticmethod
-    def simulation(top_class: Callable, vcd_filename: str = None, *, add_unnamed_scopes: bool = False):
+    def simulation(top_class: Callable, vcd_filename: str = None, *, add_unnamed_scopes: bool = False, compiled: bool = True):
         if vcd_filename is None:
             vcd_filename = top_class.__name__.lower()
         Build.clear()
         with Netlist().elaborate() as netlist:
             top = top_class()
-        netlist.simulate(vcd_filename, add_unnamed_scopes=add_unnamed_scopes)
+        netlist.simulate(vcd_filename, add_unnamed_scopes=add_unnamed_scopes, compiled=compiled)
 
     @staticmethod
     def clear():

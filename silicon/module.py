@@ -283,6 +283,47 @@ class Module(object):
         Apart from primitives, most test-bench modules will implement this method to drive stimulus and test resposnes.
         """
         pass
+    sim_expressions_describe = ("simulate", )
+    """
+    The methods that 'get_sim_expressions' is an alternative of. If a sub-class overrides any of these, but not 'get_sim_expressions',
+    the inherited expressions are not used.
+    """
+
+    def get_sim_expressions(self, value_of: Callable[['Junction'], str]) -> Dict['Junction', str]:
+        """
+        Combinational modules can implement this to make their simulation faster.
+
+        Returns the value of each output as a Python expression. For instance:
+
+            def get_sim_expressions(self, value_of):
+                a, b = value_of(self.a), value_of(self.b)
+                return {
+                    self.sum: f"{a} ^ {b}",
+                    self.carry: f"{a} & {b}",
+                }
+
+        'value_of' returns the text that stands for the value of an input in the expressions.
+
+        Either all outputs must be listed, or none of them: if the result is empty, the 'simulate' method is used.
+
+        The expressions are evaluated every time any of these inputs change. All values are integers: for enums, that's their numeric
+        value. If any of the inputs that an expression uses is X, 'get_unknown_sim_value' is called for that output instead. The result
+        of an expression can be None for X.
+
+        They're not used if the module has fractional or composite ports: the 'simulate' method is needed for these. Other modules
+        don't need a 'simulate' method. If they have one, it must give the same results.
+        """
+        return {}
+
+    def get_unknown_sim_value(self, output: 'Junction') -> Any:
+        """
+        Returns the value of an output, if any of the inputs that its expression uses is X. See 'get_sim_expressions'.
+        Use the 'sim_value' of the inputs to compute it.
+
+        The default is that the output is X as well.
+        """
+        return None
+
     def is_combinational(self) -> bool:
         """
         Returns True if the module is purely combinational, False otherwise

@@ -785,10 +785,17 @@ class Netlist(object):
         end_time: Optional[int] = None,
         timescale='1ns',
         signal_pattern: str = ".",
-        add_unnamed_scopes: bool = False
+        add_unnamed_scopes: bool = False,
+        compiled: bool = True
     ) -> int:
+        """
+        Simulates the netlist.
+
+        If 'compiled' is set, modules that have a 'get_sim_expressions' method are simulated by a function that is generated from that.
+        This is a lot faster than their 'simulate' method, with the same results. Turn it off to debug the 'simulate' method of such modules.
+        """
         from .simulator import Simulator
-        with Simulator(self, str(vcd_file_name), timescale) as context:
+        with Simulator(self, str(vcd_file_name), timescale, compiled) as context:
             context.dump_signals(signal_pattern=signal_pattern, add_unnamed_scopes=add_unnamed_scopes)
             return context.simulate(end_time)
 
