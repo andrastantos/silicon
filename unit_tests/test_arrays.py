@@ -68,6 +68,114 @@ def test_array_of_struct_sub_instance():
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
 
+def test_array_element_assign_sim():
+    """Elements are assigned through their index, with elements that are numbers, structs and arrays"""
+    size = 12 # More than 10: element_10 must not be taken for element_2
+    class inner(Module):
+        in1 = Input(Array(Unsigned(8), 2))
+        out_port = Output(Unsigned(8))
+        def body(self):
+            self.out_port <<= self.in1.element_0 ^ self.in1.element_1
+
+    class top(Module):
+        in1 = Input(Unsigned(8))
+        pixel = Input(_ArrPixel)
+        pair = Input(Array(Unsigned(8), 2))
+        numbers = Output(Array(Unsigned(8), size))
+        bits = Output(Array(Unsigned(8), 2))
+        pixels = Output(Array(_ArrPixel, 2))
+        nested = Output(Array(Array(Unsigned(8), 2), 2))
+        ranges = Output(Array(Unsigned(8), 5))
+        late = Output()
+        inner_out = Output(Unsigned(8))
+
+        def body(self):
+            for idx in range(size):
+                self.numbers[idx] <<= self.in1 ^ idx
+            self.bits[0][7:4] <<= self.in1[3:0]
+            self.bits[0][3:0] <<= self.in1[7:4]
+            self.bits[1] <<= 42
+            self.pixels[1] <<= self.pixel
+            untyped = Wire() # Gets its type after it's used
+            self.pixels[0] <<= untyped
+            untyped <<= self.pixel
+            self.nested[0] <<= self.pair
+            self.nested[1][0] <<= self.in1
+            self.nested[1][1] <<= self.pair.element_0
+            self.ranges[2:1] <<= self.pair
+            self.ranges[4:3][1] <<= self.in1
+            self.ranges[4:3][0] <<= 3
+            self.ranges[0] <<= 0
+            self.late[0] <<= self.in1
+            self.late[1] <<= 1
+            self.late.set_net_type(Array(Unsigned(8), 2))
+            self.u = inner()
+            self.u.in1[1] <<= 1
+            self.u.in1[0] <<= self.in1
+            self.inner_out <<= self.u.out_port
+
+        def simulate(self) -> TSimEvent:
+            def values(array):
+                return [member.sim_value for member, _ in array.get_member_junctions().values()]
+            for value in (0xa5, 0x3c):
+                self.in1 <<= value
+                self.pixel.valid <<= value & 1
+                self.pixel.value <<= value & 7
+                self.pair <<= (value + 1, value + 2)
+                yield 10
+                assert values(self.numbers) == [value ^ idx for idx in range(size)]
+                assert values(self.bits) == [value >> 4 | (value & 15) << 4, 42]
+                for pixel, _ in self.pixels.get_member_junctions().values():
+                    assert (pixel.valid.sim_value, pixel.value.sim_value) == (value & 1, value & 7)
+                assert values(self.nested.element_0) == [value + 1, value + 2]
+                assert values(self.nested.element_1) == [value, value + 1]
+                assert values(self.ranges) == [0, value + 1, value + 2, 3, value]
+                assert values(self.late) == [value, 1]
+                assert self.inner_out.sim_value == value ^ 1
+
+    test.simulation(top, "test_array_element_assign_sim")
+
+
+def _assign_out_of_range(self): self.out_port[4] <<= self.in1
+def _assign_negative(self): self.out_port[-1] <<= self.in1
+def _assign_element_twice(self):
+    self.out_port[1] <<= self.in1
+    self.out_port[1] <<= self.in1
+def _assign_index_and_member(self):
+    self.out_port.element_1 <<= self.in1
+    self.out_port[1] <<= self.in1
+def _assign_array_then_element(self):
+    self.out_port <<= self.in_array
+    self.out_port[1] <<= self.in1
+def _assign_element_then_array(self):
+    self.out_port[1] <<= self.in1
+    self.out_port <<= self.in_array
+def _assign_range_size(self): self.out_port[2:0] <<= self.in_array
+def _assign_range_number(self): self.out_port[2:0] <<= self.in1
+def _assign_struct_index(self): self.out_struct[0] <<= self.in1
+
+@pytest.mark.parametrize("body, message", (
+    (_assign_out_of_range, "Slice [4] is out of bounds for an Array of 4 elements"),
+    (_assign_negative, "Slice [-1] is out of bounds for an Array of 4 elements"),
+    (_assign_element_twice, "is already bound to"),
+    (_assign_index_and_member, "is already bound to"),
+    (_assign_array_then_element, "both partial and full assignment"),
+    (_assign_element_then_array, "is already bound to"),
+    (_assign_range_size, "Only an Array of 3 elements can be assigned to this slice"),
+    (_assign_range_number, "Only an Array of 3 elements can be assigned to this slice"),
+    (_assign_struct_index, "can't be assigned through an index"),
+), ids=lambda param: param.__name__ if callable(param) else "")
+def test_invalid_array_element_assign(body, message):
+    """None of these should be silently ignored"""
+    top = type("top", (Module, ), {
+        "in1": Input(Unsigned(8)), "in_array": Input(MyArray), "out_port": Output(MyArray), "out_struct": Output(_ArrPixel), "body": body
+    })
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(error.value).split())
+
+
 if __name__ == "__main__":
     test_array_assign()
     #test_array_slice1()

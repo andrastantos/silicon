@@ -136,6 +136,15 @@ class Composite(NetType):
         super().setup_junction(junction)
 
     @classmethod
+    def resolve_partial_source(cls, junction: 'Junction', key_chain: Sequence[Tuple[Any, KeyKind]], source: 'Junction') -> Sequence[Tuple['Junction', Sequence[Tuple[Any, KeyKind]], 'Junction']]:
+        """
+        Finds the members of 'junction' that a partial assignment, such as 'junction[3][2:0] <<= source' drives.
+
+        Returns these members, each with the remaining keys (that is, the part of the member that's driven, if not all of it) and its source.
+        """
+        raise SyntaxErrorException(f"{junction} can't be assigned through an index: only Arrays and Numbers can")
+
+    @classmethod
     def get_unconnected_sim_value(cls) -> Any:
         assert False, "Simulation should never enquire about unconnected values of Composites"
 
@@ -602,6 +611,24 @@ class _ArrayType(Composite, support_reverse=False):
             return _ArrayType.Accessor.static_sim(junction, _ArrayType.Key(key))
         else:
             return Number.Accessor(slice=key, array=cls)(junction)
+
+    @classmethod
+    def resolve_partial_source(cls, junction: Junction, key_chain: Sequence[Tuple[Any, KeyKind]], source: Junction) -> Sequence[Tuple[Junction, Sequence[Tuple[Any, KeyKind]], Junction]]:
+        elements = tuple(element for element, _ in junction.get_member_junctions().values())
+        for idx, (raw_key, _) in enumerate(key_chain):
+            # The elements are numbered the same way as the bits of a number that has one bit for each of them
+            key = cls.Key(raw_key, Unsigned(len(elements)))
+            if key.end < 0 or key.start >= len(elements):
+                slice_str = f"[{key.start}]" if key.start == key.end else f"[{key.start}:{key.end}]"
+                raise SyntaxErrorException(f"Slice {slice_str} is out of bounds for an Array of {len(elements)} elements in assignment to {junction}")
+            elements = elements[key.end:key.start + 1]
+            if len(elements) == 1:
+                return ((elements[0], key_chain[idx + 1:], source), )
+        # We have a range of elements: these need an array of the same size
+        source_type = source.get_net_type()
+        if not (is_net_type(source_type) and issubclass(source_type, _ArrayType) and source_type.size == len(elements)):
+            raise SyntaxErrorException(f"Only an Array of {len(elements)} elements can be assigned to this slice of {junction}. {source} is not one, or its type is not known yet")
+        return tuple((element, (), source_element) for element, (source_element, _) in zip(elements, source.get_member_junctions().values()))
 
     @classmethod
     def set_member_access(cls, key: Any, value: Any, junction: Junction) -> None:

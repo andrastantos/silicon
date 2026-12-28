@@ -154,6 +154,20 @@ def _(s): s.o <<= explicit_adapt(NestedPassThrough(NestedStruct)(explicit_adapt(
 @case("nested_struct_untyped", {"a": U(NESTED_BITS)})
 def _(s): s.o <<= explicit_adapt(UntypedPassThrough()(explicit_adapt(s.a, NestedStruct)), U(NESTED_BITS))
 
+# Arrays that are assigned one element at a time
+@case("array_element_assign", {"a": U(4), "b": U(8), "c": U(7)}, ("o", "p"))
+def _(s):
+    s.numbers = Wire(Array(U(8), 3))
+    s.numbers[2] <<= s.a + 1
+    s.numbers[0][3:0] <<= s.b[7:4]
+    s.numbers[0][7:4] <<= s.a
+    s.numbers[1] <<= s.b
+    s.o <<= concat(s.numbers.element_2, s.numbers.element_1, s.numbers.element_0)
+    s.structs = Wire(Array(InnerStruct, 2))
+    s.structs[1] <<= explicit_adapt(s.c, InnerStruct)
+    s.structs[0] <<= s.structs.element_1
+    s.p <<= concat(explicit_adapt(s.structs.element_1, U(7)), explicit_adapt(s.structs.element_0, U(7)))
+
 # Constants at the edge of their range and positive ones of signed types
 @case("constant_most_negative", {"a": S(6)}, ("o", "p", "q", "r"))
 def _(s):

@@ -535,8 +535,31 @@ class Junction(JunctionBase):
         for member_junction, _ in self.get_member_junctions().values():
             member_junction.set_parent_module(parent_module)
 
+    def _distribute_partial_sources(self) -> None:
+        """
+        Partial assignments to a composite are assignments to (parts of) its members: hand them over to those.
+        """
+        partial_sources = tuple(self._partial_sources)
+        if all(key_chain is None for key_chain, _ in partial_sources):
+            return
+        # Make sure we don't have both full and partial assignments to the same junction
+        if self.has_source(allow_partials=False):
+            raise SyntaxErrorException(f"You can't have both partial and full assignment to junction '{self}'")
+        for _, source_edge in partial_sources:
+            source_edge.far_end._sinks.pop(self, None) # The same source can drive several members
+        self._partial_sources.clear()
+        for key_chain, source_edge in partial_sources:
+            for member, member_key_chain, source in self.get_net_type().resolve_partial_source(self, key_chain, source_edge.far_end):
+                if len(member_key_chain) > 0:
+                    member.set_partial_source(member_key_chain, source, source_edge.scope)
+                elif member.has_source():
+                    raise SyntaxErrorException(f"{member} is already bound to {', '.join((str(src.far_end) for _, src in member._partial_sources))}.")
+                else:
+                    member.set_source(source, source_edge.scope)
+
     def resolve_multiple_sources(self, scope) -> None:
         if self.is_composite():
+            self._distribute_partial_sources()
             for member, _ in self.get_member_junctions().values():
                 member.resolve_multiple_sources(scope)
         else:
@@ -626,7 +649,7 @@ class Junction(JunctionBase):
         # If called on an untyped port or on an edge with not yet resolved type incompatibilities, bail out
         if not self.is_specialized():
             return
-        if not self.has_source():
+        if not self.has_source(allow_partials=False):
             return
         source = self.get_source()
         assert source is not None
