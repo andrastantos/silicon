@@ -274,6 +274,66 @@ def test_zero_delay_fifo_contract():
         _rv_contract_sim(f"{inspect.currentframe().f_code.co_name}_{depth}", lambda i: ZeroDelayFifo(depth)(i), max_held=depth, zero_latency=True)
 
 
+@pytest.mark.parametrize("depth", (1, 2, 5))
+@pytest.mark.parametrize("fifo_class", (Fifo, ZeroDelayFifo))
+def test_fifo_clear(fifo_class, depth: int):
+    """
+    Nothing that was in the FIFO is left after a clear, and it works normally from then on
+    """
+    class Data(ReadyValid):
+        data = Unsigned(8)
+
+    received = []
+
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        clear = Input(logic)
+        i = Input(Data)
+        o = Output(Data)
+
+        def body(self):
+            self.dut = fifo_class(depth)
+            self.dut.input_port <<= self.i
+            self.dut.clear <<= self.clear
+            self.o <<= self.dut.output_port
+
+        def simulate(self) -> TSimEvent:
+            def cycle(*, data: Optional[int] = None, ready: int = 0, clear: int = 0, reset: int = 0):
+                self.i.valid <<= data is not None
+                self.i.data <<= data
+                self.o.ready <<= ready
+                self.clear <<= clear
+                self.rst <<= reset
+                yield 5
+                if ready and self.o.valid.sim_value:
+                    received.append(self.o.data.sim_value)
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+            self.clk <<= 0
+            yield from cycle(reset=1)
+            for stored in range(1, depth + 1):
+                for idx in range(stored):
+                    yield from cycle(data=100 + idx)
+                assert self.o.valid.sim_value == 1
+                yield from cycle(clear=1)
+                yield 1
+                assert self.o.valid.sim_value == 0
+                assert self.i.ready.sim_value == 1
+                for idx in range(depth):
+                    yield from cycle(data=stored * 10 + idx)
+                for _ in range(depth + 1):
+                    yield from cycle(ready=1)
+                assert received == [stored * 10 + idx for idx in range(depth)]
+                received.clear()
+            received.append("done")
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert received == ["done"]
+
 def test_fifo(mode: str = "rtl"):
     class top(Module):
         in1 = Input(RvData)

@@ -168,7 +168,10 @@ class Fifo(GenericModule):
         if self.depth == 0:
             self.output_port <<= self.input_port
         elif self.depth == 1:
-            self.output_port <<= ForwardBuf(self.input_port)
+            forward_buf = ForwardBuf()
+            forward_buf.input_port <<= self.input_port
+            forward_buf.clear <<= self.clear
+            self.output_port <<= forward_buf.output_port
         else:
             full = Wire(logic)
             empty = Wire(logic)
