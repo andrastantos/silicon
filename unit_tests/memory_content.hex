@@ -1,0 +1,4 @@
+// Initial content of a memory for test_verilog_semantics.py: 16-bit words, from which address 5 is missing
+0201 0403
+@3 0807 a9b8 @6 1ff
+ffee /* the last one */

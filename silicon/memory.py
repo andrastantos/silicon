@@ -368,11 +368,15 @@ class _BasicMemory(GenericModule):
         content_depth = 0
         for port in self.mem_ports:
             content_depth = max(content_depth, port.mem_size_in_bits//content_width)
-        content = init_mem(
-            self.init_content,
-            content_width,
-            content_depth
-        )
+        if isinstance(self.init_content, str):
+            # The generated code loads text files with $readmemh, so the values in it are as wide as the widest port
+            ratio = max(port.width for port in self.mem_ports) // content_width
+            content = {}
+            for addr, value in init_mem(self.init_content, content_width * ratio, content_depth // ratio).items():
+                for idx in range(ratio):
+                    content[addr * ratio + idx] = value >> (idx * content_width) if value is not None else None # read_mem drops the upper bits
+        else:
+            content = init_mem(self.init_content, content_width, content_depth)
 
 
         def read_mem(addr: int, data_width: int) -> int:

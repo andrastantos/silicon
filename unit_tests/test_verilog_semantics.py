@@ -432,6 +432,22 @@ def _(s):
     s.q <<= nor_gate(s.a >> 2, s.b >> 2) + s.b
     s.r <<= U(8)(~(s.a >> 2))
 
+# Memories with ports of different widths. The words in a text file are as wide as the widest port, in a binary they are contiguous.
+def read_mixed_width_memory(s, init_content):
+    def port(prefix, addr_bits, data_bits):
+        return MemoryPortConfig(addr_type=U(addr_bits), data_type=U(data_bits), registered_input=False, registered_output=False, prefix=prefix)
+    memory = Memory(MemoryConfig((port("wide", 3, 16), port("narrow", 5, 4)), init_content=init_content))
+    memory.wide_clk <<= 0 # Not used: nothing is written and nothing is registered
+    memory.narrow_clk <<= 0
+    memory.wide_addr <<= s.a
+    memory.narrow_addr <<= s.b
+    s.o <<= memory.wide_data_out
+    s.p <<= memory.narrow_data_out
+@case("memory_mixed_width_text", {"a": U(3), "b": U(5)}, ("o", "p"))
+def _(s): read_mixed_width_memory(s, str(Path(__file__).parent / "memory_content.hex"))
+@case("memory_mixed_width_binary", {"a": U(3), "b": U(5)}, ("o", "p"))
+def _(s): read_mixed_width_memory(s, bytes(range(1, 256, 17))[:16])
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c
