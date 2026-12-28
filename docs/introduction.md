@@ -159,6 +159,8 @@ This is very similar to the way we generated RTL above. There is an even easier 
 si.Build.simulation(FullAdder_tb, "full_adder.vcd")
 ```
 
+Both of these save the waveform of the simulation into a VCD file. If you don't need that, use `False` instead of the file name: the simulation runs faster that way.
+
 We get the following output:
 
 ```

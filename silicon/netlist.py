@@ -1,4 +1,4 @@
-from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator
+from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
 import typing
 from .ordered_set import OrderedSet
 from collections import OrderedDict
@@ -780,7 +780,7 @@ class Netlist(object):
 
     def simulate(
         self,
-        vcd_file_name: Union[Path,str],
+        vcd_file_name: Union[Path, str, Literal[False]],
         *,
         end_time: Optional[int] = None,
         timescale='1ns',
@@ -791,11 +791,14 @@ class Netlist(object):
         """
         Simulates the netlist.
 
+        The waveform of all named nets that match 'signal_pattern' is saved into 'vcd_file_name'. If that is False, no waveform is saved,
+        which makes the simulation faster.
+
         If 'compiled' is set, modules that have a 'get_sim_expressions' method are simulated by a function that is generated from that.
         This is a lot faster than their 'simulate' method, with the same results. Turn it off to debug the 'simulate' method of such modules.
         """
         from .simulator import Simulator
-        with Simulator(self, str(vcd_file_name), timescale, compiled) as context:
+        with Simulator(self, str(vcd_file_name) if vcd_file_name is not False else False, timescale, compiled) as context:
             context.dump_signals(signal_pattern=signal_pattern, add_unnamed_scopes=add_unnamed_scopes)
             return context.simulate(end_time)
 

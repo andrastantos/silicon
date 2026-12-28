@@ -1,4 +1,4 @@
-from typing import Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Sequence
+from typing import Literal, Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Sequence
 from .module import Module
 from vcd import VCDWriter
 from .netlist import Netlist, XNet
@@ -353,11 +353,11 @@ class Simulator(object):
             assert len(self.generators) == 0
 
     class SimulatorContext(object):
-        def __init__(self, simulator: 'Simulator', vcd_stream: IO, timescale: str):
+        def __init__(self, simulator: 'Simulator', vcd_stream: Optional[IO], timescale: str):
             from .utils import FQN_DELIMITER
 
             self.simulator = simulator
-            self.vcd_writer = VCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER)
+            self.vcd_writer = VCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER) if vcd_stream is not None else None
             self.netlist = simulator.netlist # Cache the netlist object
             self._last_now = None
             self._delta = 0
@@ -457,7 +457,8 @@ class Simulator(object):
             return merged
 
         def dump_signals(self, signal_pattern: str = ".", add_unnamed_scopes: bool = False) -> None:
-            from .utils import FQN_DELIMITER
+            if self.vcd_writer is None:
+                return
             from re import compile
             filter = compile(signal_pattern)
             for xnet in self.simulator.netlist.xnets:
@@ -538,11 +539,11 @@ class Simulator(object):
                 # All value changes are already recorded. What's missing is the end of the simulation, if nothing changed at that time.
                 self.vcd_writer.close(self.now)
 
-    def __init__(self, netlist: Netlist, vcd_file: Union[IO,str], timescale='1ns', compiled: bool = True):
+    def __init__(self, netlist: Netlist, vcd_file: Union[IO, str, Path, Literal[False]], timescale='1ns', compiled: bool = True):
         self.timeline: List['Simulator.Event'] = []
         self.current_event: Optional[Simulator.Event] = None
 
-        self.vcd_file = vcd_file
+        self.vcd_file = vcd_file if vcd_file is not False else None # No waveform
         self.timescale = timescale
         self.compiled = compiled # See sim_compiler.py
         self.context = None
