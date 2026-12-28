@@ -1060,6 +1060,48 @@ def test_cdc_reg(reset_value):
     assert silicon_results[2:] == verilog_results[2:]
     assert len({row["o"] for row in silicon_results[2:]}) == 16
 
+@requires_iverilog
+@pytest.mark.parametrize("directions", (("increment", ), ("decrement", ), ("increment", "decrement")))
+@pytest.mark.parametrize("length", (1, 2, 5))
+def test_cdc_counter(length, directions):
+    def body(s):
+        counter = CdcCounter(length)
+        counter.input_clock_port <<= s.clk_a
+        counter.input_reset_port <<= s.rst
+        counter.output_clock_port <<= s.clk_b
+        counter.output_reset_port <<= s.rst
+        for direction in directions:
+            port = getattr(counter, direction)
+            port <<= getattr(s, direction)
+        s.input_count <<= counter.input_count
+        s.next_input_count <<= counter.next_input_count
+        s.output_count <<= counter.output_count
+    inputs = {"clk_a": logic, "clk_b": logic, "rst": logic, **{direction: logic for direction in directions}}
+    outputs = ("input_count", "next_input_count", "output_count")
+    rnd = random.Random(1)
+    values = {name: 0 for name in inputs}
+    values["rst"] = 1
+    vectors = [dict(values)]
+    for idx in range(600):
+        # The clocks change one at a time in a random order, and everything else in between
+        clock = ("clk_a", "clk_b")[idx % 2] if idx < 12 else rnd.choice(("clk_a", "clk_b"))
+        values[clock] ^= 1
+        vectors.append(dict(values))
+        if idx >= 12:
+            values["rst"] = 0
+            values.update({direction: int(rnd.random() < 0.7) for direction in directions})
+            vectors.append(dict(values))
+    name = f"cdc_counter_{length}_{'_'.join(directions)}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results[12:] == verilog_results[12:]
+    for output in outputs:
+        values = {row[output] for row in silicon_results[12:]}
+        assert None not in values and len(values) > 1
+
 class FifoData(ReadyValid):
     data = U(8)
 
