@@ -1104,6 +1104,54 @@ def test_stream_fork_and_monitor():
 
     test.simulation(top, "test_stream_fork_and_monitor")
 
+def _simulate_assignment(net_type, *values):
+    """
+    Assigns the values in simulation, one after the other. Returns the values of all the leaf members after that.
+    """
+    result = {}
+    class top(Module):
+        i = Input(net_type)
+        o = Output(net_type)
+        def body(self):
+            self.o <<= self.i
+        def simulate(self) -> TSimEvent:
+            for value in values:
+                self.i <<= value
+                yield 10
+            for name, (member, reverse) in self.o.get_all_member_junctions_with_names(add_self=False).items():
+                if not reverse:
+                    result["_".join(name)] = member.sim_value
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    return result
+
+@pytest.mark.parametrize("net_type, value, expected", (
+    (_Pixel, {"r": 1, "g": 2}, {"r": 1, "g": 2}),
+    (_Pixel, {"g": 2, "r": 1}, {"r": 1, "g": 2}),
+    (_Pixel, {"r": None, "g": 2}, {"r": None, "g": 2}),
+    (_Pair, {"first": {"r": 1, "g": 2}, "second": {"r": 3, "g": 4}}, {"first_r": 1, "first_g": 2, "second_r": 3, "second_g": 4}),
+    (_Pair, {"first": None, "second": {"r": 3, "g": 4}}, {"first_r": None, "first_g": None, "second_r": 3, "second_g": 4}),
+    (Array(_Pixel, 2), {"element_1": {"r": 1, "g": 2}, "element_0": {"r": 3, "g": 4}}, {"element_0_r": 3, "element_0_g": 4, "element_1_r": 1, "element_1_g": 2}),
+    (Array(_Pixel, 2), ({"r": 3, "g": 4}, {"r": 1, "g": 2}), {"element_0_r": 3, "element_0_g": 4, "element_1_r": 1, "element_1_g": 2}),
+    # The reverse members are driven from the other side
+    (_PixelStream, {"valid": 1, "data": 5}, {"valid": 1, "data": 5}),
+))
+def test_assign_dict_in_simulation(net_type, value, expected):
+    assert _simulate_assignment(net_type, value) == expected
+
+@pytest.mark.parametrize("value, message", (
+    ({"r": 1, "g": 2, "x": 3}, "Attempt to assign to nonexistent member x"),
+    ({"r": 1, "x": 3}, "Attempt to assign to nonexistent member x"),
+    ({"r": 1}, "There's no value for member g"),
+    ({}, "There's no value for members g, r"),
+    ((1, ), "Assignment to composite type should contain 2 elements. It has 1 elements"),
+))
+def test_assign_invalid_value_in_simulation(value, message):
+    with pytest.raises(SimulationException) as error:
+        _simulate_assignment(_Pixel, value)
+    assert message in " ".join(str(error.value).split())
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()

@@ -7,6 +7,7 @@ from .exceptions import SyntaxErrorException, SimulationException
 from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first, adapt, NetValue, get_sim_bits
 from .port import KeyKind
 from collections import OrderedDict
+from collections.abc import Mapping
 from enum import Enum
 
 
@@ -1046,19 +1047,24 @@ class Junction(JunctionBase):
                         raise SimulationException(f"Assignment to compound types during simulation is only supported between identical net types", self)
                     for self_member, other_member in zip(self.get_leaf_member_junctions(), other.get_leaf_member_junctions()):
                         self_member._set_sim_val(other_member)
+            elif isinstance(other, Mapping):
+                members = self.get_member_junctions()
+                for name in other.keys():
+                    if name not in members:
+                        raise SimulationException(f"Attempt to assign to nonexistent member {name}", self)
+                # Reversed members are normally driven from the other side, so these are optional
+                missing_names = tuple(name for name, (_, reversed) in members.items() if name not in other and not reversed)
+                if len(missing_names) > 0:
+                    raise SimulationException(f"There's no value for member{'s' if len(missing_names) > 1 else ''} {', '.join(missing_names)} in the assignment", self)
+                for name, value in other.items():
+                    member, _ = members[name]
+                    member <<= value
             elif is_iterable(other):
                 members = self.get_member_junctions()
                 if len(other) != len(members):
                     raise SimulationException(f"Assignment to composite type should contain {len(members)} elements. It has {len(other)} elements", self)
-                # Try it as a dict first, and if it fails, use it as a list
-                try:
-                    for name, value in other.item():
-                        if name not in members:
-                            raise SimulationException(f"Attempt to assign to nonexistent member {name}", self)
-                        members[name] <<= value
-                except AttributeError:
-                    for (member, _), value in zip(members.values(), other):
-                        member <<= value
+                for (member, _), value in zip(members.values(), other):
+                    member <<= value
             else:
                 raise SimulationException(f"Unsupported assignment to composite type simulation", self)
         else:
