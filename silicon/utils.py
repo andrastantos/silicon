@@ -1,6 +1,9 @@
 from typing import Union, Sequence, Any, Optional, Iterable, Dict, List, Callable, IO, Sequence, Tuple, Generator, Set, Iterator
 from .exceptions import SyntaxErrorException, AdaptTypeError
 from threading import RLock
+from inspect import Parameter, Signature, signature
+from types import FunctionType, MethodType
+from weakref import WeakKeyDictionary
 import sys
 
 TSimEvent = Generator[Union[int, Sequence['Port']], int, int]
@@ -356,6 +359,29 @@ def get_caller_local_junctions(frame_cnt: int = 1) -> Dict[str, 'Junction']:
     del caller_frame
     return caller_local_junctions
 
+_method_signatures: 'WeakKeyDictionary[Callable, Signature]' = WeakKeyDictionary()
+
+def _get_signature(function: Callable) -> Signature:
+    """
+    Returns the signature of 'function', good enough to bind arguments to it: annotations and the values of defaults are missing.
+
+    Getting the signature is slow, so remember it for methods. Annotations and defaults could refer to the class of the method. If
+    we kept those, that class would never be deleted.
+    """
+    is_method = isinstance(function, MethodType) and isinstance(function.__func__, FunctionType)
+    if is_method:
+        try:
+            return _method_signatures[function.__func__]
+        except KeyError:
+            pass
+    params = signature(function).parameters.values()
+    ret_val = Signature(tuple(
+        Parameter(param.name, param.kind, default=Parameter.empty if param.default is Parameter.empty else None) for param in params
+    ))
+    if is_method:
+        _method_signatures[function.__func__] = ret_val
+    return ret_val
+
 def fill_arg_names(function: Callable, args: List[Any], kwargs: Dict[str, Any]) -> Tuple:
     """
     Makes best attempt at assigning argument names to args as it applies to an invocation of function.
@@ -368,9 +394,7 @@ def fill_arg_names(function: Callable, args: List[Any], kwargs: Dict[str, Any]) 
     # mock-bind the now created invocation arguments to the signature of the function
     # and attempt to locate the ports that need a name. This might fail if 'function' itself
     # has *args or **kwargs arguments
-    from inspect import signature
-    sig = signature(function)
-    bound_args = sig.bind(*my_args, **my_kwargs).arguments
+    bound_args = _get_signature(function).bind(*my_args, **my_kwargs).arguments
     for name, arg in bound_args.items():
         if arg in my_args:
             my_kwargs[name] = arg

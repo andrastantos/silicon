@@ -273,6 +273,142 @@ def test_shared_module_body_order():
     names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
     assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_3", "Leaf_2", "Leaf_3", "Leaf"]
 
+def test_instance_with_two_names():
+    """
+    An instance with more than one name is refused at the end of elaboration, not just when RTL is generated
+    """
+    class top(Module):
+        a = Input(Unsigned(8))
+        b = Input(Unsigned(8))
+        y = Output(Unsigned(8))
+        def body(self):
+            stage = _Stage()
+            self.other_name = stage
+            stage.a <<= self.a
+            stage.b <<= self.b
+            self.y <<= stage.y
+
+    with pytest.raises(AssertionError):
+        _elaborate(top)
+
+class _Register(Module):
+    clk = ClkPort()
+    rst = RstPort()
+    d = Input(logic)
+    q = Output(logic)
+    def body(self):
+        self.q <<= Reg(self.d)
+
+class _AutoBindTop(Module):
+    clk = Input(logic)
+    d = Input(logic)
+    q = Output(logic)
+    other = Input(logic)
+    def body(self):
+        self.stage = _Register()
+        self.stage.d <<= self.d
+        self.q <<= self.stage.q
+
+def _get_reset_source(top_class):
+    _, top = _elaborate(top_class)
+    assert top.stage.clk.get_source() is top.clk
+    return top, top.stage.rst.get_source()
+
+def test_auto_bind_to_port():
+    class top(_AutoBindTop):
+        reset = Input(logic)
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.reset
+
+def test_auto_bind_to_property():
+    """
+    The reset is optional: if it isn't found, there's no error, just no reset
+    """
+    class top(_AutoBindTop):
+        @property
+        def rst(self):
+            return self.other
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.other
+
+def test_auto_bind_to_local_variable():
+    """
+    Local variables hide attributes of the same name
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        def body(self):
+            rst = self.other
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.other
+
+def test_auto_bind_name_order():
+    """
+    'rst' is before 'reset' in the list of names, so it's used, even if only 'reset' is a local variable
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        def body(self):
+            reset = self.other
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.rst
+
+def test_auto_bind_creates_no_ports():
+    """
+    Looking for something to bind to doesn't create ports on the enclosing module, and ignores things that aren't ports or wires
+    """
+    class top(_AutoBindTop):
+        rst = 5
+        def create_named_port_callback(self, name, net_type = None):
+            return Input(logic)
+
+    inst, source = _get_reset_source(top)
+    assert source is None
+    assert set(inst.get_ports().keys()) == {"clk", "d", "q", "other"}
+
+def test_names_from_attributes():
+    """
+    Instances and wires get the name of the attribute that is created for them in 'construct' or 'body'
+    """
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+
+        @property
+        def by_property(self):
+            return self._hidden
+
+        @by_property.setter
+        def by_property(self, value):
+            self._hidden = value
+
+        def construct(self):
+            self.constructed = _Stage()
+
+        def body(self):
+            self.second = _Stage()
+            self.first = _Stage()
+            self.by_property = _Stage()
+            self.my_wire = Wire(logic)
+            self.not_hardware = 42
+            self.my_wire <<= self.constructed(self.a, self.a)
+            self.y <<= self.by_property(self.first(self.second(self.my_wire, self.a), self.a), self.a)
+
+    netlist, inst = _elaborate(top)
+    names = {sub_module._impl.get_name() for sub_module in inst.get_sub_modules() if isinstance(sub_module, _Stage)}
+    assert names == {"constructed", "first", "second", "_hidden"}
+    assert "my_wire" in inst.get_wires()
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

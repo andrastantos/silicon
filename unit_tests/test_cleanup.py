@@ -105,6 +105,35 @@ def test_user_vcd_stream_stays_open(tmp_path):
             context.dump_signals()
             context.simulate()
         assert not stream.closed
+def test_module_class_is_freed():
+    """
+    The signature of 'construct' is remembered, but that shouldn't keep the class alive, even if a default value refers to it
+    """
+    def run():
+        class Generic(GenericModule):
+            a = Input(logic)
+            y = Output(logic)
+            def construct(self, kind=None):
+                self.kind = kind
+            def body(self):
+                self.y <<= self.a
+        Generic.construct.__defaults__ = (Generic, )
+
+        class Top(Module):
+            a = Input(logic)
+            y = Output(logic)
+            def body(self):
+                self.no_args = Generic()
+                self.with_arg = Generic(1)
+                self.y <<= self.no_args(self.with_arg(self.a))
+        with Netlist().elaborate():
+            top = Top()
+        assert top.no_args.kind is Generic
+        assert top.with_arg.kind == 1
+        return weakref.ref(Generic),
+
+    _assert_freed(run())
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

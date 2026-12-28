@@ -403,6 +403,59 @@ class EdgeType(Enum):
     Negative = 2
     Undefined = 3
 
+class JunctionList(list):
+    """
+    A list of junctions, where 'junction in junctions' works as expected: it looks for the junction itself.
+
+    A normal list would use '==', which creates gates (and fails) during elaboration, and compares values during simulation.
+    Slices, copies and sums of these lists work the same way.
+    NOTE: whatever creates a new container, such as list(), tuple(), sorted() or a list comprehension, still returns a normal one.
+    """
+    def __contains__(self, junction: Any) -> bool:
+        for item in self:
+            if item is junction:
+                return True
+        return False
+
+    def index(self, junction: Any, start: int = 0, stop: Optional[int] = None) -> int:
+        for idx in range(*slice(start, stop).indices(len(self))):
+            if super().__getitem__(idx) is junction:
+                return idx
+        raise ValueError("junction is not in the list")
+
+    def count(self, junction: Any) -> int:
+        return sum(1 for item in self if item is junction)
+
+    def remove(self, junction: Any) -> None:
+        del self[self.index(junction)]
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, list):
+            return NotImplemented
+        return len(self) == len(other) and all(mine is theirs for mine, theirs in zip(self, other))
+
+    def __ne__(self, other: Any) -> bool:
+        if not isinstance(other, list):
+            return NotImplemented
+        return not self == other
+
+    def __getitem__(self, key: Any) -> Any:
+        ret_val = super().__getitem__(key)
+        return JunctionList(ret_val) if isinstance(key, slice) else ret_val
+
+    def copy(self) -> 'JunctionList':
+        return JunctionList(self)
+
+    def __add__(self, other: list) -> 'JunctionList':
+        if not isinstance(other, list):
+            return NotImplemented
+        return JunctionList(super().__add__(other))
+
+    def __radd__(self, other: list) -> 'JunctionList':
+        if not isinstance(other, list):
+            return NotImplemented
+        return JunctionList(other + list(self))
+
 class Junction(JunctionBase):
     class NetEdge(object):
         def __init__(self, far_end: 'Junction', scope: 'Module'):
@@ -1083,13 +1136,12 @@ class Junction(JunctionBase):
         If 'reversed' is specified and False, only non-reversed members are returned. If specified True only reversed members are returned.
         Recursive calls deal with 'reversed' reversal as needed
         """
-        ret_val = OrderedSet()
-        if self.is_composite():
-            for member, member_reversed in self.get_member_junctions().values():
-                sub_reversed = None if reversed is None else reversed ^ member_reversed
-                ret_val |= member.get_all_member_junctions(reversed is None or member_reversed == reversed, sub_reversed)
+        ret_val = JunctionList()
+        for member, member_reversed in self._member_junctions.values():
+            sub_reversed = None if reversed is None else reversed ^ member_reversed
+            ret_val += member.get_all_member_junctions(reversed is None or member_reversed == reversed, sub_reversed)
         if add_self:
-            ret_val.add(self)
+            ret_val.append(self)
         return ret_val
 
     def get_leaf_member_junctions(self, reversed: Optional[bool] = None) -> Sequence['Junction']:
@@ -1098,7 +1150,7 @@ class Junction(JunctionBase):
 
         The order and the meaning of 'reversed' is the same as for 'get_all_member_junctions'.
         """
-        ret_val = []
+        ret_val = JunctionList()
         for member, member_reversed in self._member_junctions.values():
             sub_reversed = None if reversed is None else reversed ^ member_reversed
             if member.is_composite():
