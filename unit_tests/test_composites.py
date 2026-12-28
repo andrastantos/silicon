@@ -9,6 +9,7 @@ from typing import *
 from silicon import *
 from test_utils import *
 
+import copy
 import inspect
 import pytest
 
@@ -849,6 +850,87 @@ def test_generic_member_on_top_level(base):
         with Netlist().elaborate():
             Top()
     assert "These have no type: Top.i_a" in " ".join(str(error.value).split())
+
+
+def test_find_in_member_junctions():
+    """
+    Looking for a junction in the list of members looks for that very junction: it doesn't create gates during elaboration and
+    doesn't compare values during simulation
+    """
+    def check(pixel, other):
+        for members in (pixel.get_all_member_junctions(add_self=False), pixel.get_leaf_member_junctions()):
+            assert pixel.r in members and pixel.g in members and pixel.b in members
+            assert other not in members
+            assert pixel not in members
+            assert 0 not in members
+            assert [members.index(member) for member in (pixel.b, pixel.g, pixel.r)] == [0, 1, 2]
+            assert members.index(pixel.r, 1) == 2
+            assert members.index(pixel.r, -1) == 2
+            with pytest.raises(ValueError):
+                members.index(pixel.r, 0, 2)
+            with pytest.raises(ValueError):
+                members.index(other)
+            assert members.count(pixel.b) == 1
+            assert members.count(other) == 0
+            with pytest.raises(ValueError):
+                members.remove(other)
+            members.remove(pixel.g)
+            assert len(members) == 2 and members[0] is pixel.b and members[1] is pixel.r
+        assert pixel in pixel.get_all_member_junctions(add_self=True)
+
+        # Things made of these lists work the same way
+        members = pixel.get_leaf_member_junctions()
+        assert members[2] is pixel.r and members[-1] is pixel.r
+        extended = pixel.get_leaf_member_junctions()
+        extended += [other]
+        for new_members, has_other in (
+            (members[:], False), (members[1:], False), (members[::-1], False), (members.copy(), False), (copy.copy(members), False),
+            (members + [other], True), ([other] + members, True), (members + members, False), (extended, True)
+        ):
+            assert pixel.g in new_members and pixel.r in new_members
+            assert (other in new_members) == has_other
+        assert [id(member) for member in [other] + members] == [id(member) for member in (other, pixel.b, pixel.g, pixel.r)]
+        assert [id(member) for member in members + [other]] == [id(member) for member in (pixel.b, pixel.g, pixel.r, other)]
+        for bad in ((other, ), None):
+            with pytest.raises(TypeError):
+                members + bad
+            with pytest.raises(TypeError):
+                bad + members
+
+        assert members == members.copy() and members == [pixel.b, pixel.g, pixel.r] and [pixel.b, pixel.g, pixel.r] == members
+        assert not (members != members.copy())
+        assert members != [pixel.b, pixel.g, other] and members != members[1:]
+        assert not (members == [pixel.b, pixel.g, other])
+        assert members != (pixel.b, pixel.g, pixel.r) # Same as for a normal list
+
+    checks = []
+
+    class top(Module):
+        pixel = Input(Pixel)
+        other = Input(Unsigned(8))
+        out_port = Output(Pixel)
+        out_other = Output(Unsigned(8))
+
+        def body(self):
+            self.out_port <<= self.pixel
+            self.out_other <<= self.other
+            check(self.pixel, self.other)
+            checks.append("body")
+
+        def simulate(self):
+            # All of these have the same value
+            for port in (self.pixel.r, self.pixel.g, self.pixel.b, self.other):
+                port <<= 0
+            yield 1
+            check(self.pixel, self.other)
+            checks.append("simulate")
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    # Connecting inputs directly to outputs creates adaptors, but there should be no gates
+    assert {type(sub_module).__name__ for sub_module in inst.get_sub_modules()} == {"TrivialAdaptor"}
+    netlist.simulate(False)
+    assert checks == ["body", "simulate"]
 
 
 if __name__ == "__main__":
