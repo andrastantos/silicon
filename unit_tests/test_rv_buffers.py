@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-from random import randint, random
+from random import randint, random, Random
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
@@ -333,6 +333,115 @@ def test_fifo_clear(fifo_class, depth: int):
         top()
     netlist.simulate(False)
     assert received == ["done"]
+
+class _FifoFlagsTop(Module):
+    """
+    Base class for testing almost_full and almost_empty
+    """
+    clk = ClkPort()
+    rst = RstPort()
+    clear = Input(logic)
+    i = Input(RvData)
+    o = Output(RvData)
+
+    def create_fifo(self) -> Module: raise NotImplementedError
+
+    def body(self):
+        self.dut = self.create_fifo()
+        self.dut.input_port <<= self.i
+        self.dut.clear <<= self.clear
+        self.o <<= self.dut.output_port
+
+@pytest.mark.parametrize("flag_logic", FifoFlagLogic)
+@pytest.mark.parametrize("fifo_class", (Fifo, ZeroDelayFifo))
+@pytest.mark.parametrize("depth, almost_full, almost_empty", (
+    (2, 0, 0), (2, 1, 1), (3, 1, 1), (3, 2, 2), (4, 1, 2), (4, 3, 3), (10, 0, 0), (10, 2, 3), (10, 9, 9), (16, 4, 1), (16, 15, 15), (10, 3, None), (16, None, 3),
+))
+def test_fifo_flags(depth: int, almost_full: Optional[int], almost_empty: Optional[int], fifo_class, flag_logic):
+    """
+    Compares the FIFO with a list in every cycle, with random traffic and sometimes a clear
+    """
+    counts = set()
+
+    class top(_FifoFlagsTop):
+        def create_fifo(self):
+            return fifo_class(depth, almost_full=almost_full, almost_empty=almost_empty, flag_logic=flag_logic)
+
+        def simulate(self) -> TSimEvent:
+            rnd = Random(depth)
+            stored = []
+            self.clk <<= 0
+            self.rst <<= 1
+            self.clear <<= 0
+            self.i.valid <<= 0
+            self.o.ready <<= 0
+            yield 5
+            self.clk <<= 1
+            yield 5
+            self.clk <<= 0
+            self.rst <<= 0
+            for cycle in range(1500):
+                # Fills up, stays in the middle, then gets empty
+                valid_chance, ready_chance = ((0.9, 0.2), (0.5, 0.5), (0.2, 0.9))[(cycle // 75) % 3]
+                valid, ready, clear = rnd.random() < valid_chance, rnd.random() < ready_chance, rnd.random() < 0.01
+                data = cycle % 256
+                self.i.valid <<= valid
+                self.i.data <<= data
+                self.o.ready <<= ready
+                self.clear <<= clear
+                yield 5
+                count = len(stored)
+                counts.add(count)
+                assert self.i.ready.sim_value == (count < depth)
+                shows_input = fifo_class is ZeroDelayFifo and count == 0 and valid and not clear
+                assert self.o.valid.sim_value == (count > 0 or shows_input)
+                if self.o.valid.sim_value:
+                    assert self.o.data.sim_value == (stored[0] if count > 0 else data)
+                if almost_full is not None:
+                    assert self.dut.almost_full.sim_value == (depth - count <= almost_full)
+                if almost_empty is not None:
+                    assert self.dut.almost_empty.sim_value == (count <= almost_empty)
+                if ready and count > 0:
+                    stored.pop(0)
+                if valid and count < depth and not (shows_input and ready):
+                    stored.append(data)
+                if clear:
+                    stored.clear()
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert counts == set(range(depth + 1))
+
+def test_fifo_flags_are_optional():
+    class top(_FifoFlagsTop):
+        def create_fifo(self):
+            return Fifo(4, almost_empty=1)
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    assert "almost_empty" in inst.dut.get_ports()
+    assert "almost_full" not in inst.dut.get_ports()
+
+@pytest.mark.parametrize("args, message", (
+    ({"depth": 4, "almost_full": 4}, "Fifo almost_full must be between 0 and 3 for a depth of 4. It is 4"),
+    ({"depth": 4, "almost_empty": -1}, "Fifo almost_empty must be between 0 and 3 for a depth of 4. It is -1"),
+    ({"depth": 4, "almost_full": 1.5}, "Fifo almost_full must be an integer"),
+    ({"depth": 1, "almost_full": 0}, "Fifo almost_full is only supported if the depth is at least 2"),
+    ({"depth": 0, "almost_empty": 0}, "Fifo almost_empty is only supported if the depth is at least 2"),
+    ({"depth": 4, "almost_full": 1, "flag_logic": "counter"}, "Fifo flag_logic must be a FifoFlagLogic, not counter"),
+))
+@pytest.mark.parametrize("fifo_class", (Fifo, ZeroDelayFifo))
+def test_fifo_invalid_flags(fifo_class, args, message: str):
+    class top(_FifoFlagsTop):
+        def create_fifo(self):
+            return fifo_class(**args)
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(error.value).split())
 
 def test_fifo(mode: str = "rtl"):
     class top(Module):

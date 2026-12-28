@@ -1,12 +1,13 @@
-from typing import Any
+from typing import Any, Optional
+from enum import Enum
 from .module import Module, GenericModule
 from .rv_interface import ReadyValid
 from .port import Input, Output, Wire, Junction
 from .auto_input import ClkPort, RstPort, RstValPort
 from .primitives import Select, Reg, SelectOne
 from .exceptions import SyntaxErrorException
-from .number import Number, logic
-from .utils import increment
+from .number import Number, Unsigned, logic
+from .utils import increment, is_power_of_two
 from .memory import MemoryPortConfig, MemoryConfig, Memory
 from .fsm import FSM
 from .net_type import NetType
@@ -151,18 +152,56 @@ class ReverseBuf(Module):
         del(in_valid)
 
 
+class FifoFlagLogic(Enum):
+    counter = 0
+    ptr_diff = 1
+
+def _construct_fifo(fifo: GenericModule, depth: int, almost_full: Optional[int], almost_empty: Optional[int], flag_logic: FifoFlagLogic) -> None:
+    """
+    Common implementation of construct() for all kinds of FIFOs. Creates the optional output ports.
+    """
+    try:
+        fifo.depth = int(depth)
+    except TypeError:
+        raise SyntaxErrorException("Fifo depth must be an integer")
+    if not isinstance(flag_logic, FifoFlagLogic):
+        raise SyntaxErrorException(f"Fifo flag_logic must be a FifoFlagLogic, not {flag_logic}")
+    for name, threshold in (("almost_full", almost_full), ("almost_empty", almost_empty)):
+        if threshold is None:
+            continue
+        if type(threshold) is not int:
+            raise SyntaxErrorException(f"Fifo {name} must be an integer")
+        if fifo.depth < 2:
+            raise SyntaxErrorException(f"Fifo {name} is only supported if the depth is at least 2")
+        if threshold < 0 or threshold >= fifo.depth:
+            raise SyntaxErrorException(f"Fifo {name} must be between 0 and {fifo.depth - 1} for a depth of {fifo.depth}. It is {threshold}")
+        setattr(fifo, name, Output(logic))
+    fifo.almost_full_threshold = almost_full
+    fifo.almost_empty_threshold = almost_empty
+    fifo.flag_logic = flag_logic
+
 class Fifo(GenericModule):
+    """
+    A FIFO for 'depth' items.
+
+    There are two optional outputs, which only exist if their threshold is specified:
+    - almost_full is 1 if there are at most that many free slots left. If the source of the FIFO needs N cycles to stop, use N.
+    - almost_empty is 1 if there are at most that many items in the FIFO.
+    Both are registered and up to date in every cycle, just as 'ready' of the input and 'valid' of the output.
+
+    'flag_logic' selects how these two are implemented. It makes no difference in their behavior.
+    - FifoFlagLogic.counter counts the items, and only looks for the changes at the thresholds. It hardly affects the speed.
+    - FifoFlagLogic.ptr_diff subtracts the next addresses and compares the result. It needs fewer registers, but it's slower for large
+      FIFOs. It's only smaller if the depth is a power of two: otherwise the difference has to be corrected for wrapped addresses.
+    """
     input_port = Input()
     output_port = Output()
     clock_port = ClkPort()
     reset_port = RstPort()
     clear = Input(logic, default_value = 0)
 
-    def construct(self, depth:int):
-        try:
-            self.depth = int(depth)
-        except TypeError:
-            raise SyntaxErrorException("Fifo depth must be an integer")
+    def construct(self, depth: int, *, almost_full: Optional[int] = None, almost_empty: Optional[int] = None, flag_logic: FifoFlagLogic = FifoFlagLogic.counter):
+        _construct_fifo(self, depth, almost_full, almost_empty, flag_logic)
 
     def body(self):
         if self.depth == 0:
@@ -229,6 +268,12 @@ class Fifo(GenericModule):
             full <<= Reg(Select(self.clear, next_full, 0))
             looped <<= Reg(Select(self.clear, next_looped, 0))
 
+            if self.almost_full_threshold is not None or self.almost_empty_threshold is not None:
+                if self.flag_logic == FifoFlagLogic.counter:
+                    self._create_flags_from_counter(push, pop)
+                else:
+                    self._create_flags_from_ptr_diff(next_push_addr, next_pop_addr, next_looped, next_full)
+
             # Buffer memory
             mem_config = MemoryConfig((
                 MemoryPortConfig(addr_type, data_type, registered_input=False, registered_output=True),
@@ -253,7 +298,52 @@ class Fifo(GenericModule):
             buffer_mem.port2_addr <<= next_pop_addr
             self.output_port.set_data_members(output_data)
 
+    def _create_flags_from_counter(self, push: Junction, pop: Junction) -> None:
+        """
+        The count changes by one at most, so the flags can only change if it's right next to the threshold. This way there's no
+        need to calculate the next count first and then compare that.
+        """
+        count_bits = self.depth.bit_length()
+        count = Wire(Unsigned(count_bits))
+        no_change = push == pop
+        next_count = Select(no_change, Select(push, (count - 1)[count_bits-1:0], (count + 1)[count_bits-1:0]), count)
+        count <<= Reg(Select(self.clear, next_count, 0))
+
+        if self.almost_full_threshold is not None:
+            limit = self.depth - self.almost_full_threshold # The lowest count where almost_full is set
+            almost_full = Wire(logic)
+            next_almost_full = Select(no_change, Select(push, almost_full & (count != limit), almost_full | (count == limit - 1)), almost_full)
+            almost_full <<= Reg(Select(self.clear, next_almost_full, 0))
+            self.almost_full <<= almost_full
+        if self.almost_empty_threshold is not None:
+            limit = self.almost_empty_threshold # The highest count where almost_empty is set
+            almost_empty = Wire(logic)
+            next_almost_empty = Select(no_change, Select(push, almost_empty | (count == limit + 1), almost_empty & (count != limit)), almost_empty)
+            almost_empty <<= Reg(Select(self.clear, next_almost_empty, 1), reset_value_port = 1)
+            self.almost_empty <<= almost_empty
+
+    def _create_flags_from_ptr_diff(self, next_push_addr: Junction, next_pop_addr: Junction, next_looped: Junction, next_full: Junction) -> None:
+        if is_power_of_two(self.depth):
+            # The difference is right even if the addresses wrapped around, except for a full FIFO, where it's 0.
+            next_count = (next_push_addr - next_pop_addr)[(self.depth-1).bit_length()-1:0]
+            next_almost_full = lambda limit: next_full | (next_count >= limit)
+            next_almost_empty = lambda limit: ~next_full & (next_count <= limit)
+        else:
+            next_count = Select(next_looped, next_push_addr - next_pop_addr, next_push_addr + self.depth - next_pop_addr)
+            next_almost_full = lambda limit: next_count >= limit
+            next_almost_empty = lambda limit: next_count <= limit
+        if self.almost_full_threshold is not None:
+            self.almost_full <<= Reg(Select(self.clear, next_almost_full(self.depth - self.almost_full_threshold), 0))
+        if self.almost_empty_threshold is not None:
+            self.almost_empty <<= Reg(Select(self.clear, next_almost_empty(self.almost_empty_threshold), 1), reset_value_port = 1)
+
 class ZeroDelayFifo(GenericModule):
+    """
+    A FIFO where items arriving while it's empty are on the output in the same cycle.
+
+    It has the same options as Fifo. An item that's taken in the cycle it arrives in never gets stored, so it doesn't count for
+    almost_full and almost_empty.
+    """
     input_port = Input()
     output_port = Output()
     clock_port = ClkPort()
@@ -261,16 +351,13 @@ class ZeroDelayFifo(GenericModule):
 
     clear = Input(logic, default_value=0)
 
-    def construct(self, depth:int):
-        try:
-            self.depth = int(depth)
-        except TypeError:
-            raise SyntaxErrorException("Fifo depth must be an integer")
+    def construct(self, depth: int, *, almost_full: Optional[int] = None, almost_empty: Optional[int] = None, flag_logic: FifoFlagLogic = FifoFlagLogic.counter):
+        _construct_fifo(self, depth, almost_full, almost_empty, flag_logic)
 
     def body(self):
         data = self.input_port.get_data_members()
 
-        fifo = Fifo(self.depth)
+        fifo = Fifo(self.depth, almost_full=self.almost_full_threshold, almost_empty=self.almost_empty_threshold, flag_logic=self.flag_logic)
 
         fifo_input = Wire(self.input_port.get_net_type())
         fifo_output = Wire(self.input_port.get_net_type())
@@ -299,6 +386,11 @@ class ZeroDelayFifo(GenericModule):
         fifo_output <<= fifo.output_port
 
         fifo.clear <<= self.clear
+
+        if self.almost_full_threshold is not None:
+            self.almost_full <<= fifo.almost_full
+        if self.almost_empty_threshold is not None:
+            self.almost_empty <<= fifo.almost_empty
 
 """
 TODO:

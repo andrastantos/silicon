@@ -1035,6 +1035,52 @@ def test_latch_with_inverted_enable():
     assert [int(x) for x in out] == [q for _, _, q in steps]
 
 
+class FifoData(ReadyValid):
+    data = U(8)
+
+@requires_iverilog
+@pytest.mark.parametrize("flag_logic", FifoFlagLogic)
+@pytest.mark.parametrize("fifo_class", (Fifo, ZeroDelayFifo))
+@pytest.mark.parametrize("depth", (3, 8, 10))
+def test_fifo_flags(depth: int, fifo_class, flag_logic):
+    def body(s):
+        fifo = fifo_class(depth, almost_full=2, almost_empty=1, flag_logic=flag_logic)
+        s.fifo_in = Wire(FifoData)
+        s.fifo_out = Wire(FifoData)
+        s.fifo_in.valid <<= s.valid
+        s.fifo_in.data <<= s.data
+        s.fifo_out.ready <<= s.ready
+        fifo.input_port <<= s.fifo_in
+        fifo.clear <<= s.clear
+        s.fifo_out <<= fifo.output_port
+        s.in_ready <<= s.fifo_in.ready
+        s.out_valid <<= s.fifo_out.valid
+        s.out_data <<= Select(s.fifo_out.valid, 0, s.fifo_out.data)
+        s.almost_full <<= fifo.almost_full
+        s.almost_empty <<= fifo.almost_empty
+
+    inputs = {"clk": logic, "rst": logic, "clear": logic, "valid": logic, "data": U(8), "ready": logic}
+    outputs = ("in_ready", "out_valid", "out_data", "almost_full", "almost_empty")
+    rnd = random.Random(depth)
+    vectors = []
+    for cycle in range(300):
+        valid_chance, ready_chance = ((0.9, 0.2), (0.2, 0.9))[(cycle // 30) % 2]
+        values = {
+            "rst": int(cycle < 2), "clear": int(rnd.random() < 0.02), "valid": int(rnd.random() < valid_chance), "data": cycle % 256,
+            "ready": int(rnd.random() < ready_chance)
+        }
+        vectors += [{"clk": 0, **values}, {"clk": 1, **values}]
+    name = f"{fifo_class.__name__}_flags_{depth}_{flag_logic.name}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results[4:] == verilog_results[4:]
+    for output in outputs:
+        assert len({row[output] for row in silicon_results[4:]}) > 1, f"{output} never changes"
+
+
 @requires_iverilog
 @pytest.mark.parametrize("kind", ("number", "struct"))
 def test_latch_reset_value_change(kind: str):
