@@ -182,5 +182,97 @@ def test_untyped_input_error():
     assert "Can't determine net types for" in message and "Top.stage.a" in message and "Top.stage.b" in message
 
 
+@pytest.mark.parametrize("difference, shared", [
+    ("nothing", True),
+    ("port type", False),
+    ("port count", False),
+    ("wire type", False),
+    ("sub-module", False),
+    ("argument", False),
+    ("keyword argument", False),
+    ("unhashable argument", False),
+])
+def test_shared_module_body(difference: str, shared: bool):
+    """
+    Instances of a module only share the generated body if there's no difference between them. The instances only differ in a
+    single thing each time.
+    """
+    class Leaf(GenericModule):
+        in1 = Input()
+        out1 = Output(logic)
+
+        def construct(self, *args, **kwargs):
+            # The first instance is the reference: the second one is different from that
+            self.is_different = len(leaf_data) > 0
+            leaf_data.append(self)
+            if difference == "port count" and self.is_different:
+                self.in2 = Input(logic, default_value=0)
+
+        def body(self):
+            if difference == "wire type":
+                self.unused = Wire(Unsigned(5 if self.is_different else 3))
+            elif difference == "sub-module":
+                self.out1 <<= self.in1[0] | self.in1[1] if self.is_different else self.in1[0] & self.in1[1]
+
+    leaf_data = []
+
+    class top(Module):
+        a = Input(Unsigned(8))
+        b = Input(Unsigned(4))
+        x = Output(logic)
+        y = Output(logic)
+
+        def body(self):
+            if difference == "argument":
+                self.first, self.second = Leaf(1), Leaf(2)
+            elif difference == "keyword argument":
+                self.first, self.second = Leaf(value=1), Leaf(value=2)
+            elif difference == "unhashable argument":
+                self.first, self.second = Leaf(value=[1, 2]), Leaf(value=[1, 3])
+            else:
+                self.first, self.second = Leaf(value=[1, 2]), Leaf(value=[1, 2])
+            self.first.in1 <<= self.a
+            self.second.in1 <<= self.b if difference == "port type" else self.a
+            self.x <<= self.first.out1
+            self.y <<= self.second.out1
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    first_name = netlist.get_module_class_name(inst.first)
+    second_name = netlist.get_module_class_name(inst.second)
+    assert (first_name == second_name) == shared
+    netlist.lint()
+
+def test_shared_module_body_order():
+    """
+    The variants of a module are numbered in the order of their first instance, and later instances find the right one
+    """
+    widths = (8, 4, 8, 6, 4, 6, 8)
+
+    class Leaf(Module):
+        in1 = Input()
+        out1 = Output()
+
+        def body(self):
+            self.out1 <<= self.in1
+
+    class top(Module):
+        a = Input(Unsigned(8))
+        outputs = Output(Unsigned(64))
+
+        def body(self):
+            self.instances = []
+            for width in widths:
+                leaf = Leaf()
+                leaf.in1 <<= self.a[width-1:0]
+                self.instances.append(leaf)
+            self.outputs <<= concat(*(leaf.out1 for leaf in self.instances))
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
+    assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_3", "Leaf_2", "Leaf_3", "Leaf"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

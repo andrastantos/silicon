@@ -1000,6 +1000,158 @@ def test_register_unknown_controls(kind: str, ports: str, has_reset_value: bool)
     assert any(o is not None and None in step.values() for o, step in zip(after_edge, vectors[1::2]))
 
 
+class GenericInner(Struct):
+    p = GenericMember
+    q = U(2)
+
+class GenericOuter(Struct):
+    a = GenericMember
+    b = U(4)
+
+class NestedOuter(Struct):
+    a = U(5)
+    x = GenericMember
+
+class FixedOuter(Struct):
+    a = U(5)
+    b = U(4)
+
+class RegisteredPassThrough(Module):
+    clk = ClkPort()
+    i = Input()
+    o = Output()
+    def body(self):
+        self.o <<= Reg(self.i)
+
+def _two_instances(s, v):
+    # These must not share the same module body if the types of the generic members are different
+    s.r1 = RegisteredPassThrough()
+    s.r2 = RegisteredPassThrough()
+    s.r1.i <<= v[0]
+    s.r2.i <<= v[1]
+    return Select(s.sel[0], s.r1.o, s.r2.o)
+
+STRUCT_CASES = {
+    "reg": lambda s, v: Reg(v[0]),
+    "reg_reset_enable": lambda s, v: Reg(v[0], reset_port=s.r, clock_en=s.en),
+    "reg_reset_value": lambda s, v: Reg(v[0], reset_port=s.r, reset_value_port=v[1]),
+    "latch": lambda s, v: HighLatch(v[0], latch_port=s.en, reset_port=s.r, reset_value_port=v[1]),
+    "latch_reg": lambda s, v: LatchReg(v[0], enable=s.en, reset_port=s.r),
+    "select_2": lambda s, v: Select(s.sel[0], v[0], v[1]),
+    "select_4": lambda s, v: Select(s.sel, v[0], v[1], v[2], v[0]),
+    "select_default": lambda s, v: Select(s.sel, v[0], v[1], default_port=v[2]),
+    "select_one": lambda s, v: SelectOne(s.sel == 0, v[0], s.sel == 1, v[1], s.sel > 1, v[2]),
+    "select_one_default": lambda s, v: SelectOne(s.sel == 0, v[0], s.sel == 1, v[1], default_port=v[2]),
+    "select_first": lambda s, v: SelectFirst(s.sel[0], v[0], s.sel[1], v[1], default_port=v[2]),
+    "reg_select": lambda s, v: Reg(Select(s.sel[0], v[0], v[1])),
+    "two_instances": _two_instances,
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("struct_type, widths", ((FixedOuter, (5, 5, 5)), (GenericOuter, (5, 5, 5)), (GenericOuter, (3, 5, 2)), (NestedOuter, (3, 5, 2))))
+@pytest.mark.parametrize("name", list(STRUCT_CASES))
+def test_struct_types(name: str, struct_type, widths):
+    """
+    Registers, latches and selects pass the type of generic members on from their inputs to their output
+    """
+    inputs = {"clk": logic, "r": logic, "en": logic, "sel": U(2)}
+    inputs.update({f"a{idx}": U(width) for idx, width in enumerate(widths)})
+    inputs.update({f"b{idx}": U(4) for idx in range(3)})
+
+    def body(s):
+        values = []
+        for idx in range(3):
+            value = Wire(struct_type)
+            a, b = getattr(s, f"a{idx}"), getattr(s, f"b{idx}")
+            if struct_type is NestedOuter:
+                inner = Wire(GenericInner)
+                inner.p <<= a
+                inner.q <<= b[1:0]
+                value.a <<= concat(b[0], b)
+                value.x <<= inner
+            else:
+                value.a <<= a
+                value.b <<= b
+            values.append(value)
+        result = Wire(struct_type)
+        result <<= STRUCT_CASES[name](s, values)
+        if struct_type is NestedOuter:
+            inner_result = Wire(GenericInner)
+            inner_result <<= result.x
+            s.o <<= inner_result.p
+            s.p <<= concat(inner_result.q, result.a)
+        else:
+            s.o <<= result.a
+            s.p <<= result.b
+
+    rnd = random.Random(1)
+    vectors = []
+    for idx in range(40):
+        step = {port: rnd.randrange(1 << net_type.length) for port, net_type in inputs.items() if port != "clk"}
+        if idx < 2:
+            step.update({"r": 1, "en": 1})
+        vectors += [{**step, "clk": 0}, {**step, "clk": 1}]
+
+    dut_name = f"struct_types_{name}_{struct_type.__name__}_{widths[0]}"
+    work_dir = OUTPUT_DIR / dut_name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(dut_name, inputs, ("o", "p"), body)
+    silicon_results, result_widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, result_widths, work_dir)
+    assert all(None not in row.values() for row in silicon_results[1:])
+    assert silicon_results[1:] == verilog_results[1:]
+
+
+NONE_CASES = {
+    "wire": lambda s, v: None,
+    "select_2": lambda s, v: Select(s.sel[0], v[0], None),
+    "select_2_first": lambda s, v: Select(s.sel[0], None, v[0]),
+    "select_3": lambda s, v: Select(Select(s.sel == 3, s.sel, 0), v[0], None, v[1]),
+    "select_4": lambda s, v: Select(s.sel, v[0], None, v[1], v[0]),
+    "select_default": lambda s, v: Select(s.sel, v[0], None, default_port=v[1]),
+    "select_one": lambda s, v: SelectOne(s.sel == 0, v[0], s.sel == 1, None, s.sel > 1, v[1]),
+    "select_first": lambda s, v: SelectFirst(s.sel[0], v[0], s.sel[1], None, default_port=v[1]),
+    "select_first_default": lambda s, v: SelectFirst(s.sel[0], v[0], s.sel[1], v[1], default_port=None),
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("struct_type", (FixedOuter, GenericOuter))
+@pytest.mark.parametrize("name", list(NONE_CASES))
+def test_struct_none_value(name: str, struct_type):
+    """
+    None is a valid value for structs: all members are X
+    """
+    inputs = {"sel": U(2), "a0": U(5), "a1": U(5), "b0": U(4), "b1": U(4)}
+    def body(s):
+        values = []
+        for a, b in ((s.a0, s.b0), (s.a1, s.b1)):
+            value = Wire(struct_type)
+            value.a <<= a
+            value.b <<= b
+            values.append(value)
+        result = Wire(struct_type)
+        result <<= NONE_CASES[name](s, values)
+        # A generic member of None has no type of its own
+        a, b = Wire(U(5)), Wire(U(4))
+        a <<= result.a
+        b <<= result.b
+        s.o <<= a
+        s.p <<= b
+
+    rnd = random.Random(1)
+    vectors = [{port: rnd.randrange(1 << net_type.length) for port, net_type in inputs.items()} for _ in range(40)]
+    dut_name = f"struct_none_{name}_{struct_type.__name__}"
+    work_dir = OUTPUT_DIR / dut_name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(dut_name, inputs, ("o", "p"), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
+    assert silicon_results == verilog_results
+    unknown = [row["o"] is None for row in silicon_results]
+    assert any(unknown) and (name == "wire" or not all(unknown))
+    assert unknown == [row["p"] is None for row in silicon_results]
+
+
 if __name__ == "__main__":
     for case_name in CASES:
         test_verilog_matches_simulation(case_name)

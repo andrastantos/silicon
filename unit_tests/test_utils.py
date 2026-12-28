@@ -107,7 +107,8 @@ class test(Build):
         end_time: Optional[int] = None,
         timescale='1ns',
         signal_pattern: str = ".",
-        add_unnamed_scopes: bool = False
+        add_unnamed_scopes: bool = False,
+        compiled: bool = True
     ):
         if test_name is None:
             test_name = top_class.__name__.lower()
@@ -123,7 +124,8 @@ class test(Build):
             end_time = end_time,
             timescale = timescale,
             signal_pattern = signal_pattern,
-            add_unnamed_scopes = add_unnamed_scopes
+            add_unnamed_scopes = add_unnamed_scopes,
+            compiled = compiled
         )
         print(f"Simulation results saved into {Path(vcd_filename).absolute()}")
         test_diff = ""

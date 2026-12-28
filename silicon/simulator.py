@@ -1,4 +1,4 @@
-from typing import Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Generator
+from typing import Literal, Optional, List, Set, Dict, Tuple, Callable, Generator, IO, Union, Iterable, Any, Sequence
 from .module import Module
 from vcd import VCDWriter
 from .netlist import Netlist, XNet
@@ -8,6 +8,7 @@ from heapq import heappush, heappop
 from .port import is_junction_base, EdgeType
 from .utils import Context, EdgeTrigger, raise_for_caller, profile
 from .exceptions import SimulationException, SyntaxErrorException
+from .sim_compiler import compile_module, compile_clocked_module, get_constant_values
 from pathlib import Path
 
 """
@@ -34,30 +35,20 @@ def debug_print(*args, **kwargs):
     #print(*args, **kwargs)
     pass
 
-class AliasingVCDWriter(VCDWriter):
-    """
-    A VCDWriter that can give several names to the same variable. The file only contains the changes of these once.
-    """
-    def register_alias(self, vcd_var: 'Variable', scope: str, name: str) -> None:
-        # The VCD format supports this (several $var lines with the same identifier), but pyvcd has no API for it.
-        # NOTE: this depends on some internals of pyvcd. If those change, calling 'register_var' for every name gives the same waveforms.
-        scope_tuple = self._get_scope_tuple(scope)
-        names = self._scope_var_names.setdefault(scope_tuple, set())
-        if name in names:
-            raise KeyError(f"Duplicate var {name} in scope {scope}")
-        names.add(name)
-        self._scope_var_strs.setdefault(scope_tuple, []).append(f"$var {vcd_var.type} {vcd_var.size} {vcd_var.ident} {name} $end")
-
 class SimXNetState(object):
     """
     A state object to be attached to each XNet in the system during simulation.
     """
+    _not_evaluated = object()
+
     def __init__(self, sim_context: 'Simulator.SimulatorContext', parent_xnet: XNet):
         # All the modules that registered to get call-backs on value-change of this port
         # NOTE: never replace this set with another one, only change its content: it's cached in SimulatorContext.sensitivity_lists
         self.listeners: Set[Generator] = set()
         # The same for the ones that only want to know about one of the edges (see EdgeTrigger). Most nets have none of these.
         self.edge_listeners: Dict[EdgeType, Set[Generator]] = {}
+        # The compiled modules that use this net. These never stop listening. See sim_compiler.py
+        self.compiled_listeners: List['CompiledModule'] = []
         net_type = parent_xnet.get_net_type()
         self.value: Any = net_type.get_unconnected_sim_value() if net_type is not None else None
         self.previous_value: Any = None # Previous value
@@ -66,7 +57,13 @@ class SimXNetState(object):
         self.vcd_var = None # Set if the net is in the VCD file. All the names of the net share this
         self._last_changed = None
         self._last_changed_delta = None
+        self._last_edge = None # The result of get_last_edge, until the next change
+        self._condition = SimXNetState._not_evaluated # The result of get_condition, until the next change
         self._vcd_value_converter = None
+        self.has_int_values = net_type is not None and net_type.has_int_sim_values()
+        if self.has_int_values:
+            self.min_val = net_type.min_val
+            self.max_val = net_type.max_val
         self.value_validator = net_type.validate_sim_value if net_type is not None else (lambda x, y: x)
 
     def is_edge(self) -> bool:
@@ -79,11 +76,24 @@ class SimXNetState(object):
         """
         Returns the kind of the last change, no matter when that happened
         """
-        if self.previous_value == 0 and self.value == 1:
-            return EdgeType.Positive
-        if self.previous_value == 1 and self.value == 0:
-            return EdgeType.Negative
-        return EdgeType.Undefined
+        # Everything that is clocked by the same net asks for this at every clock edge
+        if self._last_edge is None:
+            if self.previous_value == 0 and self.value == 1:
+                self._last_edge = EdgeType.Positive
+            elif self.previous_value == 1 and self.value == 0:
+                self._last_edge = EdgeType.Negative
+            else:
+                self._last_edge = EdgeType.Undefined
+        return self._last_edge
+
+    def get_condition(self) -> Optional[bool]:
+        """
+        Returns if the value is 1, or None if that's unknown. Meant for nets, such as resets and enables, that are used by many modules
+        """
+        if self._condition is SimXNetState._not_evaluated:
+            is_unknown = self.value is None or getattr(self.value, "value", self.value) is None
+            self._condition = None if is_unknown else bool(self.value == 1)
+        return self._condition
 
     def get_edge_listeners(self, edge: EdgeType) -> Set[Generator]:
         return self.edge_listeners.setdefault(edge, set())
@@ -97,37 +107,53 @@ class SimXNetState(object):
         # It really is the simulation implementation of the != operation, not a simulation value comparison.
         # For complex sim values (Number.NetValue), there's a special method provided to check for value changes.
         # We will revert back to != only if such lookup fails.
-        try:
-            changed = self.value.is_different(new_value)
-        except AttributeError:
+        if self.has_int_values:
+            changed = self.value != new_value # Integers and None don't have any of these problems
+        elif self.value is None or new_value is None:
+            changed = self.value is not new_value
+        else:
             try:
-                changed = new_value.is_different(self.value)
+                changed = self.value.is_different(new_value)
             except AttributeError:
-                changed = self.value != new_value
+                changed = self.value != new_value # Not a NetValue
 
         if changed:
-            if self._last_changed != now:
-                self.previous_value = self.value
-            self.value = new_value
-            self._last_changed = now
-            self._last_changed_delta = delta
-            self.record_change(now)
+            self.change_value(new_value, now, delta)
 
-            if self.listeners:
-                # Inlining schedule_generator
-                #self.sim_context.schedule_generator(listener) # Schedule the action on all the modules that registered to this value change
-                add_generator = self.sim_context.simulator.current_event.add_generator
-                for listener in self.listeners:
-                    add_generator(listener)
-                self.listeners.clear()
+    def change_value(self, new_value: Any, now: int, delta: int) -> None:
+        """
+        Changes the value and wakes up everything that listens to it. The new value must be valid and must be different.
+        """
+        if self._last_changed != now:
+            self.previous_value = self.value
+        self.value = new_value
+        self._last_edge = None
+        self._condition = SimXNetState._not_evaluated
+        self._last_changed = now
+        self._last_changed_delta = delta
+        self.record_change(now)
 
-            if self.edge_listeners:
-                last_edge = self.get_last_edge()
-                for edge, listeners in self.edge_listeners.items():
-                    if last_edge is edge or last_edge is EdgeType.Undefined:
-                        for listener in listeners:
-                            self.sim_context.simulator.current_event.add_generator(listener)
-                        listeners.clear()
+        if self.compiled_listeners:
+            add_compiled_module = self.sim_context.simulator.current_event.add_compiled_module
+            for compiled_module in self.compiled_listeners:
+                if not compiled_module.is_scheduled:
+                    add_compiled_module(compiled_module)
+
+        if self.listeners:
+            # Inlining schedule_generator
+            #self.sim_context.schedule_generator(listener) # Schedule the action on all the modules that registered to this value change
+            add_generator = self.sim_context.simulator.current_event.add_generator
+            for listener in self.listeners:
+                add_generator(listener)
+            self.listeners.clear()
+
+        if self.edge_listeners:
+            last_edge = self.get_last_edge()
+            for edge, listeners in self.edge_listeners.items():
+                if last_edge is edge or last_edge is EdgeType.Undefined:
+                    for listener in listeners:
+                        self.sim_context.simulator.current_event.add_generator(listener)
+                    listeners.clear()
 
     def get_last_changed(self) -> Optional[int]:
         return self._last_changed
@@ -237,8 +263,9 @@ class Simulator(object):
 
             # The generators to be called for each rank. Only contains ranks that have any: usually, that's just a few of them.
             self.generators: Dict[int, Set[Generator]] = {}
+            self.compiled_modules: Dict[float, List['CompiledModule']] = {} # The same for compiled modules
             self.current_rank = -1
-            self.next_ranks: List[int] = [] # A heap of all the keys in self.generators that are higher than current_rank
+            self.next_ranks: List[float] = [] # A heap of all the ranks in the two above that are higher than current_rank
 
         def add_generator(self, generator: Generator) -> None:
             try:
@@ -255,6 +282,15 @@ class Simulator(object):
                 generators_in_rank.add(generator)
                 if module_rank > self.current_rank:
                     heappush(self.next_ranks, module_rank)
+
+        def add_compiled_module(self, compiled_module: 'CompiledModule') -> None:
+            compiled_module.is_scheduled = True
+            rank = compiled_module.rank
+            try:
+                self.compiled_modules[rank].append(compiled_module)
+            except KeyError:
+                self.compiled_modules[rank] = [compiled_module]
+                heappush(self.next_ranks, rank)
 
         def add_value_change(self, xnet: XNet, value: Any) -> None:
             self.value_changes[xnet] = value
@@ -281,7 +317,16 @@ class Simulator(object):
 
             while True:
                 while self.next_ranks:
-                    self.current_rank = heappop(self.next_ranks)
+                    self.current_rank = heappop(self.next_ranks) # The same rank can come up twice, if it has both kinds of modules
+                    compiled_modules = self.compiled_modules.pop(self.current_rank, None)
+                    if compiled_modules is not None:
+                        # Nothing in the same rank depends on the outputs of these, so they can change right away
+                        delta = sim_context.delta + 1
+                        for compiled_module in compiled_modules:
+                            compiled_module.is_scheduled = False
+                            compiled_module.run(now, delta)
+                    if self.current_rank not in self.generators:
+                        continue
                     # When yielding to generators, it's possible that they re-schedule themselves at 0 time.
                     # That would result in them being re-inserted into the same generators[current_rank] set.
                     # As such, we can't clear the set after-the-fact. We have to remove it before entering the
@@ -308,11 +353,11 @@ class Simulator(object):
             assert len(self.generators) == 0
 
     class SimulatorContext(object):
-        def __init__(self, simulator: 'Simulator', vcd_stream: IO, timescale: str):
+        def __init__(self, simulator: 'Simulator', vcd_stream: Optional[IO], timescale: str):
             from .utils import FQN_DELIMITER
 
             self.simulator = simulator
-            self.vcd_writer = AliasingVCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER)
+            self.vcd_writer = VCDWriter(vcd_stream, timescale=timescale, scope_sep=FQN_DELIMITER) if vcd_stream is not None else None
             self.netlist = simulator.netlist # Cache the netlist object
             self._last_now = None
             self._delta = 0
@@ -330,10 +375,25 @@ class Simulator(object):
             for xnet in self.simulator.netlist.xnets:
                 xnet.sim_state = SimXNetState(self, xnet)
             skipped_modules = self._merge_buffered_nets()
+            constants = get_constant_values(self.netlist)
+
+            # The key is the clock, its edge, the rank and if the modules need to be initialized
+            clocked_modules: Dict[Tuple[SimXNetState, EdgeType, int, bool], List['CompiledClockedModule']] = OrderedDict()
 
             # Schedule an event to call all 'simulate' methods. This will start the simulation.
             for module in self.simulator.netlist.modules:
                 if module in skipped_modules:
+                    continue
+                compiled_module = compile_module(module, self.netlist, constants, is_optional=not self.simulator.compiled)
+                if compiled_module is not None:
+                    # Some of the inputs might be constants, that never change
+                    self.simulator.current_event.add_compiled_module(compiled_module)
+                    continue
+                compiled_module = compile_clocked_module(module, self.netlist, constants) if self.simulator.compiled else None
+                if compiled_module is not None:
+                    clock_state = self.netlist.get_xnet_for_junction(compiled_module.clock_port).sim_state
+                    key = (clock_state, compiled_module.edge, self.netlist.rank_map[module], compiled_module.initialize is not None)
+                    clocked_modules.setdefault(key, []).append(compiled_module)
                     continue
                 # We extract all generators from the 'simulate' methods and run them to the first yield.
                 # This means that:
@@ -354,6 +414,38 @@ class Simulator(object):
                         except StopIteration:
                             continue
                         Simulator._process_yield(generator, sensitivity_list, self, 0)
+
+            for (clock_state, edge, rank, _), modules in clocked_modules.items():
+                generator = self._run_clocked_modules(clock_state, edge, modules)
+                self.generator_ranks[generator] = rank
+                Simulator._process_yield(generator, generator.send(None), self, 0)
+
+        def _run_clocked_modules(self, clock_state: SimXNetState, edge: EdgeType, modules: Sequence['CompiledClockedModule']) -> Generator:
+            """
+            Runs all the compiled modules that have the same clock and edge. Waking up each of them would take longer than what most of
+            them do. The order doesn't matter: their changes only take effect after all of them are done.
+            """
+            wait_for = (EdgeTrigger(modules[0].clock_port, edge), )
+            functions = tuple(module.run for module in modules)
+            if modules[0].initialize is not None:
+                # Modules like these run first at time 0, so it takes two rounds for the logic that provides the initial values to settle
+                yield 0
+                yield 0
+                for module in modules:
+                    module.initialize()
+            while True:
+                now = yield wait_for
+                if not clock_state.is_edge():
+                    continue
+                value_changes = self.simulator.current_event.value_changes
+                if clock_state.get_last_edge() is edge:
+                    for run in functions:
+                        run(now, value_changes)
+                else:
+                    # The clock changed from or to X
+                    for module in modules:
+                        for xnet in module.output_xnets:
+                            value_changes[xnet] = None
 
         def _merge_buffered_nets(self) -> Set[Module]:
             """
@@ -378,7 +470,8 @@ class Simulator(object):
             return merged
 
         def dump_signals(self, signal_pattern: str = ".", add_unnamed_scopes: bool = False) -> None:
-            from .utils import FQN_DELIMITER
+            if self.vcd_writer is None:
+                return
             from re import compile
             filter = compile(signal_pattern)
             for xnet in self.simulator.netlist.xnets:
@@ -395,7 +488,7 @@ class Simulator(object):
                             if filter.match(name):
                                 sim_state = xnet.sim_state
                                 if sim_state.vcd_var is not None:
-                                    self.vcd_writer.register_alias(sim_state.vcd_var, module_name, name)
+                                    self.vcd_writer.register_alias(module_name, name, sim_state.vcd_var)
                                     continue
                                 sim_state.vcd_var = self.vcd_writer.register_var(
                                     scope = module_name,
@@ -459,12 +552,13 @@ class Simulator(object):
                 # All value changes are already recorded. What's missing is the end of the simulation, if nothing changed at that time.
                 self.vcd_writer.close(self.now)
 
-    def __init__(self, netlist: Netlist, vcd_file: Union[IO,str], timescale='1ns'):
+    def __init__(self, netlist: Netlist, vcd_file: Union[IO, str, Path, Literal[False]], timescale='1ns', compiled: bool = True):
         self.timeline: List['Simulator.Event'] = []
         self.current_event: Optional[Simulator.Event] = None
 
-        self.vcd_file = vcd_file
+        self.vcd_file = vcd_file if vcd_file is not False else None # No waveform
         self.timescale = timescale
+        self.compiled = compiled # See sim_compiler.py
         self.context = None
         self.top_level = netlist.top_level
         self.netlist = netlist

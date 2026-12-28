@@ -845,6 +845,124 @@ def test_bad_slice_of_slice_assignment(key):
         with Netlist().elaborate():
             Top()
 
+def value_and_precision(sim_value):
+    """The value of nets without fractional bits is a plain integer, NetValue is only used if there are some"""
+    if type(sim_value) is int:
+        return sim_value, 0
+    assert sim_value.precision != 0
+    return sim_value.value, sim_value.precision
+
+def test_sim_values_are_integers():
+    """
+    The value of a net without fractional bits must be a plain integer or None for X, no matter where it came from
+    """
+    class Color(Enum):
+        red = 0
+        green = 2
+
+    class Pair(Struct):
+        a = Unsigned(3)
+        b = Signed(4)
+
+    class Top(Module):
+        a = Input(Unsigned(4))
+        s = Input(Signed(4))
+        f = Input(Number(length=5, signed=True, precision=2))
+        color = Input(EnumNet(Color))
+
+        def body(self):
+            a, s, f = self.a, self.s, self.f
+            self.pair = Wire(Pair)
+            self.pair.a <<= a[2:0]
+            self.pair.b <<= s
+            self.pair_bits = Wire(Unsigned(7))
+            self.pair_bits <<= explicit_adapt(self.pair, Unsigned(7))
+            # The expression and the expected value for a=5, s=-3, f=2.25 and color=green
+            self.outs = tuple((wire_of(expression), expected) for expression, expected in (
+                (a + 1, 6), (a - s, 8), (a * s, -15), (a << 1, 10), (s >> 1, -2), (a & 4, 4), (a | s, -3), (a ^ 1, 4),
+                (-a, -5), (~a, 10), (~s, 2), (abs(s), 3),
+                (a < s, 0), (a <= 5, 1), (a == 5, 1), (a != 5, 0), (a > s, 1), (s >= a, 0),
+                (f > 2, 1), (f == a, 0), (f[2:0], 2), (f[-1:-2], 1),
+                (self.color == Color.green, 1), (self.color != Color.green, 0),
+                (a[2], 1), (s[3:1], 6), (concat(a, s), 0x5d), (Select(a[0], s, a), 5), (Reg(a, clock_port=self.f[-2]), None),
+                (Unsigned(2)(a), 1), (Signed(3)(a), -3), (self.pair.b, -3), (self.pair_bits, 0x5d),
+            ))
+
+        def simulate(self):
+            self.a <<= 5
+            self.s <<= -3
+            self.f <<= 2.25
+            self.color <<= Color.green
+            yield 10
+            for idx, (out, expected) in enumerate(self.outs):
+                value = out.sim_value
+                assert type(value) is (int if expected is not None else type(None)) and value == expected, f"{idx}: {value!r} {expected}"
+            assert value_and_precision(self.f.sim_value) == (9, 2)
+            # What can be assigned to these nets
+            for value in (True, 5.0, Number.NetValue(5), Number.NetValue(20, 2), Number.NetValue(None), Color.green, self.color, self.f, self.s[1], self.a + self.s, None):
+                self.a <<= value
+                yield 10
+                assert self.a.sim_value is None or type(self.a.sim_value) is int, f"{value!r}"
+                results.append(self.a.sim_value)
+
+    def wire_of(expression):
+        wire = Wire()
+        wire <<= expression
+        return wire
+
+    results = []
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(os.devnull)
+    assert results == [1, 5, 5, 5, None, 2, 2, 2, 0, 2, None]
+
+def test_sim_port_operators():
+    """
+    Operators on ports in a testbench: plain integers don't know about X, fractions and enums, but these must still work
+    """
+    class Color(Enum):
+        red = 0
+        green = 2
+
+    class Top(Module):
+        a = Input(Unsigned(4))
+        s = Input(Signed(4))
+        x = Input(Unsigned(4))
+        f = Input(Number(length=5, signed=True, precision=2))
+        color = Input(EnumNet(Color))
+
+        def simulate(self):
+            a, s, x, f = self.a, self.s, self.x, self.f
+            a <<= 5
+            s <<= -3
+            f <<= 2.25
+            self.color <<= Color.green
+            yield 10
+            assert (a + s, a - s, a * s, a << 1, a >> 1, a & 4, a | 2, a ^ 1) == (2, 8, -15, 10, 2, 4, 7, 4)
+            assert (1 + a, 7 - a, 2 * a, 1 << a, 64 >> a) == (6, 2, 10, 32, 2)
+            assert (a < 6, a <= 4, a == 5, a != 5, a > s, a >= 6, a == s) == (True, False, True, False, True, False, False)
+            # Fractions
+            assert (a + f, f + a, a - f, a * f, a & 1.5) == (7.25, 7.25, 2.75, 11.25, 1.0)
+            assert (a > f, a < f, a == 5.0, a == 5.25, a != 5.25) == (True, False, True, False, True)
+            # Enums
+            assert a + self.color == 7 and a > self.color and not a == self.color
+            # Neither equal nor different, if one of them is X
+            assert not (a == x) and not (a != x) and not (a < x) and not (a >= x) and not (x == a)
+            for result in (a + x, a - x, a & x, a ^ x):
+                assert result.value is None
+                x <<= result
+            yield 10
+            assert x.sim_value is None
+            for shift in (lambda: a << s, lambda: a >> s, lambda: a << -1, lambda: a >> -1):
+                with pytest.raises(SimulationException, match="negative"):
+                    shift()
+            self.checked = True
+
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    netlist.simulate(os.devnull)
+    assert top.checked
+
 def test_sim_int_assignment():
     """
     Assigning integers in a testbench must give the right values, and must not create new types
@@ -867,9 +985,10 @@ def test_sim_int_assignment():
                 self.in_a <<= value
                 self.in_f <<= value
                 yield 1
-                assert (self.out_a.sim_value.value, self.out_a.sim_value.precision) == (value, 0)
+                assert type(self.out_a.sim_value) is int and self.out_a.sim_value == value
                 assert (self.out_f.sim_value.value, self.out_f.sim_value.precision) == (value * 8, 3)
-            for value in (65536, -65537):
+            # These must be refused right at the assignment: that's the line with the mistake
+            for value in (65536, -65537, Number.NetValue(65536), Number.NetValue(65536 * 4, 2)):
                 with pytest.raises(SyntaxErrorException, match="Can't generate adaptor"):
                     self.in_a <<= value
             assert len(Number.instances) == type_cnt
@@ -906,7 +1025,7 @@ def test_sim_cast():
                     yield 10
                     for target, target_type in zip(targets, target_types):
                         result = target_type(value)
-                        assert (result.value, result.precision) == (target.sim_value.value, target.sim_value.precision), f"{target_type.__name__}({value})"
+                        assert value_and_precision(result) == value_and_precision(target.sim_value), f"{target_type.__name__}({value})"
                         checked.append(value)
             # Native Python numbers
             assert S4(9) == -7
@@ -946,13 +1065,13 @@ def test_sim_invert():
                     yield 1
                     inverted = ~i
                     expected = -value - 1 if net_type.signed else (1 << net_type.length) - 1 - value
-                    assert (inverted.value, inverted.precision) == (expected, net_type.precision), f"{net_type} {value}"
-                    assert not inverted.is_different(o.sim_value), f"{net_type} {value}"
+                    assert value_and_precision(inverted) == (expected, net_type.precision), f"{net_type} {value}"
+                    assert value_and_precision(o.sim_value) == (expected, net_type.precision), f"{net_type} {value}"
                     # The result can be assigned to a net of the same type, if that uses the full range
                     if net_type.min_val <= int(inverted) <= net_type.max_val:
                         i <<= inverted
                         yield 1
-                        assert not i.sim_value.is_different(inverted)
+                        assert value_and_precision(i.sim_value) == value_and_precision(inverted)
                 i <<= None
                 yield 1
                 assert ~i is None and o.sim_value is None
@@ -997,8 +1116,7 @@ def test_bitwise_gates_with_unknown_inputs():
 
         def simulate(self):
             def get_value(out):
-                value = out.sim_value
-                return None if value is None or value.value is None else (value.value, value.precision)
+                return None if out.sim_value is None else value_and_precision(out.sim_value)
 
             for types, ins, or_out, and_out, nor_out, nand_out in zip(combinations, self.ins, self.ors, self.ands, self.nors, self.nands):
                 results = {}

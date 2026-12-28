@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import os
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
@@ -762,6 +763,93 @@ def test_member_type_propagation(mode: str = "rtl"):
         test.rtl_generation(Top, inspect.currentframe().f_code.co_name)
     else:
         test.simulation(Top, "test_multi_assign")
+
+
+def _composite_assignment(base, source_members: dict, sink_members: dict):
+    """
+    Assigns a wire of one type to a wire of another one, and returns the members of the result in simulation
+    """
+    Source = type("Source", (base, ), dict(source_members))
+    Sink = type("Sink", (base, ), dict(sink_members))
+    results = []
+    class Top(Module):
+        a = Input(Unsigned(3))
+        b = Input(Unsigned(4))
+        out_a = Output(Unsigned(3))
+        out_b = Output(Unsigned(4))
+        def body(self):
+            source = Wire(Source)
+            source.a <<= self.a
+            source.b <<= self.b
+            if "c" in source_members:
+                source.c <<= 1
+            sink = Wire(Sink)
+            sink <<= source
+            self.out_a <<= sink.a
+            self.out_b <<= sink.b
+        def simulate(self):
+            for a, b in ((5, 2), (0, 15)):
+                self.a <<= a
+                self.b <<= b
+                yield 10
+                results.append((int(self.out_a.sim_value), int(self.out_b.sim_value)))
+
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(StrStream()))
+    netlist.simulate(os.devnull)
+    return results
+
+_FIXED = {"a": Unsigned(3), "b": Unsigned(4)}
+_GENERIC = {"a": GenericMember, "b": Unsigned(4)}
+_GENERIC_INSTANCE = {"a": GenericMember(), "b": Unsigned(4)}
+_EXTRA = {**_FIXED, "c": logic}
+_OTHER = {"a": Unsigned(2), "b": Unsigned(4)}
+
+@pytest.mark.parametrize("base", (Struct, Interface))
+@pytest.mark.parametrize("source, sink", (
+    (_FIXED, _FIXED), (_GENERIC, _FIXED), (_FIXED, _GENERIC), (_GENERIC, _GENERIC), (_GENERIC_INSTANCE, _GENERIC_INSTANCE)
+))
+def test_assign_different_composites(base, source, sink):
+    """Different types can be assigned if they have the same members, or generic ones"""
+    assert _composite_assignment(base, source, sink) == [(5, 2), (0, 15)]
+
+@pytest.mark.parametrize("base", (Struct, Interface))
+@pytest.mark.parametrize("source, sink", ((_FIXED, _EXTRA), (_EXTRA, _FIXED), (_FIXED, _OTHER), (_GENERIC, _EXTRA)))
+def test_assign_incompatible_composites(base, source, sink):
+    """Neither missing nor additional members are allowed, and structs don't get converted implicitly"""
+    with pytest.raises(SyntaxErrorException) as error:
+        _composite_assignment(base, source, sink)
+    assert "Can't generate adaptor from Source to Sink" in " ".join(str(error.value).split())
+
+def test_generic_member_unknown_size():
+    Generic = type("Generic", (Struct, ), dict(_GENERIC))
+    class Top(Module):
+        a = Input(Unsigned(3))
+        o = Output(Unsigned(7))
+        def body(self):
+            w = Wire(Generic)
+            w.a <<= self.a
+            w.b <<= 1
+            self.o <<= explicit_adapt(w, Unsigned(7))
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            Top()
+    assert "The size of Generic is not known, because the type of its member 'a' is generic" in " ".join(str(error.value).split())
+
+@pytest.mark.parametrize("base", (Struct, Interface))
+def test_generic_member_on_top_level(base):
+    Generic = type("Generic", (base, ), dict(_GENERIC))
+    class Top(Module):
+        i = Input(Generic)
+        o = Output(Unsigned(4))
+        def body(self):
+            self.o <<= self.i.b
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            Top()
+    assert "These have no type: Top.i_a" in " ".join(str(error.value).split())
+
 
 if __name__ == "__main__":
     #test_select_struct()

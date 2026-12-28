@@ -6,7 +6,7 @@ from .back_end import BackEnd
 from .exceptions import SimulationException, SyntaxErrorException
 from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement, InlineComposite
 from .port import Input, Output, Junction
-from .utils import TSimEvent, adapt, Context, is_net_type
+from .utils import TSimEvent, adapt, Context, is_net_type, get_sim_bits
 from collections import OrderedDict
 from .number import Unsigned, Number, is_number
 from .port import Wire
@@ -17,7 +17,9 @@ import types
 # TODO: interface nesting in SystemVerilog is not supported. What to do about that? Maybe it's better if interfaces are modelled as individual wires???
 
 class GenericMember(object):
-    pass
+    """
+    A member with a type that is only determined by what's connected to it. Use it either as 'GenericMember' or 'GenericMember()'.
+    """
 class Reverse(object):
     """
     If added to an interface member, it reverses the direction of the member. Useful for handshake signals.
@@ -31,7 +33,7 @@ def is_reverse(thing: Any) -> bool:
     return isinstance(thing, Reverse)
 
 def is_generic_member(thing: Any) -> bool:
-    return thing is GenericMember
+    return thing is GenericMember or isinstance(thing, GenericMember)
 
 def is_composite_member(thing: Any) -> bool:
     if is_net_type(thing): return True
@@ -112,6 +114,9 @@ class Composite(NetType):
 
     @classmethod
     def get_num_bits(cls) -> int:
+        for member_name, (member_type, _) in cls.get_members().items():
+            if member_type is None:
+                raise SyntaxErrorException(f"The size of {cls.__name__} is not known, because the type of its member '{member_name}' is generic")
         return sum(member_type.get_num_bits() for member_type, member_reverse in cls.get_members().values())
 
     @classmethod
@@ -149,6 +154,9 @@ class Composite(NetType):
                 return input
             # If we *only* have generics on one side that are specialized on the other, we can do member-wise adaptation
             if allow_memberwise_adapt and input.is_composite():
+                if len(input.get_member_junctions()) != len(cls.get_members()):
+                    # Either there's nothing to drive some of our members, or nothing to connect some members of the input to
+                    raise AdaptTypeError
                 for name, (sub_input, sub_input_is_reversed) in input.get_member_junctions().items():
                     try:
                         sub_output, sub_output_is_reversed = cls.get_members()[name]
@@ -326,7 +334,7 @@ class Struct(Composite, support_reverse=False):
                 value = 0
                 for xnet, _ in xnets.values():
                     # We need the bit-pattern of the members and not their value: these are different for fractional and negative numbers.
-                    bits = getattr(xnet.sim_value, "value", None)
+                    bits = get_sim_bits(xnet.sim_value)
                     if bits is None:
                         value = None
                         break
@@ -400,7 +408,7 @@ class Struct(Composite, support_reverse=False):
                 value >>= num_bits
                 if not is_number(net_type):
                     return None
-                member_value = net_type.bits_to_net_value(bits).value
+                member_value = get_sim_bits(net_type.bits_to_net_value(bits))
                 if is_enum(net_type):
                     try:
                         member_value = net_type.base_type(member_value)
@@ -432,7 +440,7 @@ class Struct(Composite, support_reverse=False):
             while True:
                 yield inputs
                 members = self.output_port.get_leaf_member_junctions()
-                value = getattr(self.input_port.sim_value, "value", None)
+                value = get_sim_bits(self.input_port.sim_value)
                 for member in reversed(members):
                     if value is None:
                         member <<= None
@@ -466,9 +474,15 @@ class Struct(Composite, support_reverse=False):
 
     @classmethod
     def adapt_from(cls, input: Any, implicit: bool, force: bool, allow_memberwise_adapt: bool) -> Any:
+        from .constant import NoneNetType
+        if input.get_net_type() is NoneNetType:
+            raise AdaptTypeError # Not a number: NoneNetType can make every member unknown
         try:
-            return Composite.adapt_from(input, implicit, force, allow_memberwise_adapt)
+            return super().adapt_from(input, implicit, force, allow_memberwise_adapt)
         except AdaptTypeError:
+            # Going through a number would re-interpret the bits of the other type: that needs to be explicit
+            if implicit and input.is_composite():
+                raise
             # We support anything that can convert to a number
             input_type = input.get_net_type()
             input_as_num = adapt(input, Unsigned(length=input_type.get_num_bits()), implicit, force, allow_memberwise_adapt)

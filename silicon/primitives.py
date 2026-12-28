@@ -1,10 +1,10 @@
-from .module import Module, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
-from typing import Dict, Optional, Tuple, Any, Generator, Union
+from .module import Module, ClockedSimExpressions, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
+from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence, Callable
 from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
 from collections import OrderedDict
-from .utils import ScopedAttr, get_common_net_type, adjust_precision
+from .utils import ScopedAttr, get_common_net_type, adjust_precision, adapt
 from .number import NumberMeta, logic, is_number
 from .utils import TSimEvent, EdgeTrigger, is_module, is_junction
 from .sil_enum import is_enum
@@ -16,6 +16,37 @@ def _output_context(output_port: Junction) -> Tuple[Optional[int], bool]:
     if not output_port.is_specialized():
         return None, False
     return output_port.get_num_bits(), _is_signed(output_port)
+
+
+def _set_generic_member_types(output_port: Junction, value_ports: Sequence[Junction]) -> None:
+    """
+    Sets the type of the generic members of 'output_port' to one that can hold the same member of any of 'value_ports'.
+
+    All ports must already have a type. The type of a composite says nothing about the type of its generic members: that
+    depends on what is connected to them, so it needs to be passed on from the inputs to the output.
+    """
+    if not output_port.is_composite():
+        return
+    value_ports = tuple(port for port in value_ports if port.is_composite()) # None is a valid value for composites as well
+    for name, (member, reversed) in output_port.get_member_junctions().items():
+        if reversed:
+            continue # The type comes from the other side
+        value_members = tuple(port.get_member_junctions()[name][0] for port in value_ports)
+        if not member.is_specialized():
+            common_net_type = get_common_net_type(value_members)
+            if common_net_type is None:
+                raise SyntaxErrorException(f"Can't figure out the type of generic member {name}")
+            member.set_net_type(common_net_type.result_type(tuple(value_member.get_net_type() for value_member in value_members), "SELECT"))
+        _set_generic_member_types(member, value_members)
+
+
+def _get_leaf_members(port: Junction, count: int) -> Sequence[Junction]:
+    """
+    Returns the leaf members of a value for a composite output with 'count' leaf members.
+
+    The value can also be None (or not connected): that has no members, but is a valid value for all of them.
+    """
+    return port.get_leaf_member_junctions() if port.is_composite() else (port, ) * count
 
 
 def _get_value_expression(
@@ -42,10 +73,20 @@ def _zero(output_port: Junction) -> str:
     """The all-0 filler of an and-or select: it must be signed for a signed output, or it makes the whole expression unsigned"""
     return f"{output_port.get_net_type().length}'{'s' if _is_signed(output_port) else ''}b0"
 
+def _get_select_expression(choices: Sequence[Tuple[str, str]], default: str) -> str:
+    """
+    Returns a Python expression for simulation: the value from the first (condition, value) pair, where the condition is true
+    """
+    return "".join(f"{value} if {condition} else " for condition, value in choices) + default
+
+def _get_port_sim_value(port: Optional[Junction]) -> Any:
+    return None if port is None else port.sim_value
+
 class Select(Module):
     """
     Selector (mux), where the selector is binary encoded
     """
+    sim_expressions_describe = ("simulate", "_get_selected_port")
     outline_limit = 4
 
     output_port = Output()
@@ -101,19 +142,34 @@ class Select(Module):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = tuple(self.value_ports.values()) + ((self.default_port, ) if self.has_default() else ())
+        _set_generic_member_types(self.output_port, value_ports)
 
     def simulate(self) -> TSimEvent:
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            if self.selector_port.sim_value is None:
-                self.output_port <<= None
-                continue
-            selected_input_idx = self.selector_port.sim_value
-            if selected_input_idx not in self.value_ports:
-                self.output_port <<= self.default_port
-            else:
-                self.output_port <<= self.value_ports[selected_input_idx]
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        """
+        Returns the port that the output is equal to in simulation, or None if that's not known
+        """
+        selected_input_idx = self.selector_port.sim_value
+        if selected_input_idx is None:
+            return None
+        return self.value_ports.get(selected_input_idx, self.default_port)
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        return _get_port_sim_value(self._get_selected_port())
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        selector = value_of(self.selector_port)
+        choices = [(f"{selector} == {idx}", value_of(value)) for idx, value in self.value_ports.items()]
+        selector_type = self.selector_port.get_net_type()
+        if set(self.value_ports.keys()).issuperset(range(selector_type.min_val, selector_type.max_val + 1)):
+            # One of the values is always selected, so we don't have to test for the last one
+            default = choices.pop()[1]
+        else:
+            default = value_of(self.default_port) if self.has_default() else "None"
+        return {self.output_port: _get_select_expression(choices, default)}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
@@ -124,12 +180,14 @@ class Select(Module):
                 value_port_members.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for value_port_key, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     value_port_members[idx][value_port_key] = member_port
+
+            default_members = _get_leaf_members(self.default_port, len(output_port_members))
 
             for idx, output_port in enumerate(output_port_members):
                 if len(self.value_ports) >= self.outline_limit or self.has_default():
-                    statement = self.generate_inline_statement(back_end, target_namespace, output_port_members[idx], value_port_members[idx])
+                    statement = self.generate_inline_statement(back_end, target_namespace, output_port_members[idx], value_port_members[idx], default_members[idx])
                     sub_block = InlineStatement(output_port, statement)
                     inline_block.add_member_inlines((sub_block, ))
                 else:
@@ -139,11 +197,11 @@ class Select(Module):
             yield inline_block
         else:
             if len(self.value_ports) >= self.outline_limit or self.has_default():
-                yield InlineStatement((self.output_port, ), self.generate_inline_statement(back_end, target_namespace, self.output_port, self.value_ports))
+                yield InlineStatement((self.output_port, ), self.generate_inline_statement(back_end, target_namespace, self.output_port, self.value_ports, self.default_port))
             else:
                 yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.output_port, self.value_ports))
 
-    def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction]) -> str:
+    def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction], default_port: Junction) -> str:
         assert back_end.language == "SystemVerilog"
         assert is_module(target_namespace)
 
@@ -151,7 +209,7 @@ class Select(Module):
         assert output_name is not None
 
         selector_type = self.selector_port.get_net_type()
-        output_type = self.output_port.get_net_type()
+        output_type = output_port.get_net_type()
 
         if back_end.support_always_comb:
             ret_val  = "always_comb begin\n"
@@ -165,10 +223,10 @@ class Select(Module):
 
         for selector_idx in sorted(value_ports.keys()):
             value_port = value_ports[selector_idx]
-            value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
+            value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, output_port.get_net_type(), None, output_port)
             ret_val += f"\t\t{selector_type.length}'d{selector_idx}: {output_name} = {value_expression};\n"
         if self.has_default():
-            default_expression, _ = _get_value_expression(self.default_port, back_end, target_namespace, self.output_port.get_net_type(), None, output_port)
+            default_expression, _ = _get_value_expression(default_port, back_end, target_namespace, output_port.get_net_type(), None, output_port)
             ret_val += f"\t\tdefault: {output_name} = {default_expression};\n"
         else:
             ret_val += f"\t\tdefault: {output_name} = {output_type.get_unconnected_value(back_end)};\n"
@@ -191,8 +249,8 @@ class Select(Module):
         if len(value_ports) == 2 and self.selector_port.get_net_type().length == 1:
             # The selector is a condition here, which Verilog evaluates at its own width
             selector_expression, _ = self.selector_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), eq_precedence)
-            false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
-            true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
+            true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{selector_expression} ? {true_expression} : {false_expression}"
         else:
             # The selector is compared against an unsized (32-bit) index
@@ -203,7 +261,7 @@ class Select(Module):
                     final_precedence = back_end.get_operator_precedence("|",False)
                 first = False
                 value_port = value_ports[selector_idx]
-                value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+                value_expression, _ = _get_value_expression(value_port, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
                 ret_val += f"({selector_expression} == {selector_idx} ? {value_expression} : {zero})"
             # We don't add the default expression, because that's not the right thing to do: we would have to guard it with an 'else' clause, but that doesn't really exist in a series of and-or gates
             #default_expression, _ = self.default_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
@@ -221,6 +279,7 @@ class _SelectOneHot(Module):
     """
     One-hot encoded selector base-class
     """
+    sim_expressions_describe = ("simulate", "_get_selected_port")
     output_port = Output()
     default_port = Input(keyword_only=True, can_be_deleted=True)
     def construct(self):
@@ -306,6 +365,8 @@ class _SelectOneHot(Module):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = tuple(self.value_ports.values()) + ((self.default_port, ) if self.has_default() else ())
+        _set_generic_member_types(self.output_port, value_ports)
 
     def init_map(self) -> None:
         if self.selector_to_value_map is not None:
@@ -315,6 +376,21 @@ class _SelectOneHot(Module):
             if idx not in self.selector_ports:
                 raise SyntaxErrorException(f"Value input index {idx} doesn't have associated selector")
             self.selector_to_value_map[self.selector_ports[idx]] = value
+
+    def _get_selected_port(self) -> Optional[Junction]:
+        """
+        Returns the port that the output is equal to in simulation, or None if that's not known
+        """
+        raise NotImplementedError
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        return _get_port_sim_value(self._get_selected_port())
+    def _get_sim_choices(self, value_of: Callable) -> Tuple[Sequence[Tuple[str, str]], str]:
+        """
+        Returns the selectors and their values, then the default value for 'get_sim_expressions'
+        """
+        # The ports can be connected in any order, SelectFirst needs them in the order of their index
+        choices = [(value_of(self.selector_ports[idx]), value_of(self.value_ports[idx])) for idx in sorted(self.selector_ports.keys())]
+        return choices, value_of(self.default_port) if self.has_default() else "None"
 
     def is_combinational(self) -> bool:
         """
@@ -334,28 +410,37 @@ class SelectOne(_SelectOneHot):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            found = False
-            selected_value = None
-            for selector in self.selector_ports.values():
-                if selector.sim_value is None:
-                    self.output_port <<= self.default_port
-                    found = True
-                    break
-                if selector.sim_value != 0:
-                    # Normally we don't like several selectors being 1 at the same time (selectors being one-hot), but
-                    # if the associated values are the same, that's not an actual problem. The and-or logic behind the
-                    # synthesized logic will actually produce the expected value, so let's accept it.
-                    if found:
-                        if selected_value != self.selector_to_value_map[selector].sim_value:
-                            # Due to simultanious changes (that are delayed by delta) it's possible that we have multiple inputs set even if that should not occur in a no-delay simulation
-                            self.output_port <<= None
-                            break
-                            #raise SimulationException(f"Multiple selectors set on one-hot encoded selector", self)
-                    found = True
-                    selected_value = self.selector_to_value_map[selector].sim_value
-                    self.output_port <<= self.selector_to_value_map[selector]
-            if not found:
-                self.output_port <<= self.default_port
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        selected_port = None
+        for idx, selector in self.selector_ports.items():
+            selector_value = selector.sim_value
+            if selector_value is None:
+                return self.default_port
+            if selector_value != 0:
+                value_port = self.value_ports[idx]
+                # Normally we don't like several selectors being 1 at the same time (selectors being one-hot), but
+                # if the associated values are the same, that's not an actual problem. The and-or logic behind the
+                # synthesized logic will actually produce the expected value, so let's accept it.
+                if selected_port is not None and selected_port.sim_value != value_port.sim_value:
+                    # Due to simultanious changes (that are delayed by delta) it's possible that we have multiple inputs set even if that should not occur in a no-delay simulation
+                    return None
+                    #raise SimulationException(f"Multiple selectors set on one-hot encoded selector", self)
+                selected_port = value_port
+        return self.default_port if selected_port is None else selected_port
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        self.init_map()
+        if len(self.selector_ports) != len(self.value_ports):
+            return {}
+        choices, default = self._get_sim_choices(value_of)
+        expression = _get_select_expression(choices, default)
+        if len(choices) > 1:
+            count = " + ".join(f"({selector} != 0)" for selector, _ in choices)
+            pairs = ", ".join(f"({selector}, {value})" for selector, value in choices)
+            # Several selectors are set: that's only valid if all of them select the same value
+            multiple = f"(lambda values: values.pop() if len(values) == 1 else None)({{value for selector, value in ({pairs}) if selector}})"
+            expression = f"({expression}) if {count} < 2 else {multiple}"
+        return {self.output_port: expression}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         self.init_map()
@@ -363,16 +448,14 @@ class SelectOne(_SelectOneHot):
         if self.output_port.is_composite():
             output_port_members = tuple(self.output_port.get_leaf_member_junctions())
             selector_to_value_member_map = []
-            default_member_map = []
             for idx in range(len(output_port_members)):
                 selector_to_value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.selector_to_value_map.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     selector_to_value_member_map[idx][selector] = member_port
             if self.has_default():
-                for default_member_port in self.default_port.get_leaf_member_junctions():
-                    default_member_map.append(default_member_port)
+                default_member_map = _get_leaf_members(self.default_port, len(output_port_members))
             else:
                 default_member_map = [None]*len(selector_to_value_member_map)
 
@@ -399,7 +482,7 @@ class SelectOne(_SelectOneHot):
         prefix = "\n\t" if len(selector_to_value_map) >= self.outline_limit else ""
         for selector, value in selector_to_value_map.items():
             selector_expression, _ = selector.get_rhs_expression(back_end, target_namespace, None, op_precedence)
-            value_expression, _ = _get_value_expression(value, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            value_expression, _ = _get_value_expression(value, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({selector_expression} ? {value_expression} : {zero}) | "
         assert default_member is None or default_member.is_specialized()
         if default_member is not None:
@@ -411,7 +494,7 @@ class SelectOne(_SelectOneHot):
             # delete the last '&'
             assert default_selector[-3:] == " | "
             default_selector = default_selector[:-3]
-            default_expression, _ = _get_value_expression(default_member, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, output_port)
+            default_expression, _ = _get_value_expression(default_member, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{prefix}({default_selector} ? {zero} : {default_expression})"
         else:
             assert ret_val[-2:] == "| "
@@ -431,26 +514,27 @@ class SelectFirst(_SelectOneHot):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            use_default = True
-            for idx in range(len(self.selector_ports)):
-                try:
-                    selector = self.selector_ports[idx]
-                except:
-                    raise SimulationException(f"SelectFirst is missing input selector for index {idx}", self)
-                try:
-                    value = self.value_ports[idx]
-                except:
-                    raise SimulationException(f"SelectFirst is missing input value for index {idx}", self)
-                if selector.sim_value is None:
-                    use_default = False
-                    self.output_port <<= None
-                    break
-                if selector.sim_value != 0:
-                    use_default = False
-                    self.output_port <<= value
-                    break
-            if use_default:
-                self.output_port <<= self.default_port
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        for idx in range(len(self.selector_ports)):
+            try:
+                selector_value = self.selector_ports[idx].sim_value
+            except KeyError:
+                raise SimulationException(f"SelectFirst is missing input selector for index {idx}", self)
+            try:
+                value_port = self.value_ports[idx]
+            except KeyError:
+                raise SimulationException(f"SelectFirst is missing input value for index {idx}", self)
+            if selector_value is None:
+                return None
+            if selector_value != 0:
+                return value_port
+        return self.default_port
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        indices = set(range(len(self.selector_ports)))
+        if self.selector_ports.keys() != indices or self.value_ports.keys() != indices:
+            return {} # Let 'simulate' report the error
+        return {self.output_port: _get_select_expression(*self._get_sim_choices(value_of))}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         #self.init_map()
@@ -462,13 +546,10 @@ class SelectFirst(_SelectOneHot):
                 value_member_map.append(OrderedDict())
             inline_block = InlineComposite(self.output_port)
             for selector, value_port in self.value_ports.items():
-                for idx, member_port in enumerate(value_port.get_leaf_member_junctions()):
+                for idx, member_port in enumerate(_get_leaf_members(value_port, len(output_port_members))):
                     value_member_map[idx][selector] = member_port
 
-            if self.default_port.is_composite():
-                default_members = self.default_port.get_leaf_member_junctions()
-            else:
-                default_members = (self.default_port, ) * len(output_port_members)
+            default_members = _get_leaf_members(self.default_port, len(output_port_members))
 
             for idx, output_port in enumerate(output_port_members):
                 expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port, value_member_map[idx], default_members[idx])
@@ -585,6 +666,8 @@ class Concatenator(Module):
         while True:
             yield inputs
             self.output_port <<= net_type.simulate_concatenated_expression(cache)
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        return {self.output_port: self.output_port.get_net_type().get_concatenated_sim_expression(self.input_map, value_of)}
 
     def is_combinational(self) -> bool:
         """
@@ -610,6 +693,8 @@ def _is_unknown(sim_value: Any) -> bool:
     return sim_value is None or getattr(sim_value, "value", sim_value) is None
 
 class GenericReg(GenericModule):
+    sim_expressions_describe = ("simulate", "_reset")
+
     output_port = Output()
     input_port = Input()
     clock_port = ClkPort()
@@ -620,6 +705,7 @@ class GenericReg(GenericModule):
     def construct(self, clk_edge: EdgeType) -> None:
         self.sync_reset = True
         self.clk_edge = clk_edge
+        self.members = None # See _get_members
         if self.clk_edge not in (EdgeType.Negative, EdgeType.Positive):
             raise SyntaxErrorException(f"Unsupported clock edge: {self.edge}")
 
@@ -631,6 +717,8 @@ class GenericReg(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = (self.input_port, self.reset_value_port) if self.reset_value_port.has_driver() else (self.input_port, )
+        _set_generic_member_types(self.output_port, value_ports)
         _check_reset_value(self)
 
 
@@ -697,7 +785,7 @@ class GenericReg(GenericModule):
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))
@@ -712,92 +800,100 @@ class GenericReg(GenericModule):
             ret_val += f"initial {output_name} <= {rst_val_expression};\n"
         return ret_val
 
-    def simulate(self) -> TSimEvent:
-        def reset():
+    def _get_members(self) -> Dict[int, Tuple[Junction, Junction, Any]]:
+        """
+        Returns each (leaf) member of the output, with the matching member of the input and the reset value, which is either a port
+        or a constant. The key is the id of the member.
+        """
+        if self.members is None:
+            def members_of(port: Junction) -> Sequence[Junction]:
+                return port.get_leaf_member_junctions() if port.is_composite() else (port, )
+
+            outputs = members_of(self.output_port)
             if self.reset_value_port.has_driver():
-                self.output_port <<= self.reset_value_port
+                reset_values = members_of(self.reset_value_port)
             else:
-                if self.output_port.is_composite():
-                    members = self.output_port.get_leaf_member_junctions()
-                    for member in members:
-                        member <<= member.get_net_type().get_default_sim_value()
-                else:
-                    self.output_port <<= self.output_port.get_net_type().get_default_sim_value()
+                reset_values = tuple(
+                    adapt(output.get_net_type().get_default_sim_value(), output.get_net_type(), implicit=False, force=False, allow_memberwise_adapt=False)
+                    for output in outputs
+                )
+            self.members = OrderedDict((id(members[0]), members) for members in zip(outputs, members_of(self.input_port), reset_values))
+        return self.members
 
-        def members_of(port: Junction) -> Tuple[Junction, ...]:
-            return tuple(port.get_leaf_member_junctions()) if port.is_composite() else (port, )
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        # If either the reset or the enable is X, we don't know which value gets loaded. The generated RTL is a series
+        # of ?: operators: the result is X, unless all possible values are the same.
+        _, input, reset_value = self._get_members()[id(output)]
+        reset = self.reset_port.sim_value if self.reset_port.has_driver() else 0
+        enable = self.clock_en.sim_value if self.clock_en.has_driver() else 1
+        candidates = []
+        if _is_unknown(reset) or reset == 1:
+            candidates.append(reset_value.sim_value if is_junction(reset_value) else reset_value)
+        if _is_unknown(reset) or reset != 1:
+            if _is_unknown(enable) or enable == 1:
+                # We don't know the value of an input that changes together with the clock either
+                candidates.append(None if input.get_sim_edge() != EdgeType.NoEdge else input.sim_value)
+            if _is_unknown(enable) or enable != 1:
+                candidates.append(output.sim_value)
+        if any(_is_unknown(candidate) or candidate != candidates[0] for candidate in candidates):
+            return None
+        return candidates[0]
 
-        def update_unknown():
-            # Either the reset or the enable is X, so we don't know which of these values gets loaded. The generated RTL
-            # is a series of ?: operators: the result is X, unless all possible values are the same.
-            reset = self.reset_port.sim_value if has_reset else 0
-            enable = self.clock_en.sim_value if has_clk_en else 1
-            out_members = members_of(self.output_port)
-            in_members = members_of(self.input_port)
-            if not _is_unknown(reset):
-                reset_members = (None, ) * len(out_members)
-            elif self.reset_value_port.has_driver():
-                reset_members = members_of(self.reset_value_port)
-            else:
-                reset_members = tuple(member.get_net_type().get_default_sim_value() for member in out_members)
-            for out_member, in_member, reset_member in zip(out_members, in_members, reset_members):
-                candidates = []
-                if _is_unknown(reset):
-                    candidates.append(reset_member.sim_value if is_junction(reset_member) else reset_member)
-                if _is_unknown(enable) or enable == 1:
-                    candidates.append(None if in_member.get_sim_edge() != EdgeType.NoEdge else in_member.sim_value)
-                if _is_unknown(enable) or enable != 1:
-                    candidates.append(out_member.sim_value)
-                if any(_is_unknown(candidate) or candidate != candidates[0] for candidate in candidates):
-                    out_member <<= None
-                else:
-                    out_member <<= candidates[0]
+    def _get_clocked_sim_expressions(self, value_of: Callable) -> Optional[ClockedSimExpressions]:
+        if not self.sync_reset:
+            return None
+        reset = value_of(self.reset_port) if self.reset_port.has_driver() else None
+        enable = value_of(self.clock_en) if self.clock_en.has_driver() else None
+        if enable is None:
+            condition = "True"
+        else:
+            condition = enable if reset is None else f"{enable} or {reset}"
+        values = OrderedDict()
+        for output, input, reset_value in self._get_members().values():
+            values[output] = value_of(input) if reset is None else f"{value_of(reset_value)} if {reset} else {value_of(input)}"
+        # The reset value is the initial value as well
+        return ClockedSimExpressions(self.clock_port, self.clk_edge, condition, values, self._reset if self.reset_value_port.has_driver() else None)
 
+    def _reset(self) -> None:
+        for output, _, reset_value in self._get_members().values():
+            output <<= reset_value
+
+    def simulate(self) -> TSimEvent:
+        members = tuple(self._get_members().values())
         has_reset = self.reset_port.has_driver()
-        has_async_reset = not self.sync_reset and has_reset
+        has_async_reset = has_reset and not self.sync_reset
         has_clk_en = self.clock_en.has_driver()
+
         # There's nothing to do on the other edge of the clock, so don't even wake up for that
         clock_edge = EdgeTrigger(self.clock_port, self.clk_edge)
-        if has_async_reset:
-            wait_for = (self.reset_port, clock_edge)
-        else:
-            wait_for = (clock_edge, )
+        wait_for = (self.reset_port, clock_edge) if has_async_reset else (clock_edge, )
         if self.reset_value_port.has_driver():
             # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
             # two rounds for the logic that provides the reset value to settle.
             yield 0
             yield 0
-            reset()
+            self._reset()
         while True:
             yield wait_for
-            # Test for rising edge on clock
             if has_async_reset and self.reset_port.sim_value == 1:
-                reset()
-            else:
-                edge_type = self.clock_port.get_sim_edge()
-                if edge_type == self.clk_edge:
-                    if has_reset and self.reset_port.sim_value == 1:
-                        # This branch is never taken for async reset
-                        reset()
-                    elif (has_reset and _is_unknown(self.reset_port.sim_value)) or (has_clk_en and _is_unknown(self.clock_en.sim_value)):
-                        update_unknown()
-                    else:
-                        if not has_clk_en or self.clock_en.sim_value == 1:
-                            if self.output_port.is_composite():
-                                out_members = self.output_port.get_leaf_member_junctions()
-                                in_members = self.input_port.get_leaf_member_junctions()
-                                for out_member, in_member in zip(out_members, in_members):
-                                    if in_member.get_sim_edge() != EdgeType.NoEdge:
-                                        out_member <<= None
-                                    else:
-                                        out_member <<= in_member
-                            else:
-                                if self.input_port.get_sim_edge() != EdgeType.NoEdge:
-                                    self.output_port <<= None
-                                else:
-                                    self.output_port <<= self.input_port
-                elif edge_type == EdgeType.Undefined:
-                    self.output_port <<= None
+                self._reset()
+                continue
+            edge_type = self.clock_port.get_sim_edge()
+            if edge_type is EdgeType.Undefined:
+                for output, _, _ in members:
+                    output <<= None
+            elif edge_type is self.clk_edge:
+                reset_value = self.reset_port.sim_value if has_reset else 0
+                enable = self.clock_en.sim_value if has_clk_en else 1
+                if _is_unknown(reset_value) or _is_unknown(enable):
+                    for output, _, _ in members:
+                        output <<= self.get_unknown_sim_value(output)
+                elif reset_value == 1:
+                    self._reset()
+                elif enable == 1:
+                    for output, input, _ in members:
+                        # We don't know if an input that changes together with the clock is sampled before or after the change
+                        output <<= None if input.get_sim_edge() != EdgeType.NoEdge else input
 
 class PosReg(GenericReg):
     def __new__(cls, *args, **kwargs):
@@ -895,6 +991,8 @@ class GenericLatch(GenericModule):
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
+        value_ports = (self.input_port, self.reset_value_port) if self.reset_value_port.has_driver() else (self.input_port, )
+        _set_generic_member_types(self.output_port, value_ports)
         _check_reset_value(self)
 
 
@@ -953,7 +1051,7 @@ class GenericLatch(GenericModule):
         else:
             rst_expression, rst_precedence = self.reset_port.get_rhs_expression(back_end, target_namespace)
             if reset_value_port.has_driver():
-                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, self.output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
+                rst_val_expression, _ = _get_value_expression(reset_value_port, back_end, target_namespace, output_port.get_net_type(), back_end.get_operator_precedence("?:"), output_port)
             else:
                 rst_val_expression = output_port.get_net_type().get_default_value(back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))

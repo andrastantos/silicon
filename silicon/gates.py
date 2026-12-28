@@ -1,25 +1,19 @@
 from .module import Module, InlineBlock, InlineExpression
-from typing import Dict, Optional, Tuple, Any, Generator, Union
+from typing import Dict, Optional, Tuple, Any, Generator, Union, Callable, Iterable
 from .port import Input, Output, Port
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue
+from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue, get_sim_bits
 
 def _is_sim_none(arg: Any) -> bool:
-    if arg is None:
-        return True
-    if arg.sim_value is None:
-        return True
-    if arg.sim_value.value is None:
-        return True
-    return False
+    return arg is None or get_sim_bits(arg.sim_value) is None
 
 def _sim_value(arg: Any) -> Any:
     try:
         raw_val = arg.sim_value
     except AttributeError:
         raw_val = arg
-    if isinstance(raw_val, NetValue):
+    if type(raw_val) is int or isinstance(raw_val, NetValue):
         return raw_val
     try:
         return raw_val.as_number()
@@ -38,13 +32,22 @@ def _covers_unknown(value: Any, unknown: 'Junction', output: 'Junction') -> bool
     """
     # All inputs and the output have the same precision: result_type doesn't allow anything else
     unknown_bits = (1 << (output if _is_signed(unknown) else unknown).get_num_bits()) - 1
-    return unknown_bits & ~Number.NetValue(value).value == 0
+    return unknown_bits & ~get_sim_bits(value) == 0
 
-def _invert(value: Any, output: 'Junction') -> 'Number.NetValue':
+def _invert(value: Any, output: 'Junction') -> Union[int, 'Number.NetValue']:
     """
     Inverts all bits of 'value' (which is not X and has the precision of 'output'), in the type of 'output'.
     """
-    return output.get_net_type().bits_to_net_value(~Number.NetValue(value).value)
+    return output.get_net_type().bits_to_net_value(~get_sim_bits(value))
+
+def _get_invert_expression(value: str, output: 'Junction') -> str:
+    """
+    The same as _invert for 'get_sim_expressions'
+    """
+    # The inverse of a signed number is always representable
+    if output.signed:
+        return f"~({value})"
+    return f"~({value}) & {(1 << output.get_num_bits()) - 1}"
 
 def _is_signed(port: 'Junction') -> bool:
     if not port.is_specialized():
@@ -107,6 +110,8 @@ def restore_operand_sign(port: 'Junction', operand: str, adjusted: str, preceden
 
 class Gate(Module):
     output_port = Output()
+
+    sim_expressions_describe = ("simulate", "sim_op", "final_sim_op")
 
     def construct(self):
         self.max_input_cnt = None
@@ -207,25 +212,35 @@ class NInputGate(Gate):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            # We take all the known inputs first, then the ones that are X.
-            # The reason is the following: let's assume we compute the two-bit OR of None | 1 | 2.
-            # In this case, the result should be 3. But, if we initialize the partial output with
-            # None first, then we never arrive at the right conclusion
-            unknown_inputs = []
-            out_val = None
-            for input in inputs:
-                value = _sim_value(input)
-                if value is None or getattr(value, "value", value) is None:
-                    unknown_inputs.append(input)
-                elif out_val is None:
-                    out_val = value
-                else:
-                    out_val = self.sim_op(value, out_val)
-            for input in unknown_inputs:
-                if out_val is None:
-                    break
-                out_val = self.sim_op_unknown(input, out_val)
-            self.output_port <<= None if out_val is None else self.final_sim_op(out_val)
+            self.output_port <<= self._get_sim_output(inputs)
+    def get_unknown_sim_value(self, output: 'Junction') -> Any:
+        return self._get_sim_output(self.get_inputs().values())
+    def _get_sim_output(self, inputs: Iterable[Port]) -> Any:
+        # We take all the known inputs first, then the ones that are X.
+        # The reason is the following: let's assume we compute the two-bit OR of None | 1 | 2.
+        # In this case, the result should be 3. But, if we initialize the partial output with
+        # None first, then we never arrive at the right conclusion
+        unknown_inputs = []
+        out_val = None
+        for input in inputs:
+            value = input.sim_value
+            if type(value) is not int: # By far the most common case
+                value = _sim_value(value)
+                if get_sim_bits(value) is None:
+                    value = None
+            if value is None:
+                unknown_inputs.append(input)
+            elif out_val is None:
+                out_val = value
+            else:
+                out_val = self.sim_op(value, out_val)
+        for input in unknown_inputs:
+            if out_val is None:
+                break
+            out_val = self.sim_op_unknown(input, out_val)
+        return None if out_val is None else self.final_sim_op(out_val)
+    def get_joined_sim_expression(self, value_of: Callable, operator: str) -> str:
+        return f" {operator} ".join(value_of(input) for input in self.get_inputs().values())
     def generate_op(self, back_end: str) -> Tuple[str, int]:
         raise NotImplementedError
     def generate_final_op(self, back_end: str) -> Tuple[str, int]:
@@ -258,7 +273,9 @@ class and_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value & partial_output
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
-        return Number.NetValue(0) if partial_output == 0 else None
+        return 0 if partial_output == 0 else None
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: self.get_joined_sim_expression(value_of, "&")}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
@@ -271,9 +288,11 @@ class nand_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value & partial_output
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
-        return Number.NetValue(0) if partial_output == 0 else None
+        return 0 if partial_output == 0 else None
     def final_sim_op(self, output):
         return _invert(output, self.output_port)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: _get_invert_expression(self.get_joined_sim_expression(value_of, "&"), self.output_port)}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
@@ -293,6 +312,8 @@ class or_gate(NInputGate):
         return next_value | partial_output
     def sim_op_unknown(self, unknown_input: Port, partial_output: Any) -> Any:
         return partial_output if _covers_unknown(partial_output, unknown_input, self.output_port) else None
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: self.get_joined_sim_expression(value_of, "|")}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "|", back_end.get_operator_precedence("|", back_end.BINARY)
@@ -308,6 +329,8 @@ class nor_gate(NInputGate):
         return partial_output if _covers_unknown(partial_output, unknown_input, self.output_port) else None
     def final_sim_op(self, output):
         return _invert(output, self.output_port)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: _get_invert_expression(self.get_joined_sim_expression(value_of, "|"), self.output_port)}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "|", back_end.get_operator_precedence("|", back_end.BINARY)
@@ -323,6 +346,8 @@ class nor_gate(NInputGate):
 class xor_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value ^ partial_output
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: self.get_joined_sim_expression(value_of, "^")}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "^", back_end.get_operator_precedence("^", back_end.BINARY)
@@ -334,6 +359,8 @@ class xor_gate(NInputGate):
 class sum_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value + partial_output
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: self.get_joined_sim_expression(value_of, "+")}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "+", back_end.get_operator_precedence("+", back_end.BINARY)
@@ -345,6 +372,8 @@ class sum_gate(NInputGate):
 class prod_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
         return next_value * partial_output
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: self.get_joined_sim_expression(value_of, "*")}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "*", back_end.get_operator_precedence("*", back_end.BINARY)
@@ -399,9 +428,11 @@ class UnaryGate(Gate):
 class not_gate(UnaryGate):
     def sim_op(self, input: Port) -> Any:
         input_val = _sim_value(input)
-        if input_val is None or input_val.value is None:
+        if get_sim_bits(input_val) is None:
             return None
         return _invert(input_val, self.output_port)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: _get_invert_expression(value_of(self.input_port_0), self.output_port)}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "~", back_end.get_operator_precedence("~", back_end.UNARY)
@@ -416,6 +447,8 @@ class neg_gate(UnaryGate):
         if input is None:
             return None
         return -input
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"-{value_of(self.input_port_0)}"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "-", back_end.get_operator_precedence("-", back_end.UNARY)
@@ -430,6 +463,8 @@ class abs_gate(UnaryGate):
         if input is None:
             return None
         return abs(input)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"abs({value_of(self.input_port_0)})"}
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         q_op_precedence = back_end.get_operator_precedence("?:", None)
@@ -454,7 +489,9 @@ class bool_gate(UnaryGate):
         input = _sim_value(input)
         if input is None:
             return None
-        return bool(input)
+        return 1 if input else 0
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} else 0"}
     def generate_output_type(self) -> Optional['NumberMeta']:
         return None
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
@@ -517,6 +554,8 @@ class sub_gate(BinaryGate):
         if input_0 is None or input_1 is None:
             return None
         return input_0 - input_1
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"{value_of(self.input_port_0)} - {value_of(self.input_port_1)}"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "-", back_end.get_operator_precedence("-", back_end.BINARY)
@@ -534,6 +573,8 @@ class lshift_gate(BinaryGate):
         if input_0 is None or input_1 is None:
             return None
         return input_0 << input_1
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"{value_of(self.input_port_0)} << {value_of(self.input_port_1)}"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         if self.input_port_0.signed:
@@ -559,6 +600,8 @@ class rshift_gate(BinaryGate):
         if input_0 is None or input_1 is None:
             return None
         return input_0 >> input_1
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"{value_of(self.input_port_0)} >> {value_of(self.input_port_1)}"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         if self.input_port_0.signed:
@@ -601,6 +644,8 @@ class lt_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.lt(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} < {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "<", back_end.get_operator_precedence("<", back_end.BINARY)
@@ -614,6 +659,8 @@ class le_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.le(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} <= {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "<=", back_end.get_operator_precedence("<=", back_end.BINARY)
@@ -627,6 +674,8 @@ class eq_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.eq(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} == {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "==", back_end.get_operator_precedence("==", back_end.BINARY)
@@ -640,6 +689,8 @@ class ne_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.ne(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} != {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "!=", back_end.get_operator_precedence("!=", back_end.BINARY)
@@ -653,6 +704,8 @@ class gt_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.gt(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} > {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return ">", back_end.get_operator_precedence(">", back_end.BINARY)
@@ -666,6 +719,8 @@ class ge_gate(ComparisonGate):
         if input_0 is None or input_1 is None:
             return None
         return Number.NetValue.ge(input_0, input_1)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        return {self.output_port: f"1 if {value_of(self.input_port_0)} >= {value_of(self.input_port_1)} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return ">=", back_end.get_operator_precedence(">=", back_end.BINARY)

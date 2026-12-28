@@ -1,4 +1,4 @@
-from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator
+from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
 import typing
 from .ordered_set import OrderedSet
 from collections import OrderedDict
@@ -618,9 +618,10 @@ class Netlist(object):
             scope_table.add_hard_symbol(self.top_level, type(self.top_level).__name__)
 
         with Module.Context(top_impl):
-            all_inputs_specialized = all(tuple(input.is_specialized() for input in top_impl.get_inputs().values()))
-            if not all_inputs_specialized:
-                raise SyntaxErrorException(f"Top level module must have all its inputs specialized before it can be elaborated")
+            untyped_inputs = tuple(input for input in top_impl.get_input_ports(recursive=True) if not input.is_specialized())
+            if len(untyped_inputs) > 0:
+                input_list = ", ".join(input.get_diagnostic_name(add_location=False) for input in untyped_inputs)
+                raise SyntaxErrorException(f"Top level module must have all its inputs specialized before it can be elaborated. These have no type: {input_list}")
             top_impl._elaborate(trace=True)
 
         # Deal with all the cleanup after elaboration.
@@ -640,6 +641,10 @@ class Netlist(object):
                 populate_names(sub_module)
 
         def populate_module_variants(module: 'Module'):
+            # The names and instances of the variants for each module class and variant key. Large designs have hundreds of
+            # variants of the same primitive, so comparing each instance to all of them would take very long.
+            variants_by_key: Dict[Tuple, List[Tuple[str, List['Module']]]] = {}
+
             def _populate_module_variants(module: 'Module'):
                 # First recurse into all sub-modules, then deal with this one...
                 for sub_module in module._impl.get_sub_modules():
@@ -652,17 +657,16 @@ class Netlist(object):
                 found = False
                 if module_class_base_name not in self.module_variants:
                     self.module_variants[module_class_base_name] = OrderedDict()
-                else:
-                    for variant_name, variant_instances in self.module_variants[module_class_base_name].items():
-                        # We assume that if we're compatible with one variant instance, we're compatible with all of them.
-                        # Now, this is potentially a bit restrictive, but the alternative is an O(N^2) search, which would be bad (TM)
-                        variant_instance = variant_instances[0]
-                        if not module._impl.is_equivalent(variant_instance, self):
-                            continue
-                        variant_instances.append(module)
-                        self.module_to_class_map[module] = variant_name
-                        found = True
-                        break
+                candidates = variants_by_key.setdefault((module_class_base_name, module._impl.get_variant_key(self)), [])
+                for variant_name, variant_instances in candidates:
+                    # We assume that if we're compatible with one variant instance, we're compatible with all of them.
+                    # Now, this is potentially a bit restrictive, but the alternative is an O(N^2) search, which would be bad (TM)
+                    if not module._impl.is_equivalent(variant_instances[0]):
+                        continue
+                    variant_instances.append(module)
+                    self.module_to_class_map[module] = variant_name
+                    found = True
+                    break
                 if not found:
                     # We need to come up with a module class name
                     # Try to use the short name, but revert to the long one, if there's a collision
@@ -675,7 +679,9 @@ class Netlist(object):
                             module_class_name = module_class_base_name
                     if variant_cnt != 0:
                         module_class_name += "_" + str(variant_cnt+1)
-                    self.module_variants[module_class_base_name][module_class_name] = [module]
+                    variant_instances = [module]
+                    self.module_variants[module_class_base_name][module_class_name] = variant_instances
+                    candidates.append((module_class_name, variant_instances))
                     self.module_to_class_map[module] = module_class_name
 
             _populate_module_variants(module)
@@ -774,15 +780,25 @@ class Netlist(object):
 
     def simulate(
         self,
-        vcd_file_name: Union[Path,str],
+        vcd_file_name: Union[Path, str, Literal[False]],
         *,
         end_time: Optional[int] = None,
         timescale='1ns',
         signal_pattern: str = ".",
-        add_unnamed_scopes: bool = False
+        add_unnamed_scopes: bool = False,
+        compiled: bool = True
     ) -> int:
+        """
+        Simulates the netlist.
+
+        The waveform of all named nets that match 'signal_pattern' is saved into 'vcd_file_name'. If that is False, no waveform is saved,
+        which makes the simulation faster.
+
+        If 'compiled' is set, modules that have a 'get_sim_expressions' method are simulated by a function that is generated from that.
+        This is a lot faster than their 'simulate' method, with the same results. Turn it off to debug the 'simulate' method of such modules.
+        """
         from .simulator import Simulator
-        with Simulator(self, str(vcd_file_name), timescale) as context:
+        with Simulator(self, str(vcd_file_name) if vcd_file_name is not False else False, timescale, compiled) as context:
             context.dump_signals(signal_pattern=signal_pattern, add_unnamed_scopes=add_unnamed_scopes)
             return context.simulate(end_time)
 

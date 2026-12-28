@@ -11,8 +11,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    - name: Setup Graphviz
-      run: sudo apt-get update && sudo apt-get install -y graphviz
+    - name: Setup Graphviz and Icarus Verilog
+      run: sudo apt-get update && sudo apt-get install -y graphviz iverilog
     - name: Set up Python
       uses: actions/setup-python@v5
       with:

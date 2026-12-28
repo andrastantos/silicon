@@ -108,8 +108,7 @@ def convert_to_junction(thing: Any, type_hint: Optional['NetType']=None) -> Opti
     if type(thing) is int and Context.current() == Context.simulation:
         # Same result as below, but without creating a constant: that needs a new Number type for every different value,
         # which is slow, and those types are never freed. (Subclasses of int, such as bool and IntEnum have their own conversion.)
-        from .number import Number
-        return Number.NetValue(thing)
+        return thing
 
     from .constant import ConstantModule, _const
     from .primitives import Concatenator
@@ -427,6 +426,16 @@ def adjust_precision_sim(input_value: Optional[int], input_precision: int, targe
         return input_value << -shift
     else:
         return input_value
+
+def get_sim_bits(sim_value: Optional[Union[int, 'NetValue']]) -> Optional[int]:
+    """
+    Returns the bit-pattern (including the fractional bits) of a value in simulation or None, if that's X.
+    """
+    if sim_value is None or type(sim_value) is int:
+        return sim_value
+    if isinstance(sim_value, int):
+        return int(sim_value) # bool, for example
+    return sim_value.value
 
 def first_bit_set(x):
     """

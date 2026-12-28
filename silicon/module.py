@@ -1,9 +1,9 @@
 # We will be able to rework generic modules when https://www.python.org/dev/peps/pep-0637/ becomes reality (currently targeting python 3.10)
 # Well, that PEP got rejected, so I guess there goes that...
-from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, Generator, Sequence, Callable
+from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, Generator, Sequence, Callable, NamedTuple
 import typing
 from collections import OrderedDict
-from .port import Junction, Port, Output, Input, Wire, JunctionBase, is_port, is_junction_base
+from .port import Junction, Port, Output, Input, Wire, JunctionBase, is_port, is_junction_base, EdgeType
 from .net_type import NetType, NetTypeMeta
 from .utils import is_junction, str_block, TSimEvent, ContextMarker, first, Context
 from .tracer import Tracer
@@ -12,7 +12,7 @@ from enum import Enum
 from .ordered_set import OrderedSet
 from .exceptions import SimulationException, SyntaxErrorException, InvalidPortError
 from threading import RLock
-from itertools import chain, zip_longest
+from itertools import chain
 from .utils import is_input_port, is_output_port, is_wire, is_module, fill_arg_names, is_iterable, MEMBER_DELIMITER, first, implicit_adapt, convert_to_junction
 from .utils import ScopedAttr
 from .state_stack import StateStackElement
@@ -99,6 +99,16 @@ class GlobalSymbolTable(object):
         self.modules
     def find_module(self, module: 'Module') -> bool:
         pass
+
+class ClockedSimExpressions(NamedTuple):
+    """
+    What Module._get_clocked_sim_expressions returns
+    """
+    clock_port: 'Junction'
+    edge: EdgeType
+    condition: str
+    values: Dict['Junction', str]
+    initialize: Optional[Callable[[], None]] = None
 
 class Module(object):
     _in_new = False
@@ -283,6 +293,68 @@ class Module(object):
         Apart from primitives, most test-bench modules will implement this method to drive stimulus and test resposnes.
         """
         pass
+    sim_expressions_describe = ("simulate", )
+    """
+    The methods that 'get_sim_expressions' (or '_get_clocked_sim_expressions') is an alternative of. If a sub-class overrides any of
+    these, but not 'get_sim_expressions', the inherited expressions are not used.
+
+    If 'simulate' calls other methods of the module that do something that the expressions do as well, those must be listed too.
+    Methods that the expressions also depend on, such as 'get_unknown_sim_value', don't need to be.
+    """
+
+    def get_sim_expressions(self, value_of: Callable[['Junction'], str]) -> Dict['Junction', str]:
+        """
+        Combinational modules can implement this to make their simulation faster.
+
+        Returns the value of each output as a Python expression. For instance:
+
+            def get_sim_expressions(self, value_of):
+                a, b = value_of(self.a), value_of(self.b)
+                return {
+                    self.sum: f"{a} ^ {b}",
+                    self.carry: f"{a} & {b}",
+                }
+
+        'value_of' returns the text that stands for the value of an input in the expressions.
+
+        Either all outputs must be listed, or none of them: if the result is empty, the 'simulate' method is used.
+
+        The expressions are evaluated every time any of these inputs change. All values are integers: for enums, that's their numeric
+        value. If any of the inputs that an expression uses is X, 'get_unknown_sim_value' is called for that output instead. The result
+        of an expression can be None for X.
+
+        They're not used if the module has fractional or composite ports: the 'simulate' method is needed for these. Other modules
+        don't need a 'simulate' method. If they have one, it must give the same results.
+        """
+        return {}
+
+    def get_unknown_sim_value(self, output: 'Junction') -> Any:
+        """
+        Returns the value of an output, if any of the inputs that its expression uses is X. See 'get_sim_expressions'.
+        Use the 'sim_value' of the inputs to compute it.
+
+        The default is that the output is X as well.
+        """
+        return None
+
+    def _get_clocked_sim_expressions(self, value_of: Callable[[Any], str]) -> Optional['ClockedSimExpressions']:
+        """
+        The same as 'get_sim_expressions' for modules that only do something at one edge of a clock, such as registers.
+
+        Returns None if the 'simulate' method must be used.
+
+        - 'value_of' accepts anything that's not a port as well. These are used as constants.
+        - Composite outputs must be listed by their (leaf) members.
+        - The outputs only change if the condition is true. If any of the inputs in the condition is X, 'get_unknown_sim_value' is
+          called for all outputs. These inputs must be integers.
+        - 'get_unknown_sim_value' is called for an output if any of the inputs in its expression is X, or changes together with the clock.
+          Inputs that only the condition uses are not checked for that: their new value is used.
+        - If the clock changes from or to X, all outputs become X.
+        - 'initialize' is called at the start of the simulation, when constants and simple logic already have their values. The module
+          ignores its clock until then.
+        """
+        return None
+
     def is_combinational(self) -> bool:
         """
         Returns True if the module is purely combinational, False otherwise
@@ -1166,9 +1238,11 @@ class Module(object):
                             old_source = junction.get_source()
                             if junction.is_specialized() and old_source is not None and old_source.is_specialized():
                                 if junction.get_net_type() is not old_source.get_net_type():
-                                    rerun = insert_adaptor(old_source, junction, junction.get_net_type(), junction.source_scope, force=False)
+                                    rerun |= insert_adaptor(old_source, junction, junction.get_net_type(), junction.source_scope, force=False)
                             elif old_source is not None and old_source.is_specialized():
+                                # This is a member that didn't exist above. Others, that we've already looked at, can depend on its type
                                 junction.set_net_type(old_source.get_net_type())
+                                rerun = True
                 # We also need to insert adaptors for loopbacks: This forces XNets with loopbacks to be broken up into
                 # multiple pieces thus generating proper RTL and simulation.
                 # Consider the following cenario:
@@ -1471,70 +1545,37 @@ class Module(object):
         def is_top_level(self) -> bool:
             return self.netlist.top_level is self._true_module
 
-        def is_equivalent(self, other: 'module', netlist: 'NetList') -> bool:
+        def get_variant_key(self, netlist: 'NetList') -> Tuple:
             """
-            Determines if 'self' and 'other' can share the same module body. We use the following rules:
+            Two instances of the same module class can only share the same module body if their keys are the same (and 'is_equivalent'
+            returns True). The key contains the following:
 
-            1. Both have exactly the same ports (names and types)
-            2. Both have exactly the same wires (names and types)
-            3. Both have exactly the same sub-modules (they're all equivalent) <-- THIS MEANS RECURSION!!
-            4. Both have exactly the same generic arguments (as passed in to 'Construct'. Names, types and values of arguments must match)
-            5. Both have exactly the same custom parameters (as determined by the custom_parameters dict member)
-
-            If 'generate' of a module is customized, most likely this method needs customization as well.
-
-            IMPORTANT: All implementation must be transitive. That is, if is_equivalent(A, B) and is_equivalent(B, C)
-                       then is_equivalent(A, C) must be True as well.
-
-            NOTE: in order to not call is_equivalent many many times, an equivalency-map is stored in the netlist.
-            NOTE: this function will be called from Netlist in inverse hierarchy order, that is, leaf nodes first,
-                  top level last. This ensures that all sub-modules within 'self' and 'other' are already visited
-                  and can be quickly checked for equivalency.
+            1. All ports (names and types)
+            2. All wires (names and types)
+            3. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
+               that is, leaf nodes first, top level last.
             """
+            def junction_key(name: str, junction: 'Junction') -> Tuple:
+                kind = type(junction.get_underlying_junction())
+                if not junction.is_specialized():
+                    return (name, kind)
+                # Types are compared by identity: '==' could mean something else for them.
+                # The type of generic members is not part of the type of the composite, so these can still be different
+                member_types = tuple(id(member.get_net_type()) for member in junction.get_all_member_junctions(add_self=False)) if junction.is_composite() else ()
+                return (name, kind, id(junction.get_net_type()), member_types)
 
-            if other is self:
-                return True
-            # Short-circuit recursion if we've seen these modules already
-            my_class_name = netlist.get_module_class_name(self._true_module)
-            other_class_name = netlist.get_module_class_name(other)
-            if my_class_name is not None and other_class_name is not None:
-                return my_class_name == other_class_name
-
-            def are_junctions_equivalent(my_junction_name, my_junction, other_junction_name, other_junction) -> bool:
-                if my_junction_name is None or my_junction is None or other_junction_name is None or other_junction is None:
-                    return False
-                if my_junction_name != other_junction_name:
-                    return False
-                if type(my_junction.get_underlying_junction()) is not type(other_junction.get_underlying_junction()):
-                    return False
-                if my_junction.is_specialized() != other_junction.is_specialized():
-                    return False
-                if not my_junction.is_specialized():
-                    return True
-                return my_junction.get_net_type() is other_junction.get_net_type()
-
-            ports_are_ok = all(
-                are_junctions_equivalent(my_port_name, my_port, other_port_name, other_port)
-                for ((my_port_name, my_port), (other_port_name, other_port)) in zip_longest(self._true_module.get_ports().items(), other.get_ports().items(), fillvalue=(None, None))
+            return (
+                tuple(junction_key(name, port) for name, port in self.get_ports().items()),
+                tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
+                tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules)
             )
-            if not ports_are_ok:
-                return False
-            wires_are_ok = all(
-                are_junctions_equivalent(my_wire_name, my_wire, other_wire_name, other_wire)
-                for ((my_wire_name, my_wire), (other_wire_name, other_wire)) in zip_longest(self._true_module.get_wires().items(), other.get_wires().items(), fillvalue=(None, None))
-            )
-            if not wires_are_ok:
-                return False
 
-            if len(self._sub_modules) != len(other._impl._sub_modules):
-                return False
-            sub_modules_are_ok = all(
-                my_submodule._impl.is_equivalent(other_submodule, netlist)
-                for my_submodule, other_submodule in zip(self._sub_modules, other._impl._sub_modules)
-            )
-            if not sub_modules_are_ok:
-                return False
-
+        def is_equivalent(self, other: 'Module') -> bool:
+            """
+            Determines if 'self' and 'other', which have the same class and the same 'get_variant_key', can share the same module body.
+            This is the case if both have exactly the same generic arguments (as passed in to 'construct'. Names, types and values of
+            arguments must match). These are not part of the key, because they can be anything, including things that can't be hashed.
+            """
             if len(self._construct_args) != len(other._impl._construct_args):
                 return False
             all_construct_args_are_ok = all(

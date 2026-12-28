@@ -805,7 +805,7 @@ def test_unsigned_cast(mode="sim"):
             for i in range(128,255):
                 self.i1 <<= i
                 yield 10
-                assert (self.os.sim_value.value) & 255 == i
+                assert self.os.sim_value & 255 == i
             self.i1 <<= si.Unsigned(8)(-1)
             self.is1 <<= si.Signed(8)(255)
             self.i2 <<= 1

@@ -1,5 +1,5 @@
 #!/usr/bin/pip3 install -r requirements.txt
 
-pyvcd
+pyvcd>=0.4.0
 pytest
 graphviz
