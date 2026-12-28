@@ -1,4 +1,4 @@
-from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
+from typing import Container, Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
 import typing
 from .ordered_set import OrderedSet
 from collections import OrderedDict
@@ -644,6 +644,8 @@ class Netlist(object):
             # The names and instances of the variants for each module class and variant key. Large designs have hundreds of
             # variants of the same primitive, so comparing each instance to all of them would take very long.
             variants_by_key: Dict[Tuple, List[Tuple[str, List['Module']]]] = {}
+            # Numbered variants must not take the name of another class, even if we get to that one only later
+            used_names = set(type(module).__name__ for module in self.modules)
 
             def _populate_module_variants(module: 'Module'):
                 # First recurse into all sub-modules, then deal with this one...
@@ -678,7 +680,8 @@ class Netlist(object):
                         if self.module_class_short_name_map[module_class_short_name] != module_class_base_name:
                             module_class_name = module_class_base_name
                     if variant_cnt != 0:
-                        module_class_name += "_" + str(variant_cnt+1)
+                        module_class_name = self._get_numbered_name(module_class_name, variant_cnt+1, used_names)
+                    used_names.add(module_class_name)
                     variant_instances = [module]
                     self.module_variants[module_class_base_name][module_class_name] = variant_instances
                     candidates.append((module_class_name, variant_instances))
@@ -729,6 +732,15 @@ class Netlist(object):
         vprint(VerbosityLevels.instantiation, "Module hierarchy:")
         print_submodules(self.top_level)
 
+    @staticmethod
+    def _get_numbered_name(name: str, number: int, used_names: Container[str]) -> str:
+        """
+        Returns 'name' with the first number that makes it different from all the used names, starting from 'number'
+        """
+        while f"{name}_{number}" in used_names:
+            number += 1
+        return f"{name}_{number}"
+
     def _rename_reserved_module_classes(self, back_end: 'BackEnd') -> None:
         """
         Changes the names of module classes that are keywords in the generated language.
@@ -736,14 +748,16 @@ class Netlist(object):
         Elaboration doesn't know what that language is, so it can't take care of this.
         """
         reserved_names = frozenset(back_end.get_reserved_names())
+        used_names = set(self.module_to_class_map.values())
         for module_class_base_name, variants in self.module_variants.items():
             if reserved_names.isdisjoint(variants.keys()):
                 continue
             renamed_variants = OrderedDict()
             for module_class_name, variant_instances in variants.items():
                 if module_class_name in reserved_names:
-                    # Only the first variant can be a keyword: the rest are numbered already, starting from 2.
-                    module_class_name += "_1"
+                    # Only the first variant can be a keyword: the rest are numbered already
+                    module_class_name = self._get_numbered_name(module_class_name, 1, used_names)
+                    used_names.add(module_class_name)
                     for module in variant_instances:
                         self.module_to_class_map[module] = module_class_name
                 renamed_variants[module_class_name] = variant_instances

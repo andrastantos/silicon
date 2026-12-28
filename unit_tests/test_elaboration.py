@@ -567,6 +567,43 @@ def test_keyword_as_top_level_class_name():
             top()
     assert "Name table is reserved and can't be used" in " ".join(str(error.value).split())
 
+@pytest.mark.parametrize("numbered_first", (True, False))
+@pytest.mark.parametrize("name, clashing_names, expected", (
+    ("foo", ("foo_2", ), ("foo", "foo_3")),
+    ("foo", ("foo_2", "foo_3"), ("foo", "foo_4")),
+    ("table", ("table_1", ), ("table_2", "table_3")),
+    ("table", ("table_2", ), ("table_1", "table_3")),
+    ("table", ("table_1", "table_2"), ("table_3", "table_4")),
+))
+def test_numbered_module_class_name_clash(name, clashing_names, expected, numbered_first):
+    """
+    Variants of a class are numbered, but these names can't be the same as that of another class. That one keeps its name.
+    """
+    class _Inverter(Module):
+        a = Input()
+        y = Output()
+        def body(self):
+            self.y <<= ~self.a
+    numbered_class = type(name, (_Stage, ), {})
+    clashing_classes = tuple(type(clashing_name, (_Inverter, ), {}) for clashing_name in clashing_names)
+    class top(Module):
+        a = Input(logic)
+        b = Input(Unsigned(4))
+        y = Output(logic)
+        z = Output(Unsigned(4))
+        def body(self):
+            def numbered():
+                self.z <<= numbered_class()(self.b, self.b)
+                return numbered_class()(self.a, self.a)
+            value = numbered() if numbered_first else self.a
+            for clashing_class in clashing_classes:
+                value = clashing_class()(value)
+            self.y <<= value if numbered_first else value ^ numbered()
+
+    modules, instances = _module_and_instance_names(top)
+    assert sorted(modules) == sorted(("top", ) + clashing_names + expected)
+    assert sorted(instances) == sorted(clashing_names + expected)
+
 @pytest.mark.parametrize("where", ["class", "construct"])
 def test_wire_attribute_with_default(where):
     def body(self):
