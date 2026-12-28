@@ -67,12 +67,16 @@ def all_values(net_type):
         return (None, *Color)
     return (None, *(Number.NetValue(v, net_type.precision) for v in range(net_type.min_sim_val, net_type.max_sim_val + 1)))
 
-@pytest.mark.parametrize("gate_name,types", gate_inputs, ids=lambda x: x if isinstance(x, str) else ",".join(str(getattr(t, "__name__", t)) for t in x))
-def test_gates(gate_name, types, compiled_types):
+def get_type_names(x):
+    return x if isinstance(x, str) else ",".join(str(getattr(t, "__name__", t)) for t in x)
+
+def check_all_inputs(create, types, compiled_types):
     """
-    Compiled gates must give the same result as their 'simulate' method for every possible combination of inputs
+    Simulates a module both ways, with every possible combination of input values. The results must be the same.
+
+    'create' gets the inputs and returns the output. The inputs have the given types: anything that's not a type is a constant.
+    Returns the results and the types of the modules that got compiled.
     """
-    gate_type = getattr(gates, gate_name)
     is_port = tuple(isinstance(t, type) for t in types)
     results = []
 
@@ -80,7 +84,7 @@ def test_gates(gate_name, types, compiled_types):
         def body(self):
             self.ins = tuple(Wire(t) if p else t for t, p in zip(types, is_port))
             self.o = Wire()
-            self.o <<= gate_type(*self.ins)
+            self.o <<= create(*self.ins)
 
         def simulate(self):
             values = []
@@ -98,12 +102,155 @@ def test_gates(gate_name, types, compiled_types):
     simulate(Top, compiled=False)
     assert compiled_types == []
     simulate(Top, compiled=True)
-    # Fractional numbers are always simulated by the 'simulate' method
-    assert compiled_types == ([] if any(t is F for t in types) else [gate_type])
+    assert len(results[0]) == len(results[1])
     for (inputs, expected), (_, value) in zip(*results):
         assert type(value) is type(expected) and value == expected, f"{inputs}"
-    assert any(value is None for _, value in results[0])
     assert any(value is not None for _, value in results[0])
+    return dict(results[0]), compiled_types
+
+@pytest.mark.parametrize("gate_name,types", gate_inputs, ids=get_type_names)
+def test_gates(gate_name, types, compiled_types):
+    """
+    Compiled gates must give the same result as their 'simulate' method for every possible combination of inputs
+    """
+    gate_type = getattr(gates, gate_name)
+    results, compiled = check_all_inputs(gate_type, types, compiled_types)
+    # Fractional numbers are always simulated by the 'simulate' method
+    assert compiled == ([] if any(t is F for t in types) else [gate_type])
+    assert None in results.values()
+
+select_inputs = {
+    # The names of the ports of the ones that are not positional, then the types of all the inputs
+    "two": ((), (U1, U2, U2)),
+    "mixed_types": ((), (U1, U2, S2)),
+    "partial": ((), (U2, U2, U1, U2)),
+    "partial_default": (("default_port", ), (U2, U1, U2, U1, U2)),
+    "full": ((), (U2, U1, U1, U1, U1)),
+    "full_default": (("default_port", ), (U2, U1, U1, U1, U1, U1)),
+    "one": ((), (U2, U3)),
+    "wide_selector": (("default_port", ), (U3, U2, U1, U2)),
+    "sparse": (("value_4", "value_1", "default_port"), (U3, U2, U2, U2)),
+    "limited_selector": (("value_1", "value_2", "value_3", "value_4", "value_5"), (R, U1, U1, U1, U1, U1)), # All values of the selector are covered
+    "signed_selector": (("value_0", "value_1", "default_port"), (S2, U2, U2, U2)),
+    "signed_selector_positional": ((), (S2, U1, U1, U1, U1)), # Negative selectors don't select anything
+    "constant_values": ((), (U2, 3, -1, U2)),
+    "constant_selector": ((), (1, U2, U2)),
+}
+
+@pytest.mark.parametrize("name", select_inputs.keys())
+def test_select(name, compiled_types):
+    port_names, types = select_inputs[name]
+    positional = len(types) - len(port_names)
+    def create(*ports):
+        return Select(*ports[:positional], **dict(zip(port_names, ports[positional:])))
+    _, compiled = check_all_inputs(create, types, compiled_types)
+    assert compiled == [Select]
+
+one_hot_inputs = {
+    "one": ((), (U1, U2)),
+    "one_default": (("default_port", ), (U1, U2, U2)),
+    "two": ((), (U1, U2, U1, U2)),
+    "two_default": (("default_port", ), (U1, U2, U1, U2, U2)),
+    "three": ((), (U1, U1, U1, U1, U1, U1)),
+    "three_default": (("default_port", ), (U1, U1, U1, U1, U1, U1, U1)),
+    "wide_selectors": (("default_port", ), (U2, U1, S2, U1, U1)),
+    "mixed_types": ((), (U1, U2, U1, S3)),
+    "reverse_order": (("selector_2", "value_2", "value_1", "selector_1", "selector_0", "value_0"), (U1, U1, U1, U1, U1, U1)),
+    "constants": (("default_port", ), (U1, 3, U1, U2, 1, 5, 7)),
+}
+
+@pytest.mark.parametrize("name", one_hot_inputs.keys())
+@pytest.mark.parametrize("select_type", (SelectOne, SelectFirst))
+def test_one_hot_select(select_type, name, compiled_types):
+    port_names, types = one_hot_inputs[name]
+    positional = len(types) - len(port_names)
+    def create(*ports):
+        return select_type(*ports[:positional], **dict(zip(port_names, ports[positional:])))
+    _, compiled = check_all_inputs(create, types, compiled_types)
+    assert compiled == [select_type]
+
+def test_select_results(compiled_types):
+    """
+    The same results both ways could still be wrong both ways
+    """
+    results, _ = check_all_inputs(Select, (U2, U1, U1), compiled_types)
+    assert [results[key] for key in ((0, 0, 1), (1, 0, 1), (2, 0, 1), (None, 1, 1), (0, 1, None), (1, 1, None))] == [0, 1, None, None, 1, None]
+    compiled_types.clear()
+    results, _ = check_all_inputs(SelectOne, (U1, U2, U1, U2), compiled_types)
+    assert [results[key] for key in ((1, 2, 0, 3), (0, 2, 1, 3), (1, 2, 1, 3), (1, 3, 1, 3), (0, 1, 0, 1), (1, 2, 0, None))] == [2, 3, None, 3, None, 2]
+    compiled_types.clear()
+    results, _ = check_all_inputs(SelectFirst, (U1, U2, U1, U2), compiled_types)
+    assert [results[key] for key in ((1, 2, 1, 3), (0, 2, 1, 3), (1, 2, None, 3), (None, 2, 1, 3), (0, 1, 0, 1), (1, 2, 1, None))] == [2, 3, 2, None, None, 2]
+
+@pytest.mark.parametrize("net_type", (Unsigned(4), Signed(4), Number(min_val=1, max_val=9), Number(min_val=-3, max_val=7), Number(length=4, signed=True, precision=1)), ids=str)
+@pytest.mark.parametrize("key", (0, 2, 3, slice(3, 0), slice(3, 2), slice(2, 1), slice(1, 0)), ids=str)
+def test_slice(net_type, key, compiled_types):
+    if net_type.precision > 0 and (key == 3 or getattr(key, "start", 0) == 3):
+        pytest.skip("Out of bounds")
+    _, compiled = check_all_inputs(lambda port: port[key], (net_type, ), compiled_types)
+    assert compiled == ([Number.Accessor] if net_type.precision == 0 else [])
+
+@pytest.mark.parametrize("types", ((U2, U3), (S2, U1, S3), (U1, ), (R, SR), (E, U1), (U2, "2'b10", U1), (F, U1)), ids=get_type_names)
+def test_concat(types, compiled_types):
+    def create(*ports):
+        return concat(*ports)
+    if any(isinstance(t, str) for t in types):
+        types = tuple(t for t in types if not isinstance(t, str))
+        def create(first, second):
+            return concat(first, "2'b10", second)
+    _, compiled = check_all_inputs(create, types, compiled_types)
+    assert Concatenator in compiled or F in types
+
+@pytest.mark.parametrize("net_type", (Unsigned(5), Signed(5)), ids=str)
+@pytest.mark.parametrize("types", ((U2, U3), (S2, S3), (U2, S3), (S2, R)), ids=get_type_names)
+def test_partial_assignment(net_type, types, compiled_types):
+    def create(high, low):
+        w = Wire(net_type)
+        w[4:3] <<= high
+        w[2:0] <<= low
+        return w
+    results, compiled = check_all_inputs(create, types, compiled_types)
+    assert compiled == [Number.Instance.PhiSlice]
+    for (high, low), value in results.items():
+        if value is not None:
+            assert net_type.min_val <= value <= net_type.max_val
+            assert value & 31 == (high.value & 3) << 3 | low.value & 7
+
+@pytest.mark.parametrize("types", (
+    (U3, U2), (U3, S3), (U3, S2), (S3, U3), (S3, U2), (S3, S2), (S3, Signed(5)), (U2, U3), (R, U3), (SR, S3), (SR, U2), (F, U3)
+), ids=get_type_names)
+def test_size_adaptor(types, compiled_types):
+    input_type, output_type = types
+    def create(port):
+        return Number.SizeAdaptor(input_type=input_type, output_type=output_type)(port)
+    results, compiled = check_all_inputs(create, (input_type, ), compiled_types)
+    assert compiled == ([] if input_type is F else [Number.SizeAdaptor])
+
+def test_trivial_adaptor(compiled_types):
+    results, compiled = check_all_inputs(lambda port: Number.TrivialAdaptor(S3, Signed(4))(port), (S3, ), compiled_types)
+    assert compiled == [Number.TrivialAdaptor]
+    assert all(value == input for (input, ), value in results.items() if input is not None)
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_adaptor_out_of_range(compiled):
+    """
+    SizeAdaptor cuts off bits, but the result must still be valid for types that don't use the full range of their bits
+    """
+    class Top(Module):
+        def body(self):
+            self.i = Wire(U3)
+            self.o = Wire(R)
+            self.o <<= Number.SizeAdaptor(input_type=U3, output_type=R)(self.i)
+        def simulate(self):
+            self.i <<= 5
+            yield 1
+            values.append(self.o.sim_value)
+            self.i <<= 7
+            yield 1
+    values = []
+    with pytest.raises((SimulationException, SyntaxErrorException)):
+        simulate(Top, compiled)
+    assert values == [5]
 
 @pytest.mark.parametrize("compiled", (False, True))
 def test_register_sees_old_value(compiled):
@@ -255,6 +402,19 @@ def test_overridden_methods(compiled_types):
     assert len(compiled_types) == 2
     simulate(Top, False)
     assert results == [[1, 1, 1, 1, 1]] * 2
+
+@pytest.mark.parametrize("select_type", (Select, SelectOne, SelectFirst))
+def test_overridden_select(select_type, compiled_types):
+    class Other(select_type):
+        def _get_selected_port(self):
+            return self.value_ports[0]
+    class Same(select_type):
+        pass
+    results, compiled = check_all_inputs(Other, (U1, U2, U1, U2), compiled_types)
+    assert compiled == []
+    assert all(value == inputs[1] for inputs, value in results.items())
+    _, compiled = check_all_inputs(Same, (U1, U2, U1, U2), compiled_types)
+    assert compiled == [Same]
 
 def make_top(expression, net_type=Unsigned(4), output_type=Unsigned(4), value=9, combinational=True):
     class BadModule(Module):

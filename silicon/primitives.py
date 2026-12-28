@@ -73,10 +73,20 @@ def _zero(output_port: Junction) -> str:
     """The all-0 filler of an and-or select: it must be signed for a signed output, or it makes the whole expression unsigned"""
     return f"{output_port.get_net_type().length}'{'s' if _is_signed(output_port) else ''}b0"
 
+def _get_select_expression(choices: Sequence[Tuple[str, str]], default: str) -> str:
+    """
+    Returns a Python expression for simulation: the value from the first (condition, value) pair, where the condition is true
+    """
+    return "".join(f"{value} if {condition} else " for condition, value in choices) + default
+
+def _get_port_sim_value(port: Optional[Junction]) -> Any:
+    return None if port is None else port.sim_value
+
 class Select(Module):
     """
     Selector (mux), where the selector is binary encoded
     """
+    sim_expressions_describe = ("simulate", "_get_selected_port")
     outline_limit = 4
 
     output_port = Output()
@@ -139,14 +149,27 @@ class Select(Module):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            if self.selector_port.sim_value is None:
-                self.output_port <<= None
-                continue
-            selected_input_idx = self.selector_port.sim_value
-            if selected_input_idx not in self.value_ports:
-                self.output_port <<= self.default_port
-            else:
-                self.output_port <<= self.value_ports[selected_input_idx]
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        """
+        Returns the port that the output is equal to in simulation, or None if that's not known
+        """
+        selected_input_idx = self.selector_port.sim_value
+        if selected_input_idx is None:
+            return None
+        return self.value_ports.get(selected_input_idx, self.default_port)
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        return _get_port_sim_value(self._get_selected_port())
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        selector = value_of(self.selector_port)
+        choices = [(f"{selector} == {idx}", value_of(value)) for idx, value in self.value_ports.items()]
+        selector_type = self.selector_port.get_net_type()
+        if set(self.value_ports.keys()).issuperset(range(selector_type.min_val, selector_type.max_val + 1)):
+            # One of the values is always selected, so we don't have to test for the last one
+            default = choices.pop()[1]
+        else:
+            default = value_of(self.default_port) if self.has_default() else "None"
+        return {self.output_port: _get_select_expression(choices, default)}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
@@ -256,6 +279,7 @@ class _SelectOneHot(Module):
     """
     One-hot encoded selector base-class
     """
+    sim_expressions_describe = ("simulate", "_get_selected_port")
     output_port = Output()
     default_port = Input(keyword_only=True, can_be_deleted=True)
     def construct(self):
@@ -353,6 +377,21 @@ class _SelectOneHot(Module):
                 raise SyntaxErrorException(f"Value input index {idx} doesn't have associated selector")
             self.selector_to_value_map[self.selector_ports[idx]] = value
 
+    def _get_selected_port(self) -> Optional[Junction]:
+        """
+        Returns the port that the output is equal to in simulation, or None if that's not known
+        """
+        raise NotImplementedError
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        return _get_port_sim_value(self._get_selected_port())
+    def _get_sim_choices(self, value_of: Callable) -> Tuple[Sequence[Tuple[str, str]], str]:
+        """
+        Returns the selectors and their values, then the default value for 'get_sim_expressions'
+        """
+        # The ports can be connected in any order, SelectFirst needs them in the order of their index
+        choices = [(value_of(self.selector_ports[idx]), value_of(self.value_ports[idx])) for idx in sorted(self.selector_ports.keys())]
+        return choices, value_of(self.default_port) if self.has_default() else "None"
+
     def is_combinational(self) -> bool:
         """
         Returns True if the module is purely combinational, False otherwise
@@ -371,28 +410,37 @@ class SelectOne(_SelectOneHot):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            found = False
-            selected_value = None
-            for selector in self.selector_ports.values():
-                if selector.sim_value is None:
-                    self.output_port <<= self.default_port
-                    found = True
-                    break
-                if selector.sim_value != 0:
-                    # Normally we don't like several selectors being 1 at the same time (selectors being one-hot), but
-                    # if the associated values are the same, that's not an actual problem. The and-or logic behind the
-                    # synthesized logic will actually produce the expected value, so let's accept it.
-                    if found:
-                        if selected_value != self.selector_to_value_map[selector].sim_value:
-                            # Due to simultanious changes (that are delayed by delta) it's possible that we have multiple inputs set even if that should not occur in a no-delay simulation
-                            self.output_port <<= None
-                            break
-                            #raise SimulationException(f"Multiple selectors set on one-hot encoded selector", self)
-                    found = True
-                    selected_value = self.selector_to_value_map[selector].sim_value
-                    self.output_port <<= self.selector_to_value_map[selector]
-            if not found:
-                self.output_port <<= self.default_port
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        selected_port = None
+        for idx, selector in self.selector_ports.items():
+            selector_value = selector.sim_value
+            if selector_value is None:
+                return self.default_port
+            if selector_value != 0:
+                value_port = self.value_ports[idx]
+                # Normally we don't like several selectors being 1 at the same time (selectors being one-hot), but
+                # if the associated values are the same, that's not an actual problem. The and-or logic behind the
+                # synthesized logic will actually produce the expected value, so let's accept it.
+                if selected_port is not None and selected_port.sim_value != value_port.sim_value:
+                    # Due to simultanious changes (that are delayed by delta) it's possible that we have multiple inputs set even if that should not occur in a no-delay simulation
+                    return None
+                    #raise SimulationException(f"Multiple selectors set on one-hot encoded selector", self)
+                selected_port = value_port
+        return self.default_port if selected_port is None else selected_port
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        self.init_map()
+        if len(self.selector_ports) != len(self.value_ports):
+            return {}
+        choices, default = self._get_sim_choices(value_of)
+        expression = _get_select_expression(choices, default)
+        if len(choices) > 1:
+            count = " + ".join(f"({selector} != 0)" for selector, _ in choices)
+            pairs = ", ".join(f"({selector}, {value})" for selector, value in choices)
+            # Several selectors are set: that's only valid if all of them select the same value
+            multiple = f"(lambda values: values.pop() if len(values) == 1 else None)({{value for selector, value in ({pairs}) if selector}})"
+            expression = f"({expression}) if {count} < 2 else {multiple}"
+        return {self.output_port: expression}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         self.init_map()
@@ -466,26 +514,27 @@ class SelectFirst(_SelectOneHot):
         inputs = tuple(self.get_inputs().values())
         while True:
             yield inputs
-            use_default = True
-            for idx in range(len(self.selector_ports)):
-                try:
-                    selector = self.selector_ports[idx]
-                except:
-                    raise SimulationException(f"SelectFirst is missing input selector for index {idx}", self)
-                try:
-                    value = self.value_ports[idx]
-                except:
-                    raise SimulationException(f"SelectFirst is missing input value for index {idx}", self)
-                if selector.sim_value is None:
-                    use_default = False
-                    self.output_port <<= None
-                    break
-                if selector.sim_value != 0:
-                    use_default = False
-                    self.output_port <<= value
-                    break
-            if use_default:
-                self.output_port <<= self.default_port
+            self.output_port <<= self._get_selected_port()
+    def _get_selected_port(self) -> Optional[Junction]:
+        for idx in range(len(self.selector_ports)):
+            try:
+                selector_value = self.selector_ports[idx].sim_value
+            except KeyError:
+                raise SimulationException(f"SelectFirst is missing input selector for index {idx}", self)
+            try:
+                value_port = self.value_ports[idx]
+            except KeyError:
+                raise SimulationException(f"SelectFirst is missing input value for index {idx}", self)
+            if selector_value is None:
+                return None
+            if selector_value != 0:
+                return value_port
+        return self.default_port
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        indices = set(range(len(self.selector_ports)))
+        if self.selector_ports.keys() != indices or self.value_ports.keys() != indices:
+            return {} # Let 'simulate' report the error
+        return {self.output_port: _get_select_expression(*self._get_sim_choices(value_of))}
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         #self.init_map()
@@ -617,6 +666,8 @@ class Concatenator(Module):
         while True:
             yield inputs
             self.output_port <<= net_type.simulate_concatenated_expression(cache)
+    def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+        return {self.output_port: self.output_port.get_net_type().get_concatenated_sim_expression(self.input_map, value_of)}
 
     def is_combinational(self) -> bool:
         """

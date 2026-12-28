@@ -1,4 +1,4 @@
-from typing import Optional, Any, Tuple, Generator, Union, Dict, Set, Sequence, Union
+from typing import Optional, Any, Tuple, Generator, Union, Dict, Set, Sequence, Union, Callable
 import enum
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, AdaptTypeError, InvalidPortError
 from .net_type import NetType, KeyKind, NetTypeFactory, NetTypeMeta
@@ -654,6 +654,15 @@ class Number(NetTypeFactory):
             while True:
                 yield self.input_port
                 self.output_port <<= self.static_sim(self.input_port.sim_value, self.key, precision)
+        def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+            expression = value_of(self.input_port)
+            if self.key.end > 0:
+                expression = f"{expression} >> {self.key.end}"
+            mask = (1 << self.key.length) - 1
+            input_type = self.input_port.get_net_type()
+            if input_type.min_val < 0 or input_type.max_val >> self.key.end > mask:
+                expression = f"({expression}) & {mask}"
+            return {self.output_port: expression}
         def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
             assert False
         def is_combinational(self) -> bool:
@@ -697,6 +706,8 @@ class Number(NetTypeFactory):
             while True:
                 yield self.input_port
                 self.output_port <<= self.input_port.sim_value
+        def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+            return {self.output_port: value_of(self.input_port)}
         def is_combinational(self) -> bool:
             """
             Returns True if the module is purely combinational, False otherwise
@@ -753,6 +764,9 @@ class Number(NetTypeFactory):
                     # So far we've done what the RTL is doing. However, that might still be a mistake if output is not a full power-of-two range.
                     # This however will get caught in the implementation if __ilshift__
                     self.output_port <<= self.output_port.get_net_type().bits_to_net_value(bits)
+        def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+            input_type = self.input_port.get_net_type()
+            return {self.output_port: self.output_port.get_net_type().bits_to_sim_expression(value_of(self.input_port), input_type.min_val, input_type.max_val)}
         def is_combinational(self) -> bool:
             """
             Returns True if the module is purely combinational, False otherwise
@@ -1009,6 +1023,8 @@ class Number(NetTypeFactory):
                 while True:
                     yield inputs
                     self.output_port <<= net_type.simulate_concatenated_expression(cache)
+            def get_sim_expressions(self, value_of: Callable) -> Dict[Junction, str]:
+                return {self.output_port: self.output_port.get_net_type().get_concatenated_sim_expression(self.input_map, value_of)}
 
             def is_combinational(self) -> bool:
                 """
@@ -1200,6 +1216,19 @@ class Number(NetTypeFactory):
             if cls.signed and bits >= 1 << (cls.length - 1):
                 bits -= 1 << cls.length
             return bits if cls.precision == 0 else Number.NetValue(bits, cls.precision)
+
+        @classmethod
+        def bits_to_sim_expression(cls, bits: str, min_val: int, max_val: int) -> str:
+            """
+            The same as bits_to_net_value for 'get_sim_expressions'. The bit-pattern is given as an expression, with the range it can have.
+            """
+            sign_bit = 1 << (cls.length - 1) if cls.signed else 0
+            mask = (1 << cls.length) - 1
+            if min_val >= -sign_bit and max_val <= mask - sign_bit:
+                return bits
+            if not cls.signed:
+                return f"({bits}) & {mask}"
+            return f"((({bits}) & {mask}) ^ {sign_bit}) - {sign_bit}"
 
         @classmethod
         def sim_constant_to_net_value(cls, value: 'Constant') -> Union[int, 'Number.NetValue']:
@@ -1638,6 +1667,19 @@ class Number(NetTypeFactory):
                 # Concatenation works on bit-patterns. The mask is needed for negative values: they would set all the bits above them
                 bits |= (sub_source_bits & mask) << last_top_idx
             return cls.bits_to_net_value(bits)
+
+        @classmethod
+        def get_concatenated_sim_expression(cls, input_map: Dict['Number.Instance.Key', Junction], value_of: Callable) -> str:
+            """
+            The same as simulate_concatenated_expression for 'get_sim_expressions'
+            """
+            parts = []
+            for sub_port, bottom, mask in cls.prep_simulate_concatenated_expression(input_map):
+                part = value_of(sub_port)
+                if sub_port.get_net_type().signed:
+                    part = f"({part} & {mask})"
+                parts.append(f"({part} << {bottom})" if bottom > 0 else part)
+            return cls.bits_to_sim_expression(" | ".join(parts), 0, (1 << cls.length) - 1)
 
 
     net_type = Instance
