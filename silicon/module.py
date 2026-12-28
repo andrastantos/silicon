@@ -812,8 +812,6 @@ class Module(object):
             return self._positional_outputs
         def get_wires(self) -> 'OrderedDict[str, Wire]':
             return self._wires
-        def get_local_wires(self) -> Sequence[Wire]:
-            return self._local_wires.values
         def get_junctions(self, recursive: bool = False) -> Sequence[Junction]:
             if not recursive:
                 return chain(self._junctions.values(), self._local_wires.values())

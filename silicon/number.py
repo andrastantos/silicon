@@ -7,13 +7,6 @@ from .port import Input, Output, Junction, Port, is_junction_base
 from .utils import first, TSimEvent, get_common_net_type, min_none, max_none, adjust_precision, adjust_precision_sim, first_bit_set, Context, NetValue, is_power_of_two, get_sim_bits
 from collections import OrderedDict
 import re
-try:
-    from math import prod
-except:
-    def prod(args):
-        p = 1
-        for a in args: p *= a
-        return a
 
 def __init__mantissa_bits():
     unit_matches = Number.NetValue.__float_parser.match((1.0).hex())
