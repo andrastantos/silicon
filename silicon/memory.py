@@ -164,18 +164,9 @@ def init_mem(init_content, content_width, content_depth):
         elif isinstance(init_content, str):
             f = open(init_content, "rt")
             with f:
-                try:
-                    idx = 0
-                    for line in f:
-                        values = line.split()
-                        for value in values:
-                            int_val = int(value, base=16)
-                            content[idx] = int_val
-                            idx += 1
-                            if idx > content_depth:
-                                break
-                except EOFError:
-                    pass
+                values = (value for line in f for value in line.split())
+                for idx, value in zip(range(content_depth), values):
+                    content[idx] = int(value, base=16)
         else:
             f = BytesIO(init_content)
             with f:

@@ -980,6 +980,17 @@ def test_init_mem_from_bytes(width: int):
         expected[word_cnt] = bits >> (word_cnt * width)
     assert init_mem(data, width, word_cnt + 10) == expected
 
+@pytest.mark.parametrize("separator", (" ", "\n", " \n\n"), ids=("one_line", "lines", "empty_lines"))
+@pytest.mark.parametrize("word_cnt", (0, 3, 4, 5, 10))
+def test_init_mem_from_text(tmp_path, word_cnt: int, separator: str):
+    """
+    Text content is a list of hexadecimal numbers. The ones that don't fit into the memory are ignored.
+    """
+    values = tuple(0xf0 + idx for idx in range(word_cnt))
+    content_file = tmp_path / "content.mem"
+    content_file.write_text(separator.join(f"{value:x}" for value in values))
+    assert init_mem(str(content_file), 8, 4) == dict(enumerate(values[:4]))
+
 if __name__ == "__main__":
     #test_single_port_ram_ff("rtl")
     #test_single_port_ram_ft("rtl")
