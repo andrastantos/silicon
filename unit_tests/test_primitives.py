@@ -685,6 +685,23 @@ def test_reset_value_without_reset(kind: str):
     # Long messages are wrapped
     assert "the reset port is not. If you only need an initial value" in " ".join(str(exception.value).split())
 
+@pytest.mark.parametrize("module_class", (silicon.primitives.GenericReg, silicon.primitives.GenericLatchReg))
+@pytest.mark.parametrize("clk_edge", (EdgeType.Undefined, EdgeType.NoEdge, "posedge", None))
+def test_unsupported_clock_edge(module_class, clk_edge):
+    class Top(Module):
+        clk = ClkPort()
+        i = Input(logic)
+        o = Output(logic)
+        def body(self):
+            reg = module_class(clk_edge)
+            reg.input_port <<= self.i
+            self.o <<= reg.output_port
+            if module_class is silicon.primitives.GenericLatchReg:
+                reg.enable <<= 1
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            Top()
+    assert f"Unsupported clock edge: {clk_edge}" in " ".join(str(error.value).split())
 
 if __name__ == "__main__":
     #test_select()

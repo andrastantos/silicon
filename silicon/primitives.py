@@ -710,7 +710,7 @@ class GenericReg(GenericModule):
         self.clk_edge = clk_edge
         self.members = None # See _get_members
         if self.clk_edge not in (EdgeType.Negative, EdgeType.Positive):
-            raise SyntaxErrorException(f"Unsupported clock edge: {self.edge}")
+            raise SyntaxErrorException(f"Unsupported clock edge: {self.clk_edge}")
 
 
     def body(self) -> None:
@@ -776,7 +776,7 @@ class GenericReg(GenericModule):
         elif (self.clk_edge == EdgeType.Positive):
             edge = "posedge"
         else:
-            raise SyntaxErrorException(f"Unsupported clock edge: {self.edge}")
+            raise SyntaxErrorException(f"Unsupported clock edge: {self.clk_edge}")
         if self.clock_en.has_driver():
             enable_expression, _ = self.clock_en.get_rhs_expression(back_end, target_namespace, None, back_end.get_operator_precedence("?:"))
             input_expression, input_precedence = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("?:"))
