@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import inspect
 import os
 import sys
 from pathlib import Path
@@ -273,23 +274,36 @@ def test_shared_module_body_order():
     names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
     assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_3", "Leaf_2", "Leaf_3", "Leaf"]
 
-def test_instance_with_two_names():
+@pytest.mark.parametrize("second_name", ["attribute", "variable", "loop variable"])
+def test_instance_with_two_names(second_name):
     """
     An instance with more than one name is refused at the end of elaboration, not just when RTL is generated
     """
+    lines = []
+
     class top(Module):
         a = Input(Unsigned(8))
         b = Input(Unsigned(8))
         y = Output(Unsigned(8))
         def body(self):
-            stage = _Stage()
-            self.other_name = stage
+            stage = _Stage(); lines.append(inspect.currentframe().f_lineno)
+            if second_name == "attribute":
+                self.other_name = stage
+            elif second_name == "variable":
+                other_name = stage
+            else:
+                for other_name in (stage, ):
+                    pass
             stage.a <<= self.a
             stage.b <<= self.b
             self.y <<= stage.y
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(SyntaxErrorException) as exc_info:
         _elaborate(top)
+    message = " ".join(str(exc_info.value).split())
+    assert "_Stage instance top." in message
+    assert f"{Path(__file__).name}:{lines[0]}" in message
+    assert "more than one name: other_name, stage." in message
 
 class _Register(Module):
     clk = ClkPort()

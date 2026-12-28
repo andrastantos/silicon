@@ -1638,7 +1638,10 @@ class Module(object):
                 return None
             if len(names) == 1:
                 return first(names)
-            assert False
+            raise SyntaxErrorException(
+                f"This instance has more than one name: {', '.join(sorted(names))}. Only one variable or attribute can refer to an instance.",
+                context=self
+            )
 
         def populate_xnet_names(self, netlist: 'Netlist') -> None:
             """
