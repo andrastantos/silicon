@@ -69,9 +69,9 @@ module top (
 	assign sout2 = sin1 + sin2 + 5'sb0;
 	assign sout3 = sin1 - sin2 + 5'sb0;
 	assign slsh_out = (sin1 <<< uin1) + 19'sb0;
-	assign ulsh_out = (uin1 << uin1) + 19'b0;
+	assign ulsh_out = {(uin1 << uin1) + 19'b0};
 	assign srsh_out = $signed(sin1 >>> uin1);
-	assign ursh_out = uin1 >> uin1;
+	assign ursh_out = {uin1 >> uin1};
 
 	assign uout5 = 4'hx;
 	assign uout6 = 4'hx;

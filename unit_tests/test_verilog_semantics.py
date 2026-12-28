@@ -223,6 +223,50 @@ def _(s):
     s.o <<= explicit_adapt(HighLatch(value, latch_port=s.en, reset_port=s.r), U(7))
     s.p <<= explicit_adapt(LowLatch(value, latch_port=s.en, reset_port=s.r), U(7))
 
+# An expression assigned to a wider net is evaluated at its own width and extended after that
+@case("widen_not", {"a": U(4), "b": U(4), "c": logic}, ("o", "p", "q", "r", "t", "u", "v"))
+def _(s):
+    s.o <<= U(8)(~s.a)
+    s.p <<= U(8)(nand_gate(s.a, s.b))
+    s.q <<= U(8)(nor_gate(s.a, s.b))
+    s.r <<= U(8)(Select(s.c, ~s.a, s.b))
+    s.t <<= U(8)(~s.a >> 1)
+    s.u <<= U(8)(~s.a & s.b | ~s.b)
+    s.v <<= U(8)(SelectOne(s.c, ~s.a, ~s.c, s.b))
+@case("widen_not_in_expression", {"a": U(4), "b": U(8)}, ("o", "p"))
+def _(s):
+    wide = Wire(U(8))
+    wide <<= ~s.a
+    s.o <<= wide ^ s.b
+    s.p <<= U(8)(~s.a) + s.b
+@case("widen_not_output", {"a": U(4)})
+def _(s):
+    s.o.set_net_type(U(8))
+    s.o <<= ~s.a
+@case("widen_not_register", {"en": logic, "a": U(4)})
+def _(s):
+    s.o <<= HighLatch(U(8)(~s.a), latch_port=s.en)
+@case("widen_not_logic", {"a": logic, "b": logic}, ("o", "p"))
+def _(s):
+    s.o <<= U(4)(~s.a)
+    s.p <<= U(4)(~s.a & s.b)
+@case("widen_not_fraction", {"a": Number(length=4, signed=False, precision=2)})
+def _(s): s.o <<= Number(length=8, signed=False, precision=2)(~s.a)
+@case("widen_not_signed", {"a": S(4), "b": U(4)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= S(8)(~s.a)
+    s.p <<= S(8)(-s.a)
+    s.q <<= S(8)(~s.b)
+@case("widen_arithmetic", {"a": U(4), "b": U(4), "c": S(4)}, ("o", "p", "q", "r", "t", "u", "v"))
+def _(s):
+    s.o <<= U(9)(s.a + s.b)
+    s.p <<= S(9)(s.a - s.b)
+    s.q <<= U(12)(s.a * s.b)
+    s.r <<= U(9)(s.a << 2)
+    s.t <<= S(9)(-s.a)
+    s.u <<= S(9)(s.c >> 1)
+    s.v <<= U(9)(abs(s.c))
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

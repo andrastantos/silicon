@@ -701,6 +701,12 @@ class Number(NetTypeFactory):
         def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
             assert back_end.language == "SystemVerilog"
             rhs_name, precedence = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type())
+            # If the output is wider, Verilog would evaluate the expression at that width: in '~a' the upper bits would become 1s. The
+            # operands of a concatenation are evaluated at their own width. This is not a problem for signed expressions: inverting a
+            # sign-extended value is the same as sign-extending the inverted one.
+            is_operation = back_end.get_operator_precedence("()") < precedence < back_end.get_operator_precedence("{}")
+            if is_operation and not self.input_port.signed and self.output_port.length > self.input_port.length:
+                return f"{{{rhs_name}}}", 0
             return rhs_name, precedence
         def simulate(self) -> TSimEvent:
             while True:
