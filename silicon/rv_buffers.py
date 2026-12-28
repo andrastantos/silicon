@@ -134,10 +134,14 @@ class ReverseBuf(Module):
 
         buf_valid <<= Reg(Select(self.clear, Select(out_ready, Select(buf_load, buf_valid, 1), 0), 0))
 
-        self.output_port.valid <<= Select(out_ready & ~buf_valid, buf_valid, in_valid & in_ready)
+        # Since in_ready is a registered copy of out_ready, the buffer can only hold data while in_ready is low:
+        # it gets loaded in a cycle where out_ready is low, which de-asserts in_ready in the next cycle, and
+        # stays loaded only for as long as out_ready stays low. So the output never needs to look at out_ready,
+        # keeping the ready/valid contract: output valid and data don't depend on output ready.
+        self.output_port.valid <<= buf_valid | (in_valid & in_ready)
 
         out_data = Wire(data.get_net_type())
-        out_data <<= Select(out_ready & ~buf_valid, buf_data, data)
+        out_data <<= Select(buf_valid, data, buf_data)
         self.output_port.set_data_members(out_data)
 
         # Clean up the namespace
