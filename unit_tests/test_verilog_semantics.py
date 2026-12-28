@@ -1035,6 +1035,31 @@ def test_latch_with_inverted_enable():
     assert [int(x) for x in out] == [q for _, _, q in steps]
 
 
+@requires_iverilog
+@pytest.mark.parametrize("reset_value", (None, 9))
+def test_cdc_reg(reset_value):
+    def body(s):
+        s.sync = CdcReg(stages=3)
+        s.sync.input_port <<= s.a
+        if reset_value is not None:
+            s.sync.reset_value_port <<= reset_value
+        s.o <<= s.sync.output_port
+    inputs = {"clk": logic, "rst": logic, "a": U(4)}
+    rnd = random.Random(1)
+    vectors = []
+    for cycle in range(100):
+        # Changing the data together with the clock would be a race
+        values = {"rst": int(cycle < 4 or 40 <= cycle < 44), "a": rnd.randint(0, 15)}
+        vectors += [{"clk": 0, **values}, {"clk": 1, **values}]
+    name = f"cdc_reg_{reset_value}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    assert silicon_results[2:] == verilog_results[2:]
+    assert len({row["o"] for row in silicon_results[2:]}) == 16
+
 class FifoData(ReadyValid):
     data = U(8)
 
