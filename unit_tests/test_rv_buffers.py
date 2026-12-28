@@ -182,6 +182,82 @@ def test_reverse_buf(mode: str = "rtl"):
         test.simulation(sim_top, inspect.currentframe().f_code.co_name)
 
 
+def test_reverse_buf_contract():
+    """
+    Drives ReverseBuf directly with random traffic and checks, every cycle:
+    - output valid and data don't depend on output ready (both values of ready are tried within the cycle);
+    - every accepted item comes out exactly once, in order;
+    - input ready is a registered copy of output ready.
+    """
+    class top(Module):
+        in1 = Input(RvData)
+        out1 = Output(RvData)
+        clk = ClkPort()
+        rst = RstPort()
+
+        def body(self):
+            self.out1 <<= ReverseBuf(self.in1)
+
+        def simulate(self) -> TSimEvent:
+            from random import Random
+            rnd = Random(1)
+            def val(port):
+                v = port.sim_value
+                return None if v is None else int(v)
+
+            self.rst <<= 1
+            self.clk <<= 1
+            self.in1.valid <<= 0
+            self.in1.data <<= 0
+            self.out1.ready <<= 0
+            for i in range(4):
+                yield 10
+                self.clk <<= ~self.clk
+            self.rst <<= 0
+            yield 10
+            self.clk <<= ~self.clk  # rising edge out of reset (clk is high after an even number of toggles)
+
+            sent = []
+            received = []
+            next_data = 0
+            prev_out_ready = 0
+            transfers = 0
+            for cycle in range(2000):
+                yield 1  # just past the rising edge
+                in_valid = rnd.random() < 0.7
+                self.in1.valid <<= int(in_valid)
+                self.in1.data <<= next_data
+                samples = []
+                for ready in (0, 1):
+                    self.out1.ready <<= ready
+                    yield 1
+                    samples.append((val(self.out1.valid), val(self.out1.data) if val(self.out1.valid) else None))
+                assert samples[0] == samples[1], f"cycle {cycle}: output depends on ready: {samples}"
+                out_ready = int(rnd.random() < 0.6)
+                self.out1.ready <<= out_ready
+                yield 1
+                in_ready = val(self.in1.ready)
+                assert in_ready == prev_out_ready, f"cycle {cycle}: input ready isn't the registered output ready"
+                out_valid = val(self.out1.valid)
+                if in_valid and in_ready:
+                    sent.append(next_data)
+                    next_data = (next_data + 1) & 0xff
+                if out_valid and out_ready:
+                    received.append(val(self.out1.data))
+                    transfers += 1
+                prev_out_ready = out_ready
+                yield 6  # falling edge at +9 from the rising one, rising at +19 (period 20)
+                self.clk <<= ~self.clk
+                yield 10
+                self.clk <<= ~self.clk
+                assert received == sent[:len(received)], f"cycle {cycle}: data mismatch {received[-4:]} vs {sent[:len(received)][-4:]}"
+                assert len(sent) - len(received) <= 2, f"cycle {cycle}: more than two items held"
+            assert transfers > 500, f"too few transfers: {transfers}"
+            print(f"Transfers: {transfers}")
+
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+
+
 def test_fifo(mode: str = "rtl"):
     class top(Module):
         in1 = Input(RvData)
