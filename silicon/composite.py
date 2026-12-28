@@ -479,7 +479,7 @@ class Struct(Composite, support_reverse=False):
         raw_number = Struct.ToNumber(input.get_net_type())(input)
         if raw_number.get_net_type() is output_type:
             return raw_number
-        return adapt(raw_number, output_type, implicit, force)
+        return adapt(raw_number, output_type, implicit, force, allow_memberwise_adapt)
 
     @classmethod
     def adapt_from(cls, input: Any, implicit: bool, force: bool, allow_memberwise_adapt: bool) -> Any:

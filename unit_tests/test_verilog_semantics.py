@@ -130,6 +130,15 @@ class UntypedPassThrough(Module):
 
 @case("nested_struct_convert", {"a": U(NESTED_BITS)})
 def _(s): s.o <<= explicit_adapt(explicit_adapt(s.a, NestedStruct), U(NESTED_BITS))
+# The number has the bits of the struct, and gets converted further from there: extended, or for a cast, truncated as well
+@case("nested_struct_convert_wider", {"a": U(NESTED_BITS)}, ("o", "p"))
+def _(s):
+    s.o <<= explicit_adapt(explicit_adapt(s.a, NestedStruct), U(NESTED_BITS + 3))
+    s.p <<= explicit_adapt(explicit_adapt(s.a, NestedStruct), S(NESTED_BITS + 1))
+@case("nested_struct_cast", {"a": U(NESTED_BITS)}, ("o", "p"))
+def _(s):
+    s.o <<= cast(explicit_adapt(s.a, NestedStruct), U(NESTED_BITS - 3))
+    s.p <<= cast(explicit_adapt(s.a, NestedStruct), S(NESTED_BITS))
 @case("nested_struct_members", {"a": U(NESTED_BITS)}, ("o", "p", "q"))
 def _(s):
     s.w = Wire(NestedStruct)
