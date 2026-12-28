@@ -322,6 +322,52 @@ def _(s):
     s.r <<= cast(s.a, S(3)) + s.c
     s.t <<= concat(cast(s.a, S(5)), s.c)
 
+# In a concatenation, every operand must have exactly as many bits as its type, or the ones above it end up in the wrong place
+@case("concat_widened", {"a": U(4), "b": U(4), "c": S(4)}, ("o", "p", "q", "r", "t", "u", "v"))
+def _(s):
+    s.o <<= concat(s.b, U(8)(s.a))
+    s.p <<= concat(s.b, S(8)(s.c))
+    s.q <<= concat(s.b, S(8)(s.a))
+    s.r <<= concat(s.b, U(8)(~s.a))
+    s.t <<= concat(s.b, Number(length=10, signed=False, precision=2)(s.a))
+    s.u <<= concat(s.b, S(8)(-s.c))
+    s.v <<= concat(U(8)(s.a), U(6)(s.b))
+@case("concat_shifted", {"a": U(4), "b": U(4), "c": S(4)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= concat(s.b, s.a >> 2)
+    s.p <<= concat(s.b, s.c >> 1)
+    s.q <<= concat(s.b, s.a >> s.b)
+    s.r <<= concat(s.b, s.a << 2)
+    s.t <<= concat(s.b, (s.a >> 2) + (s.b >> 2))
+@case("concat_dropped_fraction", {"a": Number(length=6, signed=False, precision=2), "b": U(4), "c": Number(length=6, signed=True, precision=2)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= concat(s.b, cast(s.a, U(4)))
+    s.p <<= concat(s.b, cast(s.c, S(4)))
+    s.q <<= concat(s.b, cast(s.a, U(4)) & s.b)
+@case("concat_operations", {"a": U(4), "b": U(4), "c": logic, "d": U(8)}, ("o", "p", "q", "r", "t", "u"))
+def _(s):
+    s.o <<= concat(s.b, s.a & U(8)(15))
+    s.p <<= concat(s.b, Select(s.c, U(8)(s.a), U(8)(s.b)))
+    s.q <<= concat(s.b, Select(s.c, s.a, s.d))
+    s.r <<= concat(s.b, U(8)(s.a) + U(8)(s.b))
+    s.t <<= concat(s.b, concat(s.c, U(8)(s.a)), s.a == s.b)
+    s.u <<= concat(s.b, U(8)(5))
+@case("concat_inverted", {"a": U(4), "b": U(4), "c": logic}, ("o", "p", "q"))
+def _(s):
+    s.o <<= concat(s.b, ~U(8)(s.a))
+    s.p <<= concat(s.b, nor_gate(U(8)(s.a), U(8)(s.b)))
+    s.q <<= concat(s.b, Select(s.c, ~U(8)(s.a), U(8)(s.b)))
+@case("concat_slices", {"a": U(4), "b": U(4)}, ("o", "p"))
+def _(s):
+    w = Wire(U(12))
+    w[11:8] <<= s.b
+    w[7:0] <<= U(8)(s.a)
+    s.o <<= w
+    x = Wire(U(6))
+    x[5:2] <<= s.b
+    x[1:0] <<= s.a >> 2
+    s.p <<= x
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

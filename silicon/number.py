@@ -28,6 +28,35 @@ def is_number(thing: Any) -> bool:
 
 class NumberMeta(NetTypeMeta):
     pass
+
+def has_exact_verilog_width(port: Junction, target_namespace: Module) -> bool:
+    """
+    Returns True if the RHS expression of 'port' (a Number) is known to have as many bits in Verilog as its type has.
+
+    Normally it doesn't matter if it hasn't: Verilog extends or truncates it as needed. The operands of a concatenation are
+    different. There 'a' must not stand for a 4-bit 'a' that was adapted to 8 bits, nor 'a >> 2' for its 2-bit result.
+    """
+    from .primitives import Concatenator
+    from .gates import ComparisonGate
+
+    xnet = target_namespace._impl.netlist.get_xnet_for_junction(port)
+    if target_namespace in xnet.assigned_names or target_namespace not in xnet.rhs_expressions:
+        return True # It's a name
+    module = xnet.get_source().get_parent_module()
+    inputs = tuple(module.get_inputs().values())
+    if len(inputs) == 0 or isinstance(module, (Number.Accessor, ComparisonGate)):
+        return True
+    if isinstance(module, (Concatenator, Number.Instance.PhiSlice)) and len(inputs) > 1:
+        return True
+    if not all(input.is_specialized() and is_number(input.get_net_type()) for input in inputs):
+        return False
+    # An operation is as wide as its widest operand, unless it's padded (see XNet.get_rhs_expression)
+    _, _, verilog_bit_width = xnet.rhs_expressions[target_namespace]
+    is_padded = verilog_bit_width < port.length
+    if not is_padded and max(input.length for input in inputs) != port.length:
+        return False
+    return all(has_exact_verilog_width(input, target_namespace) for input in inputs)
+
 class Number(NetTypeFactory):
     @classmethod
     def construct(cls, net_type, length: Optional[int] = None, signed: Optional[bool] = None, min_val: Optional[int] = None, max_val: Optional[int] = None, precision: Optional[int] = None):
@@ -1641,7 +1670,7 @@ class Number(NetTypeFactory):
         def compose_concatenated_expression(cls, back_end: 'BackEnd', input_map: Dict['Number.Instance.Key', Junction], target_namespace: Module) -> Tuple[str, int]:
             def compose_sub_source_expression(sub_port: Junction, section_length: int) -> Tuple[str, int]:
                 raw_expr, precedence = sub_port.get_rhs_expression(back_end, target_namespace)
-                if sub_port.get_net_type().length == section_length or section_length == cls.length:
+                if section_length == cls.length or (sub_port.length == section_length and has_exact_verilog_width(sub_port, target_namespace)):
                     # If the request source is of the right length or it covers the whole junction, return it as-is
                     return raw_expr, precedence
                 else:
