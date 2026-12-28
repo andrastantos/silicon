@@ -299,6 +299,29 @@ def _(s):
     s.r <<= cast(s.a, U(4)) + s.c # The same integer bits, but without the fractional ones
     s.t <<= cast(s.a, Number(length=5, signed=False, precision=1))
 
+# Casting an unsigned value to signed re-interprets its top bit as the sign, unless the result has more bits
+@case("cast_unsigned_to_signed", {"a": U(4), "b": S(8), "c": logic}, ("o", "p", "q", "r", "t", "u", "v"))
+def _(s):
+    s.o <<= cast(s.a, S(4)) + s.b
+    s.p <<= cast(s.a, S(3)) + s.b
+    s.q <<= cast(s.a, S(5)) + s.b
+    s.r <<= cast(s.a, S(4)) < s.b
+    s.t <<= concat(cast(s.a, S(4)), cast(s.a, S(3)), cast(s.a, S(5)))
+    s.u <<= Select(s.c, cast(s.a, S(4)), s.b)
+    s.v <<= cast(s.a, S(4))
+@case("cast_unsigned_expression_to_signed", {"a": U(4), "b": U(4), "c": S(8)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= cast(~s.a, S(4)) + s.c
+    s.p <<= cast(s.a + s.b, S(5)) + s.c
+    s.q <<= cast(s.a + s.b, S(3)) + s.c
+@case("cast_unsigned_fraction_to_signed", {"a": Number(length=6, signed=False, precision=2), "c": S(8)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= cast(s.a, Number(length=6, signed=True, precision=2)) + s.c
+    s.p <<= cast(s.a, Number(length=8, signed=True, precision=4)) + s.c
+    s.q <<= cast(s.a, S(4)) + s.c # The same integer bits, but without the fractional ones
+    s.r <<= cast(s.a, S(3)) + s.c
+    s.t <<= concat(cast(s.a, S(5)), s.c)
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

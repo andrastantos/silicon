@@ -754,11 +754,23 @@ class Number(NetTypeFactory):
                     ret_val = back_end.signed_cast(ret_val)
                 else:
                     ret_val = back_end.unsigned_cast(ret_val)
-            # Unsigned to (wider) signed: the value must stay positive, and the expression must become signed, or Verilog
-            # treats every operation it takes part in as unsigned
-            if not self.input_port.signed and self.output_port.signed and not need_int_size_cast:
-                ret_val = back_end.signed_cast(f"{{1'b0, {ret_val}}}")
-                precedence = 0
+            # Unsigned to signed: the expression must become signed, or Verilog treats every operation it takes part in as unsigned
+            if not self.input_port.signed and self.output_port.signed:
+                if need_int_size_cast:
+                    # It has the right size already
+                    if back_end.support_cast:
+                        ret_val = back_end.signed_cast(ret_val)
+                else:
+                    if adjusted_length == self.output_port.length:
+                        # The top bit becomes the sign
+                        ret_val = back_end.signed_cast(ret_val)
+                    elif adjusted_length > self.output_port.length and back_end.support_cast:
+                        # Remove the bits left over from the shift to a lower precision
+                        ret_val = back_end.signed_cast(f"{self.output_port.length}'({ret_val})")
+                    else:
+                        # The value must stay positive
+                        ret_val = back_end.signed_cast(f"{{1'b0, {ret_val}}}")
+                    precedence = 0
 
             if back_end.support_cast or (not need_int_size_cast and not need_sign_cast):
                 yield InlineExpression(self.output_port, ret_val, precedence)
