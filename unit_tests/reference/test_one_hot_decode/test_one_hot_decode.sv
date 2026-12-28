@@ -31,10 +31,10 @@ module OneHotDecode (
 
 	assign in_val_n =  ~ input_port;
 	assign output_for_0 = in_val_n[0] & in_val_n[1] & in_val_n[2] & in_val_n[3];
-	assign out_1 = input_port[0] & in_val_n[1] & input_port[2] & in_val_n[3];
+	assign output_for_5 = input_port[0] & in_val_n[1] & input_port[2] & in_val_n[3];
 
 	assign in_val = input_port;
-	assign output_for_5 = out_1;
+	assign out_1 = output_for_5;
 endmodule
 
 

@@ -194,13 +194,13 @@ module GenericRVArbiter (
 	assign req1_request_ready = selected_port == 1'h0 ? output_request_ready & selector_fifo_input_ready : 1'h0;
 	assign req2_request_ready = selected_port == 1'h1 ? output_request_ready & selector_fifo_input_ready : 1'h0;
 	assign req3_request_ready = selected_port == 2'h2 ? output_request_ready & selector_fifo_input_ready : 1'h0;
-	assign req_port_ready = selected_port == 2'h3 ? output_request_ready & selector_fifo_input_ready : 1'h0;
-	assign req1_response_valid = (response_port == 1'h0 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
-	assign req2_response_valid = (response_port == 1'h1 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
-	assign req3_response_valid = (response_port == 2'h2 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
-	assign rsp_port_valid = (response_port == 2'h3 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
+	assign req4_request_ready = selected_port == 2'h3 ? output_request_ready & selector_fifo_input_ready : 1'h0;
+	assign req1_response_valid = (selector_fifo_output_data == 1'h0 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
+	assign req2_response_valid = (selector_fifo_output_data == 1'h1 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
+	assign req3_response_valid = (selector_fifo_output_data == 2'h2 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
+	assign req4_response_valid = (selector_fifo_output_data == 2'h3 & selector_fifo_output_valid) ? output_response_valid : 1'h0;
 	always @(*) begin
-		unique case (response_port)
+		unique case (selector_fifo_output_data)
 			2'd0: output_response_ready = req1_response_ready;
 			2'd1: output_response_ready = req2_response_ready;
 			2'd2: output_response_ready = req3_response_ready;
@@ -213,7 +213,7 @@ module GenericRVArbiter (
 	assign req1_response_data = output_response_data;
 	assign req2_response_data = output_response_data;
 	assign req3_response_data = output_response_data;
-	assign rsp_port_data = output_response_data;
+	assign req4_response_data = output_response_data;
 
 	Fifo u (
 		.input_port_ready(selector_fifo_input_ready),
@@ -222,7 +222,7 @@ module GenericRVArbiter (
 
 		.output_port_ready(response_progress),
 		.output_port_valid(selector_fifo_output_valid),
-		.output_port_data(response_port),
+		.output_port_data(selector_fifo_output_data),
 
 		.clock_port(clk),
 		.reset_port(rst),
@@ -241,10 +241,10 @@ module GenericRVArbiter (
 	);
 
 	assign selector_fifo_output_ready = response_progress;
-	assign req4_request_ready = req_port_ready;
-	assign req4_response_valid = rsp_port_valid;
-	assign req4_response_data = rsp_port_data;
-	assign selector_fifo_output_data = response_port;
+	assign req_port_ready = req4_request_ready;
+	assign rsp_port_valid = req4_response_valid;
+	assign rsp_port_data = req4_response_data;
+	assign response_port = selector_fifo_output_data;
 	assign u59_output_port = 1'h0;
 	assign grant = selected_port;
 	assign selector_fifo_input_data = selected_port;

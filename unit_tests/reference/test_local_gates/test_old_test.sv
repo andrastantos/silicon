@@ -33,24 +33,24 @@ module top (
 	and_gate B (
 		.in_a(1'hx),
 		.in_b(1'hx),
-		.out_a(tttt)
+		.out_a(ttt)
 	);
 
 	and_gate A (
-		.in_a(tttt),
+		.in_a(ttt),
 		.in_b(u7_output_port),
 		.out_a(A_out_a)
 	);
 
 	and_gate u (
 		.in_a(A_out_a),
-		.in_b(tttt),
+		.in_b(ttt),
 		.out_a(c)
 	);
 
 	generic_and_gate u1 (
 		.in_a(A_out_a),
-		.in_b(tttt),
+		.in_b(ttt),
 		.out_a(u1_out_a)
 	);
 
@@ -65,13 +65,13 @@ module top (
 	and_gate D (
 		.in_a(c),
 		.in_b(u1_out_a),
-		.out_a(dd)
+		.out_a(d)
 	);
 
 	assign out_4 = 1'hx;
-	assign ttt = tttt;
-	assign d = 1'hx;
-	assign u7_output_port = tttt;
+	assign tttt = ttt;
+	assign dd = 1'hx;
+	assign u7_output_port = ttt;
 	assign out_1 = out_a;
 	assign yyyy = out_a;
 	assign out_3 = outc;

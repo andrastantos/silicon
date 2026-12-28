@@ -33,10 +33,11 @@ def fully_qualified_name(thing: Any, mangle: bool=True) -> str:
     return fqn
 class XNet(object):
     class NameStatus(object):
-        def __init__(self, *, is_explicit: bool = True, is_used: bool = False, is_input: bool = False):
+        def __init__(self, *, is_explicit: bool = True, is_used: bool = False, is_input: bool = False, distance: int = 0):
             self.is_explicit = is_explicit
             self.is_used = is_used
             self.is_input = is_input
+            self.distance = distance # The number of assignments between the driver of the XNet and the junction with this name
 
     def __init__(self):
         from .port import Port, Wire
@@ -148,13 +149,23 @@ class XNet(object):
         return name
     def generate_assign(self, sink_name: str, source_expression: str, back_end: 'BackEnd') -> str:
         return self.get_net_type().generate_assign(sink_name, source_expression, self, back_end)
-    def add_name(self, scope: 'Module', name: str, *, is_explicit: bool, is_input: bool) -> None:
+    def _get_distance_from_source(self, junction: 'Junction') -> int:
+        """
+        Returns the number of assignments between the source of the XNet and the junction
+        """
+        distance = 0
+        while junction is not self._source and junction.has_source(allow_partials=False):
+            junction = junction.get_source()
+            distance += 1
+        return distance
+    def add_name(self, scope: 'Module', name: str, junction: 'Junction', *, is_explicit: bool, is_input: bool) -> None:
         assert is_module(scope)
         if scope not in self.scoped_names:
             self.scoped_names[scope] = dict()
         # Only add implicit names if we don't already have an explicit one
         if len(self.scoped_names[scope]) == 0 or is_explicit:
-            self.scoped_names[scope][name] = XNet.NameStatus(is_explicit = is_explicit, is_input = is_input)
+            distance = self._get_distance_from_source(junction)
+            self.scoped_names[scope][name] = XNet.NameStatus(is_explicit = is_explicit, is_input = is_input, distance = distance)
     def use_name(self, scope: 'Module', name: str) -> None:
         assert is_module(scope)
         self.scoped_names[scope][name].is_used = True
@@ -214,26 +225,16 @@ class XNet(object):
         assert scope is None or is_module(scope)
         if scope in self.assigned_names and not exclude_assigned:
             return self.assigned_names[scope]
-        best_name = None
-        best_status = XNet.NameStatus(is_explicit=False)
-        if scope in self.scoped_names:
-            for name, status in self.scoped_names[scope].items():
-                if status.is_used and not best_status.is_used:
-                    best_status = status
-                    best_name = name
-                elif status.is_explicit and not best_status.is_explicit:
-                    best_status = status
-                    best_name = name
-                else:
-                    best_status = status
-                    best_name = name
+        names = self.scoped_names.get(scope)
+        if not names:
+            # Imagine an input port in the instantiation scope that is left unconnected. This XNet actually 'lives' in the
+            # instantiation scope, yet there's no way to reference it, so it has no name there.
+            return None
+        # Use the name that's the closest to the driver: for 'x <<= a & b; y <<= x', that's x. If there are several of those, prefer
+        # one that's needed anyway, such as an output port. If that doesn't decide it either, it's the one that was added first.
+        best_name, best_status = min(names.items(), key=lambda item: (not item[1].is_explicit, item[1].distance, not item[1].is_used))
         if not allow_implicit and not best_status.is_explicit:
             return None
-        # It's possible that even the best name for this XNet is 'None' within an interesting scope.
-        # Imagine an input port in the instantiation scope that is left unconnected.
-        # This XNet actually 'lives' in the instantiation scope, yet there's no way to reference it,
-        # so it has no 'best' name
-        #assert best_name is not None, "An XNet should have at least one name in every interesting scope"
         return best_name
 
 

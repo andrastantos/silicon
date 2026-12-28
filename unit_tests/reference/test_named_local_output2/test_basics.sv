@@ -10,10 +10,10 @@ module Top (
 	logic xxx;
 	logic yyy;
 
-	assign yyy = top_in1 & top_in2;
+	assign xxx = top_in1 & top_in2;
 
-	assign top_out = yyy;
-	assign xxx = yyy;
+	assign top_out = xxx;
+	assign yyy = xxx;
 endmodule
 
 

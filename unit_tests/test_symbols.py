@@ -8,6 +8,10 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import itertools
+import re
+import pytest
+from silicon.back_end import StrStream
 
 class and_gate(Module):
     in_a = Input(logic)
@@ -197,6 +201,83 @@ def test_composite_component_collision5():
 
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
+def _get_assignments(body):
+    """
+    Returns what's assigned to each name in the generated code of a module with this body
+    """
+    class Top(Module):
+        a = Input(Unsigned(4))
+        b = Input(Unsigned(4))
+        y = Output(Unsigned(4))
+        z = Output(Unsigned(4))
+    Top.body = body
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(rtl))
+    return dict(re.findall(r"assign (\w+) = (.*);", str(rtl)))
+
+@pytest.mark.parametrize("order", tuple(itertools.permutations(("first", "second", "third"))))
+def test_net_name_closest_to_driver(order):
+    """
+    The logic is assigned to the wire that's the closest to it, no matter in which order the wires were created
+    """
+    def body(self):
+        for name in order:
+            setattr(self, name, Wire(Unsigned(4)))
+        self.first <<= self.a & self.b
+        self.second <<= self.first
+        self.third <<= self.second
+        self.y <<= self.third
+        self.z <<= self.second
+    assert _get_assignments(body) == {"first": "a & b", "second": "first", "third": "first", "y": "first", "z": "first"}
+
+@pytest.mark.parametrize("order", tuple(itertools.permutations(("first", "second", "third"))))
+def test_net_name_closest_to_driver_local(order):
+    """
+    Same, but with local variables
+    """
+    def body(self):
+        wires = {name: Wire(Unsigned(4)) for name in order}
+        first, second, third = wires["first"], wires["second"], wires["third"]
+        first <<= self.a & self.b
+        second <<= first
+        third <<= second
+        self.y <<= third
+        self.z <<= second
+    assert _get_assignments(body) == {"first": "a & b", "second": "first", "third": "first", "y": "first", "z": "first"}
+
+def test_net_name_wire_before_output():
+    def body(self):
+        inner = Wire(Unsigned(4))
+        inner <<= self.a & self.b
+        self.y <<= inner
+        self.z <<= inner
+    assert _get_assignments(body) == {"inner": "a & b", "y": "inner", "z": "inner"}
+
+def test_net_name_output_before_equal_wire():
+    """
+    If a wire and an output are equally close, use the output: that one has to exist anyway
+    """
+    def body(self):
+        inner = Wire(Unsigned(4))
+        unnamed = [self.a & self.b]
+        inner <<= unnamed[0]
+        self.y <<= unnamed[0]
+        self.z <<= self.a # With a second output on the same net, there would be an adaptor, and no tie
+    assert _get_assignments(body) == {"y": "a & b", "inner": "y", "z": "a"}
+
+def test_net_name_same_wire():
+    """
+    These are all names of the same wire: the first one is used
+    """
+    def body(self):
+        name_1 = self.a & self.b
+        name_2 = name_1
+        name_3 = name_1
+        self.y <<= name_2
+        self.z <<= self.a
+    assert _get_assignments(body) == {"name_1": "a & b", "name_2": "name_1", "name_3": "name_1", "y": "name_1", "z": "a"}
 
 if __name__ == "__main__":
     #test_named_sub_modules()

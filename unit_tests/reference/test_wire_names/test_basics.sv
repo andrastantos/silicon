@@ -15,15 +15,15 @@ module top (
 	logic bb;
 	logic b;
 
-	assign a = in_a;
-	assign b = in_b;
+	assign aa = in_a;
+	assign bb = in_b;
 
-	assign out_a = a;
-	assign out_aa = a;
-	assign aa = a;
-	assign out_b = b;
-	assign out_bb = b;
-	assign bb = b;
+	assign out_a = aa;
+	assign out_aa = aa;
+	assign a = aa;
+	assign out_b = bb;
+	assign out_bb = bb;
+	assign b = bb;
 endmodule
 
 

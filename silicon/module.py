@@ -1700,7 +1700,7 @@ class Module(object):
                 for my_port_name in names:
                     xnets = netlist.get_xnets_for_junction(my_port, my_port_name)
                     for name, (xnet, port) in xnets.items():
-                        xnet.add_name(self._true_module, name, is_explicit=True, is_input=is_input_port(port))
+                        xnet.add_name(self._true_module, name, port, is_explicit=True, is_input=is_input_port(port))
             # Look at named wires. These also have a name.
             for my_wire_name, my_wire in self.get_wires().items():
                 names = scope_table.get_names(my_wire)
@@ -1709,7 +1709,7 @@ class Module(object):
                 for my_wire_name in names:
                     xnets = netlist.get_xnets_for_junction(my_wire, my_wire_name)
                     for name, (xnet, wire) in xnets.items():
-                        xnet.add_name(self._true_module, name, is_explicit=True, is_input=False)
+                        xnet.add_name(self._true_module, name, wire, is_explicit=True, is_input=False)
 
             # Look through local wires (Wire objects defined in the body of the module)
             # 1. promote them to the _wire map as well as make sure they're unique
@@ -1726,7 +1726,7 @@ class Module(object):
                         # Test if name is already registered as either my_wire or xnet
                         # If it is, make sure that it is the same object.
                         # Either way, make sure the xnet is aware of that name.
-                        xnet.add_name(self._true_module, name, is_explicit=explicit, is_input=False)
+                        xnet.add_name(self._true_module, name, wire, is_explicit=explicit, is_input=False)
                         self._wires[name] = wire
                         self._junctions[name] = wire
                 del self._local_wires[id(my_wire)]
@@ -1749,7 +1749,7 @@ class Module(object):
                     for name in scope_table.get_names(sub_module_port):
                         xnets = netlist.get_xnets_for_junction(sub_module_port, name)
                         for name, (xnet, wire) in xnets.items():
-                            xnet.add_name(self._true_module, name, is_explicit=True, is_input=False)
+                            xnet.add_name(self._true_module, name, wire, is_explicit=True, is_input=False)
                         found = True
                     if found:
                         continue
@@ -1777,7 +1777,7 @@ class Module(object):
                                     # 'generate' method.
                                     assert is_wire(source_port)
                                     name = f"{source_module._impl.get_name()}{MEMBER_DELIMITER}{first(source_port.get_names_in_module(source_module))}"
-                            xnet.add_name(self._true_module, name, is_explicit=False, is_input=False) # These ports are not inputs, at least not as far is this context is concerned.
+                            xnet.add_name(self._true_module, name, sub_port, is_explicit=False, is_input=False) # These ports are not inputs, at least not as far is this context is concerned.
 
 
         def _generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> Optional[str]:
