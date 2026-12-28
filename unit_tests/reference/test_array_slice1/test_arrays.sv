@@ -1,0 +1,16 @@
+////////////////////////////////////////////////////////////////////////////////
+// top
+////////////////////////////////////////////////////////////////////////////////
+module top (
+	output logic [7:0] out_port1,
+	input logic [7:0] in1_element_0,
+	input logic [7:0] in1_element_1,
+	input logic [7:0] in1_element_2,
+	input logic [7:0] in1_element_3
+);
+
+	assign out_port1 = in1_element_0;
+
+endmodule
+
+

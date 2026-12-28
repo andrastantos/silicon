@@ -177,6 +177,43 @@ def _(s):
     s.structs[0] <<= s.structs.element_1
     s.p <<= concat(explicit_adapt(s.structs.element_1, U(7)), explicit_adapt(s.structs.element_0, U(7)))
 
+# Elements and slices of arrays
+def make_array(value, element_type, size: int):
+    """Returns a wire with an array that has the bits of 'value' in it"""
+    array = Wire(Array(element_type, size))
+    bits = element_type.get_num_bits()
+    for idx in range(size):
+        element = getattr(array, f"element_{idx}")
+        element_bits = Wire(U(bits))
+        element_bits <<= value[(idx + 1) * bits - 1:idx * bits]
+        element <<= explicit_adapt(element_bits, element_type)
+    return array
+@case("array_read_numbers", {"a": U(12), "b": S(6)}, ("o", "p", "q", "r"))
+def _(s):
+    array = make_array(s.a, U(4), 3)
+    s.o <<= ~array[1] + s.b
+    s.p <<= array[2][2:1]
+    s.q <<= array[2:1][0]
+    part = Wire(Array(U(4), 2))
+    part <<= array[2:1]
+    s.r <<= concat(part.element_1, part.element_0)
+@case("array_read_in_concat", {"a": U(12), "b": U(4)}, ("o", "p"))
+def _(s):
+    array = make_array(s.a, U(4), 3)
+    s.o <<= concat(array[2], array[0], s.b)
+    widened = Wire(Array(U(8), 2))
+    widened.element_0 <<= U(8)(s.b)
+    widened.element_1 <<= U(8)(~s.b)
+    s.p <<= concat(widened[1], widened[0], s.b)
+@case("array_read_structs", {"a": U(14)}, ("o", "p"))
+def _(s):
+    array = make_array(s.a, InnerStruct, 2)
+    first, second = Wire(InnerStruct), Wire(InnerStruct)
+    first <<= array[0]
+    second <<= array[1]
+    s.o <<= explicit_adapt(first, U(7))
+    s.p <<= explicit_adapt(second, U(7))
+
 # Constants at the edge of their range and positive ones of signed types
 @case("constant_most_negative", {"a": S(6)}, ("o", "p", "q", "r"))
 def _(s):

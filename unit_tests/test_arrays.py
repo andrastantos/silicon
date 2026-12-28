@@ -23,7 +23,6 @@ def test_array_assign():
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
 
-@pytest.mark.skip(reason="This test is broken at the moment: we'll have to fix it as we get to rework Composites in general and Arrays in particular")
 def test_array_slice1():
     class top(Module):
         out_port1 = Output(Unsigned(8))
@@ -41,6 +40,70 @@ def test_array_slice1():
 class _ArrPixel(Struct):
     valid = logic
     value = Unsigned(3)
+
+
+def test_array_read_sim():
+    """Elements and slices of arrays, with elements that are numbers, structs and arrays"""
+    size = 12 # More than 10: element_10 must not come before element_2
+    class top(Module):
+        numbers = Input(Array(Signed(8), size))
+        pixels = Input(Array(_ArrPixel, 3))
+        nested = Input(Array(Array(Unsigned(4), 2), 3))
+        number_out = Output(Array(Signed(8), size))
+        slice_out = Output(Array(Signed(8), 3))
+        slice_element_out = Output(Signed(8))
+        bits_out = Output(Unsigned(2))
+        pixel_out = Output(_ArrPixel)
+        nested_out = Output(Unsigned(4))
+
+        def body(self):
+            for idx in range(size):
+                element = getattr(self.number_out, f"element_{idx}")
+                element <<= self.numbers[idx]
+            self.slice_out <<= self.numbers[4:2]
+            self.slice_element_out <<= self.numbers[4:2][1]
+            self.bits_out <<= self.numbers[1][2:1]
+            self.pixel_out <<= self.pixels[1]
+            self.nested_out <<= self.nested[2][1]
+
+        def simulate(self) -> TSimEvent:
+            self.numbers <<= tuple(10 * idx - 50 for idx in range(size))
+            for idx in range(3):
+                pixel = getattr(self.pixels, f"element_{idx}")
+                pixel.valid <<= idx & 1
+                pixel.value <<= idx + 4
+                getattr(self.nested, f"element_{idx}").__ilshift__((idx, idx + 8))
+            yield 10
+            for idx in range(size):
+                assert getattr(self.number_out, f"element_{idx}").sim_value == 10 * idx - 50
+                assert self.numbers[idx].sim_value == 10 * idx - 50 # The same, but within the simulation
+            assert [self.slice_out[idx].sim_value for idx in range(3)] == [-30, -20, -10]
+            assert self.slice_element_out.sim_value == -20
+            assert self.bits_out.sim_value == (-40 >> 1) & 3
+            assert (self.pixel_out.valid.sim_value, self.pixel_out.value.sim_value) == (1, 5)
+            assert self.nested_out.sim_value == 10
+            numbers = getattr(self.numbers, "element_3")
+            numbers <<= None
+            yield 10
+            assert self.slice_out[1].sim_value is None
+            assert self.slice_out[2].sim_value == -10
+
+    test.simulation(top, "test_array_read_sim")
+
+
+@pytest.mark.parametrize("key", (4, -1, slice(4, 2), slice(1, -1)), ids=str)
+def test_array_read_out_of_bounds(key):
+    class top(Module):
+        out_port = Output()
+        in1 = Input(MyArray)
+
+        def body(self):
+            self.out_port <<= self.in1[key]
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "is out of bounds for an Array of 4 elements" in " ".join(str(error.value).split())
 
 
 def test_array_of_struct_sub_instance():
@@ -178,4 +241,4 @@ def test_invalid_array_element_assign(body, message):
 
 if __name__ == "__main__":
     test_array_assign()
-    #test_array_slice1()
+    test_array_slice1()

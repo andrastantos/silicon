@@ -6,9 +6,9 @@ from .back_end import BackEnd
 from .exceptions import SimulationException, SyntaxErrorException
 from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement, InlineComposite
 from .port import Input, Output, Junction
-from .utils import TSimEvent, adapt, Context, is_net_type, get_sim_bits
+from .utils import TSimEvent, adapt, Context, first, is_net_type, get_sim_bits
 from collections import OrderedDict
-from .number import Unsigned, Number, is_number
+from .number import Unsigned, Number, has_exact_width, is_number
 from .port import Wire
 from .exceptions import AdaptTypeError
 
@@ -523,16 +523,19 @@ class _ArrayType(Composite, support_reverse=False):
         pass
 
 
-    class Accessor(GenericModule):
-        @staticmethod
-        def create_output_type(key: '_ArrayType.Key', array: '_ArrayType') -> '_ArrayType':
-            if key.length == 1:
-                # This is a member access
-                return array.member_type
-            else:
-                # This is an array slice
-                return array(array.member_type, key.length)
+    @classmethod
+    def _get_key(cls, key: Any, size: int, error_context: str = "") -> '_ArrayType.Key':
+        """
+        Converts an index or a slice to a Key and makes sure that it's within an array of 'size' elements
+        """
+        # The elements are numbered the same way as the bits of a number that has one bit for each of them
+        key = cls.Key(key, Unsigned(size))
+        if key.end < 0 or key.start >= size:
+            slice_str = f"[{key.start}]" if key.start == key.end else f"[{key.start}:{key.end}]"
+            raise SyntaxErrorException(f"Slice {slice_str} is out of bounds for an Array of {size} elements{error_context}")
+        return key
 
+    class Accessor(GenericModule):
         """
         Accessor instances are used to implement the following constructs:
 
@@ -540,62 +543,49 @@ class _ArrayType(Composite, support_reverse=False):
         b <<= a[3:0]
         b <<= a[3:0][2]
 
-        They are instantiated from _ArrayType.get_slice, which is called from Junction.__getitem__ and from MemberGetter.get_underlying_junction
+        They are instantiated from _ArrayType.get_rhs_slicer. A single index gives an element, a range gives a smaller array.
         """
         def construct(self, slice: Union[int, slice], array: '_ArrayType') -> None:
-            self.key = _ArrayType.Key(slice)
+            self.key = array._get_key(slice, array.size)
             self.input_port = Input(array)
-            self.output_port = Output(self.create_output_type(self.key, array))
+            self.output_port = Output(array.member_type if self.key.length == 1 else Array(array.member_type, self.key.length))
+
+        def _get_leaf_pairs(self) -> Sequence[Tuple[Junction, Junction]]:
+            """
+            Returns the leaf members of the output, each with the leaf member of the input that drives it
+            """
+            def leafs_of(junction: Junction) -> Sequence[Junction]:
+                return junction.get_leaf_member_junctions() if junction.is_composite() else (junction, )
+
+            elements = tuple(element for element, _ in self.input_port.get_member_junctions().values())
+            inputs = []
+            for element in elements[self.key.end:self.key.start + 1]:
+                inputs += leafs_of(element)
+            outputs = leafs_of(self.output_port)
+            assert len(inputs) == len(outputs)
+            return tuple(zip(outputs, inputs))
 
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
-            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
-        def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
-            assert back_end.language == "SystemVerilog"
-            input_type = self.input_port.get_net_type()
-
-            start = self.key.start
-            end = self.key.end
-            if start < 0 or end >= input_type.size:
-                raise SyntaxErrorException("Slice bounds are outside of Array size")
-            ret_val = ""
-            if end != start:
-                op_precedence = back_end.get_operator_precedence("{}")
-                ret_val += "{"
+            inline_blocks = tuple(
+                InlineExpression(output, *input.get_rhs_expression(back_end, target_namespace, output.get_net_type()))
+                for output, input in self._get_leaf_pairs()
+            )
+            if self.output_port.is_composite():
+                yield InlineComposite(self.output_port, inline_blocks)
             else:
-                op_precedence = 0 # I think ??
-            members = self.input_port.get_all_member_junctions(add_self=False)
-            first = True
-            for idx, (member) in reversed(tuple(enumerate(members))):
-                if idx >= start and idx <= end:
-                    name, _ = member.get_rhs_expression(back_end, target_namespace)
-                    if not first:
-                        ret_val += ", "
-                        first = False
-                    ret_val += f"{name}"
-            if end != start:
-                ret_val += "}"
-            return ret_val, op_precedence
-
-        @staticmethod
-        def static_sim(in_junction: Junction, key: '_ArrayType.Key'):
-            output_type = _ArrayType.Accessor.create_output_type(key, in_junction.get_net_type())
-            members = in_junction.get_all_member_junctions(add_self=False)
-            important_members = []
-            for idx, (member) in reversed(enumerate(members)):
-                if idx >= key.start and idx <= key.end:
-                    important_members.append(member)
-            return output_type(*important_members)
+                yield inline_blocks[0]
+        def has_exact_width(self, output_port: Junction, back_end: 'BackEnd', target_namespace: Module) -> bool:
+            # The elements are passed through as they are
+            input = first(input for output, input in self._get_leaf_pairs() if output is output_port)
+            return has_exact_width(input, back_end, target_namespace)
 
         def simulate(self) -> TSimEvent:
-            output_type = _ArrayType.Accessor.create_output_type(self.key, self.input_port.get_net_type())
-            members = self.input_port.get_all_member_junctions(add_self=False)
-            important_members = []
-            for idx, (member) in reversed(enumerate(members)):
-                if idx >= self.key.start and idx <= self.key.end:
-                    important_members.append(member)
+            leaf_pairs = self._get_leaf_pairs()
+            inputs = tuple(input for _, input in leaf_pairs)
             while True:
-                yield important_members
-                self.output_port <<= output_type(*important_members)
+                yield inputs
+                for output, input in leaf_pairs:
+                    output <<= input.sim_value
 
         def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
             assert False
@@ -605,22 +595,24 @@ class _ArrayType(Composite, support_reverse=False):
             """
             return True
 
+    def get_rhs_slicer(self, key: Any, key_kind: KeyKind) -> 'Module':
+        if key_kind != KeyKind.Index:
+            raise SyntaxErrorException("Arrays only support array-style member access.")
+        return _ArrayType.Accessor(key, self.get_net_type())
+
     @classmethod
     def get_slice(cls, key: Any, junction: Junction) -> Any:
-        if Context.current() == Context.simulation:
-            return _ArrayType.Accessor.static_sim(junction, _ArrayType.Key(key))
-        else:
-            return Number.Accessor(slice=key, array=cls)(junction)
+        # Only called during simulation. As with the members of other composites, the result is a junction and not a value.
+        key = cls._get_key(key, cls.size)
+        if key.length != 1:
+            raise SimulationException("Only single elements of an Array can be accessed during simulation", junction)
+        return junction.get_member_junctions()[f"element_{key.start}"][0]
 
     @classmethod
     def resolve_partial_source(cls, junction: Junction, key_chain: Sequence[Tuple[Any, KeyKind]], source: Junction) -> Sequence[Tuple[Junction, Sequence[Tuple[Any, KeyKind]], Junction]]:
         elements = tuple(element for element, _ in junction.get_member_junctions().values())
         for idx, (raw_key, _) in enumerate(key_chain):
-            # The elements are numbered the same way as the bits of a number that has one bit for each of them
-            key = cls.Key(raw_key, Unsigned(len(elements)))
-            if key.end < 0 or key.start >= len(elements):
-                slice_str = f"[{key.start}]" if key.start == key.end else f"[{key.start}:{key.end}]"
-                raise SyntaxErrorException(f"Slice {slice_str} is out of bounds for an Array of {len(elements)} elements in assignment to {junction}")
+            key = cls._get_key(raw_key, len(elements), f" in assignment to {junction}")
             elements = elements[key.end:key.start + 1]
             if len(elements) == 1:
                 return ((elements[0], key_chain[idx + 1:], source), )
