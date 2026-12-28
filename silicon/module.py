@@ -1588,9 +1588,10 @@ class Module(object):
             Two instances of the same module class can only share the same module body if their keys are the same (and 'is_equivalent'
             returns True). The key contains the following:
 
-            1. All ports (names and types)
-            2. All wires (names and types)
-            3. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
+            1. The class itself: classes that are created by a function can be different, even if they have the same (qualified) name
+            2. All ports (names and types)
+            3. All wires (names and types)
+            4. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
                that is, leaf nodes first, top level last.
             """
             def junction_key(name: str, junction: 'Junction') -> Tuple:
@@ -1603,6 +1604,7 @@ class Module(object):
                 return (name, kind, id(junction.get_net_type()), member_types)
 
             return (
+                type(self._true_module),
                 tuple(junction_key(name, port) for name, port in self.get_ports().items()),
                 tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
                 tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules)

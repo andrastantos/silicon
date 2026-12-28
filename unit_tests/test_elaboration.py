@@ -604,6 +604,38 @@ def test_numbered_module_class_name_clash(name, clashing_names, expected, number
     assert sorted(modules) == sorted(("top", ) + clashing_names + expected)
     assert sorted(instances) == sorted(clashing_names + expected)
 
+def test_different_classes_with_same_qualified_name():
+    """
+    Every call of a function that creates a class returns a different one, even though they all have the same name
+    """
+    def make_class(swap: bool):
+        class Subtract(Module):
+            a = Input(Unsigned(4))
+            b = Input(Unsigned(4))
+            y = Output(Signed(5))
+            def body(self):
+                self.y <<= self.b - self.a if swap else self.a - self.b
+        return Subtract
+    normal, swapped = make_class(False), make_class(True)
+    class top(Module):
+        a = Input(Unsigned(4))
+        b = Input(Unsigned(4))
+        y = Output(Signed(5))
+        z = Output(Signed(5))
+        w = Output(Signed(5))
+        def body(self):
+            self.y <<= normal()(self.a, self.b)
+            self.z <<= swapped()(self.a, self.b)
+            self.w <<= normal()(self.b, self.a) # Has to share the module with the first one
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    bodies = dict(re.findall(r"^module (Subtract\w*) \(.*?assign y = (.*?);", str(rtl), re.MULTILINE | re.DOTALL))
+    assert {name: re.findall(r"\b[ab]\b", body) for name, body in bodies.items()} == {"Subtract": ["a", "b"], "Subtract_2": ["b", "a"]}
+    assert re.findall(r"^\t(Subtract\w*) \w+ \($", str(rtl), re.MULTILINE) == ["Subtract", "Subtract_2", "Subtract"]
+
 @pytest.mark.parametrize("where", ["class", "construct"])
 def test_wire_attribute_with_default(where):
     def body(self):
