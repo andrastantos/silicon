@@ -276,6 +276,28 @@ def _(s): s.o <<= (s.a + s.b) >> 1
 def _(s): s.o <<= (s.a + s.b) & s.m
 @case("shl_eq", {"a": U(4), "b": U(6)})
 def _(s): s.o <<= (s.a << 2) == s.b
+# The negated value of the most negative number needs an extra bit
+@case("neg_signed_wider", {"a": S(4), "b": S(8), "c": logic}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= -s.a + s.b
+    s.p <<= s.b - -s.a
+    s.q <<= -s.a < s.b
+    s.r <<= Select(s.c, -s.a, s.b)
+    s.t <<= concat(-s.a, s.b)
+@case("neg_signed_same_width", {"a": S(4), "b": S(4)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= -s.a + s.b
+    s.p <<= -s.a == s.b
+    s.q <<= -(-s.a)
+    s.r <<= -s.a >> 1
+@case("neg_signed_wire", {"a": S(4), "b": S(8)}, ("o", "p"))
+def _(s):
+    negated = Wire(S(5))
+    negated <<= -s.a
+    s.o <<= negated + s.b
+    s.p <<= negated
+@case("neg_signed_fraction", {"a": Number(length=4, signed=True, precision=2), "b": Number(length=8, signed=True, precision=3)})
+def _(s): s.o <<= -s.a + s.b
 @case("sub_unsigned", {"a": U(4), "b": U(8)})
 def _(s): s.o <<= s.a - s.b
 

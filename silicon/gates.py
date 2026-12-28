@@ -401,7 +401,13 @@ class UnaryGate(Gate):
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
-        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
+        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), self.get_verilog_bit_width())
+
+    def get_verilog_bit_width(self) -> Optional[int]:
+        """
+        Returns the width Verilog evaluates the expression at on its own, or None if that's the width of the output.
+        """
+        return None
 
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
@@ -449,6 +455,9 @@ class neg_gate(UnaryGate):
         return -input
     def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
         return {self.output_port: f"-{value_of(self.input_port_0)}"}
+    def get_verilog_bit_width(self) -> Optional[int]:
+        # The most negative value needs an extra bit when negated. Unsigned inputs got one already, when they were made signed.
+        return self.input_port_0.get_num_bits() + (0 if _is_signed(self.input_port_0) else 1)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "-", back_end.get_operator_precedence("-", back_end.UNARY)
