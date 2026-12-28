@@ -1057,7 +1057,7 @@ class Module(object):
 
         def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
-            old_attrs = set(vars(self._true_module))
+            old_attrs = dict(vars(self._true_module))
             self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of the wires and modules in the local variables of each function called
 
             if do_trace:
@@ -1084,18 +1084,29 @@ class Module(object):
             if is_body and len(self.traced_local_variables) > 0:
                 register_local_variables(self.traced_local_variables.pop(0), add_aliases=True)
             # Look through all the attributes and register them, if needed.
+            def is_nameable(obj: Any) -> bool:
+                # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
+                #       There are not accounted for at the moment as even though they get registered, they are
+                #       not picked up during XNet naming.
+                return is_junction_base(obj) or is_module(obj)
+
+            replaced_defaults = []
             for attr_name, attr_value in sorted(vars(self._true_module).items(), key=lambda item: item[0]):
-                # Attributes that override something in the class are not new.
-                if attr_name in old_attrs or hasattr(type(self._true_module), attr_name):
+                if old_attrs.get(attr_name) is attr_value or not is_nameable(attr_value):
                     continue
-                if is_junction_base(attr_value):
-                    # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
-                    #       There are not accounted for at the moment as even though they get registered, they are
-                    #       not picked up during XNet naming.
-                    #print(f"registering attr wire '{attr_name}': {hex(id(attr_value))} of type {type(attr_value)}")
+                had_default = attr_name in old_attrs or hasattr(type(self._true_module), attr_name)
+                if had_default and is_nameable(old_attrs.get(attr_name, getattr(type(self._true_module), attr_name, None))):
+                    # Something that has this name already is replaced
+                    continue
+                if had_default and not is_wire(attr_value):
+                    replaced_defaults.append((attr_name, attr_value))
+                else:
                     scope_table.add_hard_symbol(attr_value, attr_name)
-                elif is_module(attr_value):
-                    scope_table.add_hard_symbol(attr_value, attr_name)
+            # These attributes had a default value, for example 'None'. They are often used to refer to something that has another name
+            # already, and instances can't have more than one.
+            for attr_name, attr_value in replaced_defaults:
+                if not has_name(attr_value):
+                    scope_table.add_soft_symbol(attr_value, attr_name)
             # In all other functions, only name things that don't have a name yet. For example, whatever they return usually has a name in the
             # caller, and the ports created in 'construct' are named by their attributes.
             for local_variables in self.traced_local_variables:

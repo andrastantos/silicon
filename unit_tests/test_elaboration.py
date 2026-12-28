@@ -8,6 +8,7 @@ sys.path.append(str(Path(__file__).parent))
 sys.path.append(str(Path(__file__).parent / ".."))
 
 from silicon import *
+from silicon.back_end import StrStream
 from silicon.port import Junction
 import pytest
 
@@ -422,6 +423,100 @@ def test_names_from_attributes():
     names = {sub_module._impl.get_name() for sub_module in inst.get_sub_modules() if isinstance(sub_module, _Stage)}
     assert names == {"constructed", "first", "second", "_hidden"}
     assert "my_wire" in inst.get_wires()
+
+def _with_default(where, body, **defaults):
+    """
+    Creates a module with attributes that have a default value, either in the class or set by 'construct'.
+    """
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        y = Output(logic)
+
+        def construct(self):
+            if where == "construct":
+                for name, value in defaults.items():
+                    setattr(self, name, value)
+
+    top.body = body
+    if where == "class":
+        for name, value in defaults.items():
+            setattr(top, name, value)
+    netlist, inst = _elaborate(top)
+    netlist.generate(SystemVerilog(StrStream()))
+    return inst, [sub_module._impl.get_name() for sub_module in inst.get_sub_modules() if isinstance(sub_module, _Stage)]
+
+@pytest.mark.parametrize("where", ["class", "construct"])
+def test_name_from_attribute_with_default(where):
+    def body(self):
+        self.stage = _Stage()
+        self.y <<= self.stage(self.a, self.b)
+
+    assert _with_default(where, body, stage=None)[1] == ["stage"]
+
+@pytest.mark.parametrize("where", ["class", "construct"])
+def test_attribute_with_default_is_not_second_name(where):
+    """
+    Instances can only have one name, so attributes with a default value only name the ones that have no other name
+    """
+    def local_variable(self):
+        stage = _Stage()
+        self.current = stage
+        self.y <<= stage(self.a, self.b)
+
+    def new_attribute(self):
+        self.current = _Stage()
+        self.stage = self.current
+        self.y <<= self.stage(self.a, self.b)
+
+    def two_defaults(self):
+        self.current = _Stage()
+        self.last = self.current
+        self.y <<= self.current(self.a, self.b)
+
+    assert _with_default(where, local_variable, current=None)[1] == ["stage"]
+    assert _with_default(where, new_attribute, current=None)[1] == ["stage"]
+    assert _with_default(where, two_defaults, current=None, last=None)[1] == ["current"]
+
+@pytest.mark.parametrize("where", ["class", "construct"])
+def test_attribute_with_default_and_reserved_name(where):
+    def body(self):
+        self.reg = _Stage()
+        self.y <<= self.reg(self.a, self.b)
+
+    assert _with_default(where, body, reg=None)[1] == ["reg1"]
+
+@pytest.mark.parametrize("where", ["class", "construct"])
+def test_wire_attribute_with_default(where):
+    def body(self):
+        self.my_wire = Wire(logic)
+        self.my_wire <<= self.a & self.b
+        local_wire = Wire(logic)
+        self.my_other_wire = local_wire
+        local_wire <<= self.a | self.b
+        self.y <<= self.my_wire ^ self.my_other_wire
+
+    inst, _ = _with_default(where, body, my_wire=None, my_other_wire=None)
+    assert {"my_wire", "my_other_wire"} <= set(inst.get_wires())
+
+def test_replaced_instance():
+    """
+    When the attribute is changed to another instance in 'body', it still names the first one
+    """
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        y = Output(logic)
+        def construct(self):
+            self.stage = _Stage()
+        def body(self):
+            intermediate = self.stage(self.a, self.b)
+            self.stage = _Stage()
+            self.y <<= self.stage(intermediate, self.b)
+
+    _, inst = _elaborate(top)
+    names = [sub_module._impl.get_name() for sub_module in inst.get_sub_modules() if isinstance(sub_module, _Stage)]
+    assert names == ["stage", "u"]
 
 
 if __name__ == "__main__":
