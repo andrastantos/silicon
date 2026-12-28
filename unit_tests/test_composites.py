@@ -1020,6 +1020,90 @@ def test_reverse_member_and_whole_assignment():
 
     test.simulation(top, "test_reverse_member_and_whole_assignment")
 
+class _TwoWay(Interface):
+    request = Unsigned(4)
+    response = Reverse(_PixelStream)
+
+def _two_sinks(self):
+    self.o <<= self.i
+    self.p <<= self.i
+def _two_sinks_through_wire(self):
+    w = Wire(_PixelStream)
+    w <<= self.i
+    self.o <<= w
+    self.p <<= w
+def _two_sinks_untyped(self):
+    w = Wire()
+    self.o <<= w
+    self.p <<= w
+    w <<= self.i
+def _member_then_sink(self):
+    self.i.ready <<= self.x
+    self.o <<= self.i
+def _sink_then_member(self):
+    self.o <<= self.i
+    self.i.ready <<= self.x
+def _nested_member_then_sink(self):
+    self.t.response.data <<= 3
+    self.u <<= self.t
+def _nested_two_sinks(self):
+    w = Wire(_TwoWay)
+    self.u <<= self.t
+    w <<= self.t
+
+def _make_reverse_top(connect):
+    class top(Module):
+        x = Input(logic)
+        i = Input(_PixelStream)
+        o = Output(_PixelStream)
+        p = Output(_PixelStream)
+        t = Input(_TwoWay)
+        u = Output(_TwoWay)
+        def body(self):
+            connect(self)
+    return top
+
+@pytest.mark.parametrize("connect", (
+    _two_sinks, _two_sinks_through_wire, _two_sinks_untyped, _member_then_sink, _sink_then_member, _nested_member_then_sink, _nested_two_sinks
+))
+def test_reverse_member_with_two_drivers(connect):
+    """
+    The sink drives the reverse members of its source, so a source with any of those can only have a single driver for them
+    """
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            _make_reverse_top(connect)()
+    assert "is already bound to" in " ".join(str(error.value).split())
+
+def test_stream_fork_and_monitor():
+    """
+    The way to have several sinks for a stream is to combine their 'ready' explicitly. All members can be read any number of times.
+    """
+    class top(Module):
+        i = Input(_PixelStream)
+        o = Output(_PixelStream)
+        p = Output(_PixelStream)
+        transfer = Output(logic)
+        def body(self):
+            self.o.data <<= self.i.data
+            self.p.data <<= self.i.data
+            self.o.valid <<= self.i.valid & self.p.ready
+            self.p.valid <<= self.i.valid & self.o.ready
+            self.i.ready <<= self.o.ready & self.p.ready
+            self.transfer <<= self.i.valid & self.i.ready
+        def simulate(self) -> TSimEvent:
+            for valid, o_ready, p_ready in ((0, 1, 1), (1, 0, 1), (1, 1, 0), (1, 1, 1)):
+                self.i.data <<= 7
+                self.i.valid <<= valid
+                self.o.ready <<= o_ready
+                self.p.ready <<= p_ready
+                yield 10
+                assert self.i.ready.sim_value == o_ready & p_ready
+                assert self.transfer.sim_value == valid & o_ready & p_ready
+                assert (self.o.valid.sim_value, self.p.valid.sim_value) == (valid & p_ready, valid & o_ready)
+
+    test.simulation(top, "test_stream_fork_and_monitor")
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()

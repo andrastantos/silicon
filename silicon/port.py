@@ -512,12 +512,12 @@ class Junction(JunctionBase):
             pass
         return ret_val
 
-    def _check_unbound(self) -> None:
+    def _check_unbound(self, error_context: str = "") -> None:
         """
         Raises an exception if this junction, or any member of it that would be driven by the same source, is already bound.
         """
         if self.has_source():
-            raise SyntaxErrorException(f"{self} is already bound to {', '.join((str(src.far_end) for _, src in self._partial_sources))}.")
+            raise SyntaxErrorException(f"{error_context}{self} is already bound to {', '.join((str(src.far_end) for _, src in self._partial_sources))}.")
 
         def check_members(junction: 'Junction', outer_reverse: bool) -> None:
             for member, reverse in junction.get_member_junctions().values():
@@ -525,7 +525,7 @@ class Junction(JunctionBase):
                 # The data flows the other way in reversed members: it's OK for those to have a source
                 if not reverse and member.has_source():
                     sources = ', '.join((str(src.far_end) for _, src in member._partial_sources))
-                    raise SyntaxErrorException(f"Can't assign {self} as a whole: its member {member} is already bound to {sources}.")
+                    raise SyntaxErrorException(f"{error_context}Can't assign {self} as a whole: its member {member} is already bound to {sources}.")
                 check_members(member, reverse)
         check_members(self, False)
 
@@ -685,7 +685,11 @@ class Junction(JunctionBase):
 
             for member_name, (member_junction, reversed) in self.get_member_junctions().items():
                 if reversed:
-                    source.get_member_junctions()[member_name][0].set_source(member_junction, scope=scope)
+                    # We can get here several times for the same source, but a different sink can't drive the reversed members again
+                    source_member = source.get_member_junctions()[member_name][0]
+                    if source_member.get_source() is not member_junction:
+                        source_member._check_unbound(f"Can't connect {source} to {self}, which would drive its reversed member '{member_name}': ")
+                    source_member.set_source(member_junction, scope=scope)
                 else:
                     member_junction.set_source(source.get_member_junctions()[member_name][0], scope=scope)
 

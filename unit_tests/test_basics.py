@@ -580,7 +580,9 @@ def test_multiple_outputs_if(mode="rtl"):
             inner2 = Inner2()
 
             self.inner1_out1 <<= inner2.inner2_out
-            self.inner1_out2 <<= inner2.inner2_out
+            # Only one of the outputs can drive the reversed members of the source
+            self.inner1_out2.n1 <<= inner2.inner2_out.n1
+            self.inner1_out2.n2 <<= inner2.inner2_out.n2
 
     class Outer(si.Module):
         def body(self):
