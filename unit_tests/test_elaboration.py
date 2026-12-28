@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import inspect
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -485,6 +486,51 @@ def test_attribute_with_default_and_reserved_name(where):
         self.y <<= self.reg(self.a, self.b)
 
     assert _with_default(where, body, reg=None)[1] == ["reg1"]
+
+_KEYWORDS = ("within", "input", "output", "module", "wire", "assign", "buf", "event", "table", "untyped", "endcase", "negedge", "unsigned", "join")
+
+@pytest.mark.parametrize("name", _KEYWORDS)
+def test_keyword_as_local_name(name):
+    """
+    Local variables can have a name that's a keyword in SystemVerilog, but the generated code must use something else
+    """
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+    # There's no other way to have a local variable with a parametrized name
+    scope = {"Wire": Wire, "logic": logic}
+    exec(f"def body(self):\n    {name} = Wire(logic)\n    {name} <<= ~self.a\n    self.y <<= {name}", scope)
+    top.body = scope["body"]
+
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    declared = re.findall(r"^\s*logic\s+(\w+);", str(rtl), re.MULTILINE)
+    assert declared == [f"{name}_1"], str(rtl)
+
+@pytest.mark.parametrize("name", _KEYWORDS)
+def test_keyword_as_instance_name(name):
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        y = Output(logic)
+        def body(self):
+            setattr(self, name, _Stage())
+            self.y <<= getattr(self, name)(self.a, self.b)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert f"Name {name} is reserved and can't be used" in " ".join(str(error.value).split())
+
+@pytest.mark.parametrize("name", _KEYWORDS)
+def test_keyword_as_port_name(name):
+    top = type("top", (Module, ), {name: Input(logic), "body": lambda self: None})
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert f"uses reserved name as port definition {name}" in " ".join(str(error.value).split())
 
 @pytest.mark.parametrize("where", ["class", "construct"])
 def test_wire_attribute_with_default(where):
