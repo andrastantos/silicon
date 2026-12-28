@@ -508,9 +508,9 @@ class ScopedAttr(object):
     def __exit__(self, exception_type, exception_value, traceback):
         if hasattr(self, "old_value"):
             setattr(self.obj, self.attr, self.old_value)
+            del self.old_value
         else:
             delattr(self.obj, self.attr)
-        del self.old_value
 
 def no_rtl(junction: 'JunctionBase') -> 'JunctionBase':
     from .port import is_junction_base

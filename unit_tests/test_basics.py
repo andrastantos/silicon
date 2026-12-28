@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent / ".."))
 import silicon as si
-from silicon.utils import VerbosityLevels
+from silicon.utils import ScopedAttr, VerbosityLevels
 import test_utils as t
 import inspect
 import pytest
@@ -1069,7 +1069,25 @@ def test_nand_nor(mode = "rtl"):
     else:
         t.test.simulation(Top, inspect.currentframe().f_code.co_name, add_unnamed_scopes=True)
 
-
+@pytest.mark.parametrize("fails", (False, True))
+@pytest.mark.parametrize("old_attrs", ({}, {"attr": 1}, {"attr": None}))
+def test_scoped_attr(old_attrs, fails: bool):
+    """
+    After the 'with' block, the attribute is what it was before, even if it didn't exist or if there was an exception
+    """
+    class Something: pass
+    something = Something()
+    vars(something).update(old_attrs)
+    scoped_attr = ScopedAttr(something, "attr", 2)
+    for _ in range(2): # They can be used several times
+        try:
+            with scoped_attr:
+                assert something.attr == 2
+                if fails:
+                    raise KeyError("from the block")
+        except KeyError:
+            assert fails
+        assert vars(something) == old_attrs
 
 if __name__ == "__main__":
     #test_module_decorator1()
