@@ -125,18 +125,18 @@ class Number(NetTypeFactory):
 
         # NOTE: the name of the type could be anything really, doesn't have to be something that's a valid identifier.
         #       This could be important, because we can avoid name-collisions this way.
-        if min_val == 0 and is_power_of_two(max_val+1) and precision == 0:
+        if min_val == 0 and max_val > 0 and is_power_of_two(max_val+1) and precision == 0:
             bit_count = max_val.bit_length()
             if bit_count == 1:
                 type_name = f"logic"
             else:
                 type_name = f"Unsigned({bit_count})"
-        elif min_val + 1 == max_val and is_power_of_two(max_val+1) and precision == 0:
+        elif min_val == -(max_val+1) and is_power_of_two(max_val+1) and precision == 0:
             type_name = f"Signed({(max_val+1).bit_length()})"
         elif precision != 0:
-            type_name = f"Number({min_val}-{max_val}:{precision})"
+            type_name = f"Number({min_val}...{max_val}:{precision})"
         else:
-            type_name = f"Number({min_val}-{max_val})"
+            type_name = f"Number({min_val}...{max_val})"
         # Types are identified by their range, but their length and signedness can be specified as well. If those are not what
         # we would use for the range, it's a different type.
         length = kwargs["length"]

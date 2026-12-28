@@ -1431,6 +1431,42 @@ def test_lhs_slice():
 
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
+@pytest.mark.parametrize("net_type, name", (
+    (logic, "logic"),
+    (Unsigned(1), "logic"),
+    (Unsigned(8), "Unsigned(8)"),
+    (Signed(1), "Signed(1)"),
+    (Signed(2), "Signed(2)"),
+    (Signed(8), "Signed(8)"),
+    (Number(min_val=-128, max_val=127), "Signed(8)"),
+    (Number(min_val=6, max_val=7), "Number(6...7)"),
+    (Number(min_val=0, max_val=0), "Number(0...0)"),
+    (Number(min_val=0, max_val=5), "Number(0...5)"),
+    (Number(min_val=-128, max_val=-1), "Number(-128...-1)"),
+    (Number(min_val=-1, max_val=127), "Number(-1...127)"),
+    (Number(length=6, signed=True, precision=3), "Number(-4...3:3)"),
+    (Number(length=5, signed=False, precision=2), "Number(0...7:2)"),
+    (Number(length=8, signed=True, min_val=0, max_val=5), "Number(0...5)[signed 8 bits]"),
+))
+def test_type_name(net_type, name: str):
+    assert net_type.__name__ == name
+
+def test_type_names_are_unique():
+    """
+    The name is what identifies the type in the netlist
+    """
+    net_types = set()
+    for min_val in range(-9, 10):
+        for max_val in range(min_val, 10):
+            for precision in (0, 1, 2):
+                net_types.add(Number(min_val=min_val, max_val=max_val, precision=precision))
+                for signed in (False, True):
+                    if signed or min_val >= 0:
+                        net_types.add(Number(min_val=min_val, max_val=max_val, precision=precision, length=8, signed=signed))
+    names = [net_type.get_type_name() for net_type in net_types]
+    assert len(net_types) > 1000
+    assert len(set(names)) == len(names)
+
 if __name__ == "__main__":
     #test_sim_value_fract()
     #test_sim_value_int()
