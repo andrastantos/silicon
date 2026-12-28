@@ -740,6 +740,11 @@ class Number(NetTypeFactory):
             rhs_name, precedence = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type())
             rhs_name, precedence = adjust_precision(self.input_port, rhs_name, precedence, self.output_port.precision, back_end)
             ret_val += rhs_name
+            # Signed to unsigned: the sign must be extended (or the bits left over from the shift to a lower precision removed) before
+            # the value becomes unsigned.
+            adjusted_length = self.input_port.length + max(self.output_port.precision - self.input_port.precision, 0)
+            if need_sign_cast and not need_int_size_cast and adjusted_length != self.output_port.length and back_end.support_cast:
+                ret_val = f"{self.output_port.length}'({ret_val})"
             if need_int_size_cast and back_end.support_cast:
                 precedence = 0
                 ret_val += ")"

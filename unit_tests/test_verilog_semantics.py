@@ -267,6 +267,29 @@ def _(s):
     s.u <<= S(9)(s.c >> 1)
     s.v <<= U(9)(abs(s.c))
 
+# Casting a signed value to unsigned extends the sign first: the result is the same modulo 2**length, whatever the length is
+@case("cast_signed_to_unsigned", {"a": S(4), "b": S(8), "c": U(10)}, ("o", "p", "q", "r", "t", "u"))
+def _(s):
+    s.o <<= cast(s.a, U(8))
+    s.p <<= cast(s.a, U(4))
+    s.q <<= cast(s.b, U(4))
+    s.r <<= cast(s.a, U(8)) + s.c
+    s.t <<= cast(s.a, U(4)) + s.c
+    s.u <<= cast(s.a, U(8)) == cast(s.b, U(8))
+@case("cast_signed_expression_to_unsigned", {"a": S(4), "b": S(4), "c": logic}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= cast(-s.a, U(8))
+    s.p <<= cast(~s.a, U(8))
+    s.q <<= cast(s.a + s.b, U(8))
+    s.r <<= cast(Select(s.c, s.a, s.b), U(8)) >> 2
+@case("cast_signed_fraction_to_unsigned", {"a": Number(length=6, signed=True, precision=2), "c": U(10)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= cast(s.a, Number(length=8, signed=False, precision=2))
+    s.p <<= cast(s.a, Number(length=10, signed=False, precision=4))
+    s.q <<= cast(s.a, U(8)) + s.c
+    s.r <<= cast(s.a, U(4)) + s.c # The same integer bits, but without the fractional ones
+    s.t <<= cast(s.a, Number(length=5, signed=False, precision=1))
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c
