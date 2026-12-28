@@ -147,7 +147,7 @@ def init_mem(init_content, content_width, content_depth):
             shift += 8
         ret_val |= (new_bytes[idx] & mask(count)) << shift
         leftover_bit_cnt = 8-count
-        leftover_bits = new_bytes[idx] >> (8-count) if count < 8 else 0
+        leftover_bits = new_bytes[idx] >> count
         return ret_val
 
     content = {}

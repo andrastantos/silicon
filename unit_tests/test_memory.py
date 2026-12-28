@@ -6,7 +6,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from typing import *
 
 from silicon import *
-from silicon.memory import _BasicMemory
+from silicon.memory import _BasicMemory, init_mem
 
 from test_utils import *
 import pytest
@@ -963,6 +963,22 @@ def test_dual_port_ram_shared_clock():
 # - Test various address and data-types (structs for example)
 # - Test dual-port memories
 # - Test simulation
+
+@pytest.mark.parametrize("width", tuple(range(1, 18)) + (24, 32))
+def test_init_mem_from_bytes(width: int):
+    """
+    Binary content is a continuous stream of bits: words don't need to start at a byte boundary, the first one is in the lowest bits
+    """
+    data = bytes((0xb5, 0x6e, 0xd3, 0x01, 0xfe, 0x47, 0x9a, 0x2c, 0x80, 0x7f, 0x33, 0xc8))
+    bits = int.from_bytes(data, "little")
+    word_cnt = len(data) * 8 // width
+    expected = {idx: (bits >> (idx * width)) & ((1 << width) - 1) for idx in range(word_cnt)}
+    assert init_mem(data, width, word_cnt) == expected
+
+    # If there are not enough bits for the last word, it gets the ones that are there
+    if len(data) * 8 % width != 0:
+        expected[word_cnt] = bits >> (word_cnt * width)
+    assert init_mem(data, width, word_cnt + 10) == expected
 
 if __name__ == "__main__":
     #test_single_port_ram_ff("rtl")
