@@ -729,6 +729,26 @@ class Netlist(object):
         vprint(VerbosityLevels.instantiation, "Module hierarchy:")
         print_submodules(self.top_level)
 
+    def _rename_reserved_module_classes(self, back_end: 'BackEnd') -> None:
+        """
+        Changes the names of module classes that are keywords in the generated language.
+
+        Elaboration doesn't know what that language is, so it can't take care of this.
+        """
+        reserved_names = frozenset(back_end.get_reserved_names())
+        for module_class_base_name, variants in self.module_variants.items():
+            if reserved_names.isdisjoint(variants.keys()):
+                continue
+            renamed_variants = OrderedDict()
+            for module_class_name, variant_instances in variants.items():
+                if module_class_name in reserved_names:
+                    # Only the first variant can be a keyword: the rest are numbered already, starting from 2.
+                    module_class_name += "_1"
+                    for module in variant_instances:
+                        self.module_to_class_map[module] = module_class_name
+                renamed_variants[module_class_name] = variant_instances
+            self.module_variants[module_class_base_name] = renamed_variants
+
     @profile
     def generate(
         self,
@@ -741,6 +761,7 @@ class Netlist(object):
     ) -> None:
         from .utils import str_block
 
+        self._rename_reserved_module_classes(back_end)
         streams = back_end.generate_order(self, file_names, out_dir)
 
         #if name_prefix is not None:

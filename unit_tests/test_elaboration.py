@@ -532,6 +532,41 @@ def test_keyword_as_port_name(name):
             top()
     assert f"uses reserved name as port definition {name}" in " ".join(str(error.value).split())
 
+def _module_and_instance_names(top_class):
+    """Returns the module names in the generated code and the ones that are instantiated in top"""
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top_class()
+    netlist.generate(SystemVerilog(rtl))
+    modules = re.findall(r"^module (\w+) \($", str(rtl), re.MULTILINE)
+    instances = re.findall(r"^\t(\w+) \w+ \($", str(rtl), re.MULTILINE)
+    return modules, instances
+
+@pytest.mark.parametrize("name", _KEYWORDS)
+def test_keyword_as_module_class_name(name):
+    keyword_class = type(name, (_Stage, ), {})
+    class top(Module):
+        a = Input(logic)
+        b = Input(Unsigned(4))
+        y = Output(logic)
+        z = Output(Unsigned(4))
+        def body(self):
+            # Two variants, with the first one having two instances
+            self.y <<= keyword_class()(keyword_class()(self.a, self.a), self.a)
+            self.z <<= keyword_class()(self.b, self.b)
+
+    modules, instances = _module_and_instance_names(top)
+    assert sorted(modules) == sorted(("top", f"{name}_1", f"{name}_2"))
+    assert sorted(instances) == sorted((f"{name}_1", f"{name}_1", f"{name}_2"))
+
+def test_keyword_as_top_level_class_name():
+    # The name of the top level is used from the outside, so it can't be changed silently
+    top = type("table", (Module, ), {"a": Input(logic), "body": lambda self: None})
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "Name table is reserved and can't be used" in " ".join(str(error.value).split())
+
 @pytest.mark.parametrize("where", ["class", "construct"])
 def test_wire_attribute_with_default(where):
     def body(self):
