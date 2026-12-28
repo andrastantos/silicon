@@ -11,6 +11,7 @@ from test_utils import *
 
 import copy
 import inspect
+import re
 import pytest
 
 class Pixel(Struct):
@@ -1209,6 +1210,42 @@ def test_positional_values_in_declaration_order():
         top()
     netlist.simulate(False)
     assert results == [7, 0x789, 0x123, 4]
+
+@pytest.mark.parametrize("old_type, new_type, member_names", (
+    (_Pixel, Unsigned(8), ("", )),
+    (Unsigned(8), _Pixel, ("_r", "_g")),
+    (_Pixel, _Pixel, ("_r", "_g")),
+    (_Pixel, _Pair, ("_first_r", "_first_g", "_second_r", "_second_g")),
+    (_Pair, _Pixel, ("_r", "_g")),
+    (Array(_Pixel, 2), _Pixel, ("_r", "_g")),
+    (_PixelStream, _PixelStream, ("_ready", "_valid", "_data")),
+))
+def test_replace_composite_port_in_construct(old_type, new_type, member_names):
+    """
+    construct() can replace ports. If the old one had members, their names have to go away as well.
+    """
+    class Inner(GenericModule):
+        i = Input(old_type)
+        o = Output(old_type)
+        def construct(self, net_type):
+            self.i = Input(net_type)
+            self.o = Output(net_type)
+        def body(self):
+            self.o <<= self.i
+    class top(Module):
+        i = Input(new_type)
+        o = Output(new_type)
+        def body(self):
+            self.inner = Inner(new_type)
+            self.inner.i <<= self.i
+            self.o <<= self.inner.o
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    header = re.search(r"module Inner \((.*?)\);", str(rtl), re.DOTALL).group(1)
+    port_names = re.findall(r"(\w+)\s*(?:,|$)", header.strip())
+    assert sorted(port_names) == sorted(port + member for port in ("i", "o") for member in member_names), str(rtl)
 
 if __name__ == "__main__":
     #test_select_struct()

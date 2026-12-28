@@ -1286,7 +1286,7 @@ class Port(Junction):
         assert self._parent_module is not None
         self._parent_module._impl.netlist.symbol_table[self._parent_module].del_hard_symbol(self, name)
         for member_name, (member_junction, _) in self.get_member_junctions().items():
-            member_junction.del_interface_name()
+            member_junction.del_interface_name(f"{name}{MEMBER_DELIMITER}{member_name}")
 
     def generate_default_definition(self, back_end: 'BackEnd', port_name: str) -> Sequence[str]:
         assert back_end.language == "SystemVerilog"
