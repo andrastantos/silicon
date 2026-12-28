@@ -659,6 +659,9 @@ class Concatenator(Module):
         yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         return self.output_port.get_net_type().compose_concatenated_expression(back_end, self.input_map, target_namespace)
+    def has_exact_width(self, output_port: Junction, back_end: 'BackEnd', target_namespace: Module) -> bool:
+        # A single source is passed through as it is
+        return len(self.get_inputs()) > 1 or super().has_exact_width(output_port, back_end, target_namespace)
     def simulate(self) -> TSimEvent:
         net_type = self.output_port.get_net_type()
         cache = net_type.prep_simulate_concatenated_expression(self.input_map)

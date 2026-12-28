@@ -368,6 +368,33 @@ def _(s):
     x[1:0] <<= s.a >> 2
     s.p <<= x
 
+# The bits an inversion turns into 1s are the ones of its type, even if the Verilog expression of its operand is narrower or wider
+@case("inverted_widened_shift", {"a": U(4), "b": U(4), "c": S(4), "l": logic}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= ~U(8)(s.a) >> 1
+    s.p <<= nor_gate(U(8)(s.a), U(8)(s.b)) >> 1
+    s.q <<= nand_gate(U(8)(s.a), U(8)(s.b)) >> s.b
+    s.r <<= Select(s.l, ~U(8)(s.a), U(8)(s.b)) >> 1
+    s.t <<= ~S(8)(s.c) >> 1
+@case("inverted_widened_compare", {"a": U(4), "b": U(4)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= ~U(8)(s.a) == s.b
+    s.p <<= s.b < ~U(8)(s.a)
+    s.q <<= nor_gate(U(8)(s.a), U(8)(s.b)) > s.b
+@case("inverted_widened_arithmetic", {"a": U(4), "b": U(4), "c": S(4)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= U(16)(~U(8)(s.a))
+    s.p <<= ~U(8)(s.a) + U(16)(300)
+    s.q <<= ~U(8)(s.a) - s.b
+    s.r <<= -(~U(8)(s.a))
+    s.t <<= S(9)(~U(8)(s.a)) + s.c
+@case("inverted_shifted", {"a": U(4), "b": U(4)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= ~(s.a >> 2) + s.b
+    s.p <<= ~(s.a >> 2) == s.b
+    s.q <<= nor_gate(s.a >> 2, s.b >> 2) + s.b
+    s.r <<= U(8)(~(s.a >> 2))
+
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
 def _(s): s.o <<= (s.a + s.b) == s.c

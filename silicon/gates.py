@@ -108,6 +108,24 @@ def restore_operand_sign(port: 'Junction', operand: str, adjusted: str, preceden
     return adjusted, precedence
 
 
+def size_inverted_operand(gate: 'Gate', operand: str, precedence: int, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
+    """
+    Makes sure that the operand of an inversion has the width of the output of the gate.
+
+    '~a' has as many bits as 'a'. If that's a 4-bit net adapted to 8 bits, the upper bits are only inverted if the context happens
+    to be (at least) 8 bits wide. If it's the 2-bit result of 'x >> 2', there are extra 1s above it. Neither matters for signed
+    values: inverting a sign-extended value is the same as sign-extending the inverted one.
+    """
+    from .number import has_exact_width
+    output_port = gate.output_port
+    inputs = tuple(gate.get_inputs().values())
+    if output_port.signed:
+        return operand, precedence
+    if max(input.length for input in inputs) == output_port.length and all(has_exact_width(input, back_end, target_namespace) for input in inputs):
+        return operand, precedence
+    return f"{output_port.length}'({operand})", 0
+
+
 class Gate(Module):
     output_port = Output()
 
@@ -264,8 +282,10 @@ class NInputGate(Gate):
             ret_val += input_expression
         final_op, final_precedence = self.generate_final_op(back_end)
         if final_op is not None:
-            ret_val = f"{final_op}({ret_val})"
             assert final_precedence is not None
+            # The only final operation we have is the inversion
+            sized_operand, _ = size_inverted_operand(self, ret_val, op_precedence, back_end, target_namespace)
+            ret_val = f"{final_op}({ret_val})" if sized_operand == ret_val else f"{final_op}{sized_operand}"
             op_precedence = final_precedence
         return ret_val, op_precedence
 
@@ -300,6 +320,9 @@ class nand_gate(NInputGate):
         assert back_end.language == "SystemVerilog"
         op = "~"
         return op, back_end.get_operator_precedence(op, back_end.UNARY)
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
+        # See size_inverted_operand
+        return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NAND"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -338,6 +361,9 @@ class nor_gate(NInputGate):
         assert back_end.language == "SystemVerilog"
         op = "~"
         return op, back_end.get_operator_precedence(op, back_end.UNARY)
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
+        # See size_inverted_operand
+        return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NOR"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -418,10 +444,14 @@ class UnaryGate(Gate):
         context_bits, context_signed = self.get_operand_context()
         input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
         input_expression, input_precedence = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        input_expression, input_precedence = self.size_operand(input_expression, input_precedence, back_end, target_namespace)
         # The operand of a unary operator must be a primary: '~ ~a' is not legal Verilog (Yosys accepts it, Icarus doesn't), it has to be '~ (~a)'
         input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, op_precedence - 1)
         ret_val += input_expression
         return ret_val, op_precedence
+
+    def size_operand(self, operand: str, precedence: int, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
+        return operand, precedence
 
     def sim_op(cls, input: Port) -> Any:
         raise NotImplementedError
@@ -442,6 +472,11 @@ class not_gate(UnaryGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "~", back_end.get_operator_precedence("~", back_end.UNARY)
+    def size_operand(self, operand: str, precedence: int, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
+        return size_inverted_operand(self, operand, precedence, back_end, target_namespace)
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
+        # See size_inverted_operand
+        return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NOT"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -645,6 +680,8 @@ class ComparisonGate(BinaryGate):
         return None
     def get_verilog_bit_width(self) -> int:
         return 1
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
+        return True
 
 class lt_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:

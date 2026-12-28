@@ -362,6 +362,30 @@ class Module(object):
         """
         return None
 
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: 'Module') -> bool:
+        """
+        Returns True if the inline expression generated for 'output_port' (a Number) is known to have as many bits as its type has.
+
+        If it returns False, the expression gets cast to the right size where its width matters, such as in concatenations.
+        Returning False is always safe.
+
+        The default implementation is for expressions that are as wide as their widest operand, which is the case for most
+        operators. If the expression reported a smaller width than that of the output, it got padded (see XNet.get_rhs_expression).
+        """
+        from .number import is_number, has_exact_width
+
+        inputs = tuple(self.get_inputs().values())
+        if len(inputs) == 0:
+            return True
+        if not all(input.is_specialized() and is_number(input.get_net_type()) for input in inputs):
+            return False
+        xnet = target_namespace._impl.netlist.get_xnet_for_junction(output_port)
+        _, _, verilog_bit_width = xnet.rhs_expressions[target_namespace]
+        is_padded = verilog_bit_width < output_port.length
+        if not is_padded and max(input.length for input in inputs) != output_port.length:
+            return False
+        return all(has_exact_width(input, back_end, target_namespace) for input in inputs)
+
     def is_combinational(self) -> bool:
         """
         Returns True if the module is purely combinational, False otherwise
