@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import re
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
@@ -6,6 +7,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from typing import *
 
 from silicon import *
+from silicon.back_end import StrStream
 from silicon.memory import _BasicMemory, init_mem
 
 from test_utils import *
@@ -1038,6 +1040,46 @@ def test_init_mem_from_text_stops_early(tmp_path):
     content_file = tmp_path / "content.mem"
     content_file.write_text("1 2 3 4 " + "5 " * 10000 + "not a number")
     assert init_mem(str(content_file), 8, 4) == {0: 1, 1: 2, 2: 3, 3: 4}
+
+@pytest.mark.parametrize("wide_first", (True, False))
+@pytest.mark.parametrize("wide_port, narrow_port, words", (
+    ((3, 16), (5, 4), 8),
+    ((3, 16), (4, 8), 8),
+    ((3, 16), (3, 8), 8), # The narrow port can't reach the upper half
+    ((3, 16), (6, 8), 32), # The wide port can't reach most of it
+    ((3, 16), (3, 16), 8),
+))
+def test_mixed_width_memory_size(wide_port, narrow_port, words: int, wide_first: bool):
+    """
+    The memory has to have exactly as many bits as the ports can address
+    """
+    class top(Module):
+        clk = ClkPort()
+        wide_addr = Input(Unsigned(wide_port[0]))
+        narrow_addr = Input(Unsigned(narrow_port[0]))
+        data_in = Input(Unsigned(wide_port[1]))
+        write_en = Input(logic)
+        data_out = Output(Unsigned(narrow_port[1]))
+        def body(self):
+            wide_config = MemoryPortConfig(addr_type=Unsigned(wide_port[0]), data_type=Unsigned(wide_port[1]), prefix="wide")
+            narrow_config = MemoryPortConfig(addr_type=Unsigned(narrow_port[0]), data_type=Unsigned(narrow_port[1]), prefix="narrow")
+            memory = Memory(MemoryConfig((wide_config, narrow_config) if wide_first else (narrow_config, wide_config)))
+            memory.wide_addr <<= self.wide_addr
+            memory.wide_data_in <<= self.data_in
+            memory.wide_write_en <<= self.write_en
+            memory.narrow_addr <<= self.narrow_addr
+            self.data_out <<= memory.narrow_data_out
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    declarations = re.findall(r"^\s*reg ((?:\[\d+:0\] ?)+)mem \[0:(\d+)\];", str(rtl), re.MULTILINE)
+    assert len(declarations) == 1, str(rtl)
+    word_dimensions, last_word = declarations[0]
+    word_bits = 1
+    for msb in re.findall(r"\[(\d+):0\]", word_dimensions):
+        word_bits *= int(msb) + 1
+    assert (word_bits, int(last_word) + 1) == (wide_port[1], words), str(rtl)
 
 if __name__ == "__main__":
     #test_single_port_ram_ff("rtl")

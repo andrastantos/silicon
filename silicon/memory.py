@@ -805,7 +805,8 @@ class _Memory(GenericModule):
         mem_ratio = self.secondary_port_configs[0].mem_ratio
 
         if mixed_ratios:
-            rtl_body =  f"reg [{mem_ratio-1}:0] [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range-1}];\n"
+            # Every element of the array is a word of the widest port, while mem_addr_range is in words of the narrowest one
+            rtl_body =  f"reg [{mem_ratio-1}:0] [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range//mem_ratio-1}];\n"
         else:
             rtl_body =  f"reg [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range-1}];\n"
         rtl_body += f"\n"
