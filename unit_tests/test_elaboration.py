@@ -376,6 +376,39 @@ def test_auto_bind_creates_no_ports():
     assert source is None
     assert set(inst.get_ports().keys()) == {"clk", "d", "q", "other"}
 
+def test_names_from_attributes():
+    """
+    Instances and wires get the name of the attribute that is created for them in 'construct' or 'body'
+    """
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+
+        @property
+        def by_property(self):
+            return self._hidden
+
+        @by_property.setter
+        def by_property(self, value):
+            self._hidden = value
+
+        def construct(self):
+            self.constructed = _Stage()
+
+        def body(self):
+            self.second = _Stage()
+            self.first = _Stage()
+            self.by_property = _Stage()
+            self.my_wire = Wire(logic)
+            self.not_hardware = 42
+            self.my_wire <<= self.constructed(self.a, self.a)
+            self.y <<= self.by_property(self.first(self.second(self.my_wire, self.a), self.a), self.a)
+
+    netlist, inst = _elaborate(top)
+    names = {sub_module._impl.get_name() for sub_module in inst.get_sub_modules() if isinstance(sub_module, _Stage)}
+    assert names == {"constructed", "first", "second", "_hidden"}
+    assert "my_wire" in inst.get_wires()
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -1057,7 +1057,7 @@ class Module(object):
 
         def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
-            old_attr_list = set(dir(self._true_module))
+            old_attrs = set(vars(self._true_module))
             self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of the wires and modules in the local variables of each function called
 
             if do_trace:
@@ -1084,10 +1084,10 @@ class Module(object):
             if is_body and len(self.traced_local_variables) > 0:
                 register_local_variables(self.traced_local_variables.pop(0), add_aliases=True)
             # Look through all the attributes and register them, if needed.
-            for attr_name in dir(self._true_module):
-                if attr_name in old_attr_list:
+            for attr_name, attr_value in sorted(vars(self._true_module).items(), key=lambda item: item[0]):
+                # Attributes that override something in the class are not new.
+                if attr_name in old_attrs or hasattr(type(self._true_module), attr_name):
                     continue
-                attr_value = getattr(self._true_module, attr_name)
                 if is_junction_base(attr_value):
                     # TODO: not everything thrown in here is a Junction. There are UniSlicers, ScopedPorts as well.
                     #       There are not accounted for at the moment as even though they get registered, they are
