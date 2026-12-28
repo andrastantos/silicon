@@ -273,6 +273,24 @@ def test_shared_module_body_order():
     names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
     assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_3", "Leaf_2", "Leaf_3", "Leaf"]
 
+def test_instance_with_two_names():
+    """
+    An instance with more than one name is refused at the end of elaboration, not just when RTL is generated
+    """
+    class top(Module):
+        a = Input(Unsigned(8))
+        b = Input(Unsigned(8))
+        y = Output(Unsigned(8))
+        def body(self):
+            stage = _Stage()
+            self.other_name = stage
+            stage.a <<= self.a
+            stage.b <<= self.b
+            self.y <<= stage.y
+
+    with pytest.raises(AssertionError):
+        _elaborate(top)
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

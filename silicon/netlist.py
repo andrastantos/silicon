@@ -451,12 +451,12 @@ class Netlist(object):
     def _fill_xnet_names(self):
         # Fill-in names for xnets
         for xnet in self.xnets:
-            from .utils import FQN_DELIMITER
             for scope in xnet.scoped_names.keys():
                 if scope not in self.module_to_xnet_map:
                     self.module_to_xnet_map[scope] = OrderedSet()
+                    # This raises an exception if the module, or one it is in, doesn't have exactly one name
+                    scope._impl.get_fully_qualified_name()
                 self.module_to_xnet_map[scope].add(xnet)
-                module_name = scope._impl.get_fully_qualified_name()
 
     def _rank_netlist(self) -> Tuple[List[Set['Module']], Dict['Module', int]]:
         """
