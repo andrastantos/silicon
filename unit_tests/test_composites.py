@@ -1247,6 +1247,30 @@ def test_replace_composite_port_in_construct(old_type, new_type, member_names):
     port_names = re.findall(r"(\w+)\s*(?:,|$)", header.strip())
     assert sorted(port_names) == sorted(port + member for port in ("i", "o") for member in member_names), str(rtl)
 
+def test_struct_lhs_name():
+    """
+    Primitives with a struct as their output can use its name on the left side of an assignment
+    """
+    class Unpack(Module):
+        i = Input(Unsigned(8))
+        o = Output(_Pixel)
+        def get_inline_block(self, back_end, target_namespace):
+            value, _ = self.i.get_rhs_expression(back_end, target_namespace)
+            yield InlineStatement((self.o, ), f"assign {self.o.get_lhs_name(back_end, target_namespace)} = {value};\n")
+        def is_combinational(self):
+            return True
+    class top(Module):
+        i = Input(Unsigned(8))
+        o = Output(_Pixel)
+        def body(self):
+            self.unpacked = Unpack(self.i)
+            self.o <<= self.unpacked
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    assert re.search(r"assign \{\w*_r, \w*_g\} = i;", str(rtl)) is not None, str(rtl)
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()
