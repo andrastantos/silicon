@@ -932,6 +932,93 @@ def test_find_in_member_junctions():
     netlist.simulate(False)
     assert checks == ["body", "simulate"]
 
+class _Pixel(Struct):
+    r = Unsigned(4)
+    g = Unsigned(4)
+class _Pair(Struct):
+    first = _Pixel
+    second = _Pixel
+class _PixelStream(ReadyValid):
+    data = Unsigned(4)
+
+def _assign_member(s, w):
+    w.r <<= s.a
+def _assign_bits(s, w):
+    w.r[1:0] <<= s.a[1:0]
+def _assign_whole(s, w):
+    w <<= s.b
+def _assign_nested_member(s, w):
+    w.first.r <<= s.a
+def _assign_nested_struct(s, w):
+    w.first <<= s.b.first
+def _assign_untyped(s, w):
+    untyped = Wire()
+    w.first <<= untyped
+    untyped <<= s.b.first
+def _assign_element(s, w):
+    w.element_0 <<= s.b.element_1
+def _assign_element_member(s, w):
+    w.element_0.r <<= s.a
+def _assign_index(s, w):
+    w[0] <<= s.b.element_1
+
+@pytest.mark.parametrize("whole_first", (True, False))
+@pytest.mark.parametrize("net_type, assign_part, assign_whole", (
+    (_Pixel, _assign_member, _assign_whole),
+    (_Pixel, _assign_bits, _assign_whole),
+    (_Pair, _assign_nested_member, _assign_whole),
+    (_Pair, _assign_nested_struct, _assign_whole),
+    (_Pair, _assign_untyped, _assign_whole),
+    (_Pair, _assign_nested_member, _assign_nested_struct),
+    (Array(_Pixel, 2), _assign_element, _assign_whole),
+    (Array(_Pixel, 2), _assign_index, _assign_whole),
+    (Array(_Pixel, 2), _assign_element_member, _assign_element),
+    (Array(_Pixel, 2), _assign_element_member, _assign_index),
+))
+def test_member_and_whole_assignment(net_type, assign_part, assign_whole, whole_first):
+    """
+    Assigning a composite as a whole as well as some of its members is an error, no matter which one comes first
+    """
+    class top(Module):
+        a = Input(Unsigned(4))
+        b = Input(net_type)
+        y = Output(net_type)
+        def body(self):
+            w = Wire(net_type)
+            for assign in (assign_whole, assign_part) if whole_first else (assign_part, assign_whole):
+                assign(self, w)
+            self.y <<= w
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    message = " ".join(str(error.value).split())
+    assert "is already bound to" in message or "You can't have both partial and full assignment" in message
+
+def test_reverse_member_and_whole_assignment():
+    """
+    The whole assignment doesn't drive the reverse members of the sink, so these can have a source already
+    """
+    class top(Module):
+        i = Input(_PixelStream)
+        o = Output(_PixelStream)
+        def body(self):
+            w = Wire(_PixelStream)
+            w.ready <<= self.o.ready
+            w <<= self.i
+            self.o.data <<= w.data
+            self.o.valid <<= w.valid
+        def simulate(self) -> TSimEvent:
+            for value in (0, 1, 0):
+                self.o.ready <<= value
+                self.i.valid <<= 1 - value
+                self.i.data <<= value + 5
+                yield 10
+                assert self.i.ready.sim_value == value
+                assert self.o.valid.sim_value == 1 - value
+                assert self.o.data.sim_value == value + 5
+
+    test.simulation(top, "test_reverse_member_and_whole_assignment")
 
 if __name__ == "__main__":
     #test_select_struct()

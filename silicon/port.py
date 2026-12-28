@@ -512,9 +512,25 @@ class Junction(JunctionBase):
             pass
         return ret_val
 
-    def ilshift__elab(self, other: Any) -> 'Junction':
+    def _check_unbound(self) -> None:
+        """
+        Raises an exception if this junction, or any member of it that would be driven by the same source, is already bound.
+        """
         if self.has_source():
             raise SyntaxErrorException(f"{self} is already bound to {', '.join((str(src.far_end) for _, src in self._partial_sources))}.")
+
+        def check_members(junction: 'Junction', outer_reverse: bool) -> None:
+            for member, reverse in junction.get_member_junctions().values():
+                reverse ^= outer_reverse
+                # The data flows the other way in reversed members: it's OK for those to have a source
+                if not reverse and member.has_source():
+                    sources = ', '.join((str(src.far_end) for _, src in member._partial_sources))
+                    raise SyntaxErrorException(f"Can't assign {self} as a whole: its member {member} is already bound to {sources}.")
+                check_members(member, reverse)
+        check_members(self, False)
+
+    def ilshift__elab(self, other: Any) -> 'Junction':
+        self._check_unbound()
         from .netlist import Netlist
         self.set_source(other, Netlist.get_current_scope())
         return self
@@ -552,9 +568,8 @@ class Junction(JunctionBase):
             for member, member_key_chain, source in self.get_net_type().resolve_partial_source(self, key_chain, source_edge.far_end):
                 if len(member_key_chain) > 0:
                     member.set_partial_source(member_key_chain, source, source_edge.scope)
-                elif member.has_source():
-                    raise SyntaxErrorException(f"{member} is already bound to {', '.join((str(src.far_end) for _, src in member._partial_sources))}.")
                 else:
+                    member._check_unbound()
                     member.set_source(source, source_edge.scope)
 
     def resolve_multiple_sources(self, scope) -> None:
