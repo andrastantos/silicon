@@ -109,14 +109,83 @@ from .utils import str_block, is_power_of_two, first
 from .sym_table import SymbolTable
 from .netlist import Netlist
 from .exceptions import SyntaxErrorException, InvalidPortError
-from typing import Optional, Sequence, Generator, Union, List, BinaryIO, Callable
+from typing import Optional, Sequence, Generator, Union, List, Dict, BinaryIO, TextIO, Callable
 from .number import logic, Unsigned
 from .utils import TSimEvent, EdgeTrigger, explicit_adapt
 from textwrap import indent
 from .number import Unsigned, is_number
 from .primitives import Reg, Select
 from io import BytesIO
+from itertools import chain
+import re
 
+_HEX_FILE_BLOCK_SIZE = 4096
+_HEX_FILE_TOKEN = re.compile(r"\s*(//|/\*|[^\s/]+|/)")
+
+def _get_hex_file_tokens(f: TextIO) -> Generator[str, None, None]:
+    """
+    Returns the values and addresses in a text file, without the comments.
+
+    The file is read in blocks, and only as far as needed: it can be much larger than the memory, or a single long line.
+    """
+    text = ""
+    comment_end = None
+    # The new-line at the end terminates the last token
+    for block in chain(iter(lambda: f.read(_HEX_FILE_BLOCK_SIZE), ""), ("\n", )):
+        text += block
+        pos = 0
+        while True:
+            if comment_end is not None:
+                end = text.find(comment_end, pos)
+                if end == -1:
+                    pos = max(pos, len(text) - 1) # The last character can be the first half of '*/'
+                    break
+                pos = end + len(comment_end)
+                comment_end = None
+            match = _HEX_FILE_TOKEN.match(text, pos)
+            if match is None:
+                pos = len(text)
+                break
+            if match.end() == len(text):
+                break # It could continue in the next block
+            pos = match.end()
+            token = match.group(1)
+            if token == "//":
+                comment_end = "\n"
+            elif token == "/*":
+                comment_end = "*/"
+            else:
+                yield token
+        text = text[pos:]
+
+def _load_hex_file(file_name: str, content_depth: int) -> Dict[int, Optional[int]]:
+    """
+    Returns the content of a memory from a file in the format of $readmemh, which is what the generated code uses to load it.
+
+    Values that don't fit into the memory are ignored. If the memory is full and there was no address in the file so far, the rest
+    of it isn't even read. Values with unknown (x or z) digits are completely unknown.
+    """
+    content = {}
+    addr = 0
+    has_addresses = False
+    with open(file_name, "rt") as f:
+        for token in _get_hex_file_tokens(f):
+            digits = token.replace("_", "")
+            if token.startswith("@"):
+                if re.fullmatch("@[0-9a-fA-F]+", digits) is None:
+                    raise SyntaxErrorException(f"Invalid address '{token}' in memory content file {file_name}")
+                addr = int(digits[1:], base=16)
+                if addr >= content_depth:
+                    raise SyntaxErrorException(f"Address '{token}' is outside of the memory of {content_depth} words in memory content file {file_name}")
+                has_addresses = True
+            elif addr < content_depth:
+                if re.fullmatch("[0-9a-fA-FxXzZ]+", digits) is None:
+                    raise SyntaxErrorException(f"Invalid value '{token}' in memory content file {file_name}")
+                content[addr] = int(digits, base=16) if re.search("[xXzZ]", digits) is None else None
+                addr += 1
+            if addr >= content_depth and not has_addresses:
+                break
+    return content
 
 def init_mem(init_content, content_width, content_depth):
     leftover_bit_cnt = 0
@@ -162,11 +231,7 @@ def init_mem(init_content, content_width, content_depth):
                 pass # memory content is only partially specified
             generator.close()
         elif isinstance(init_content, str):
-            f = open(init_content, "rt")
-            with f:
-                values = (value for line in f for value in line.split())
-                for idx, value in zip(range(content_depth), values):
-                    content[idx] = int(value, base=16)
+            content = _load_hex_file(init_content, content_depth)
         else:
             f = BytesIO(init_content)
             with f:

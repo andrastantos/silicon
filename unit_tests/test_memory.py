@@ -991,6 +991,54 @@ def test_init_mem_from_text(tmp_path, word_cnt: int, separator: str):
     content_file.write_text(separator.join(f"{value:x}" for value in values))
     assert init_mem(str(content_file), 8, 4) == dict(enumerate(values[:4]))
 
+_HEX_FILES = {
+    "line_comment": ("1 // one 9 /* 9\n2//\n3\n// 9", {0: 1, 1: 2, 2: 3}),
+    "block_comment": ("/* 9 */1/* 9\n 9 // */ 2 /**/ 3 /***/ 4 /*/ 9 */", {0: 1, 1: 2, 2: 3, 3: 4}),
+    "address": ("@2 7 8 @0 5 @1 6", {0: 5, 1: 6, 2: 7, 3: 8}),
+    "address_with_gap": ("1 @00_3 4", {0: 1, 3: 4}),
+    "address_overwrites": ("@0 1 2 3 4 @1 a", {0: 1, 1: 0xa, 2: 3, 3: 4}),
+    "underscore": ("0_1 1__2 3_", {0: 1, 1: 0x12, 2: 3}),
+    "unknown": ("1 xx 3 Z4", {0: 1, 1: None, 2: 3, 3: None}),
+    "case": ("aB Cd", {0: 0xab, 1: 0xcd}),
+    "empty": (" // nothing", {}),
+}
+
+@pytest.mark.parametrize("block_size", (1, 2, 3, 5, 4096))
+@pytest.mark.parametrize("name", _HEX_FILES.keys())
+def test_init_mem_from_readmemh_format(tmp_path, monkeypatch, name: str, block_size: int):
+    """
+    The generated code loads text files with $readmemh, so the simulation has to understand everything that does.
+
+    The file is read in blocks: it can't make a difference where those end.
+    """
+    monkeypatch.setattr("silicon.memory._HEX_FILE_BLOCK_SIZE", block_size)
+    text, expected = _HEX_FILES[name]
+    content_file = tmp_path / "content.mem"
+    content_file.write_text(text)
+    assert init_mem(str(content_file), 8, 4) == expected
+
+@pytest.mark.parametrize("text, message", (
+    ("1 2g 3", "Invalid value '2g'"),
+    ("1 / 2", "Invalid value '/'"),
+    ("1 @x", "Invalid address '@x'"),
+    ("1 @ 2", "Invalid address '@'"),
+    ("1 @4 5", "Address '@4' is outside of the memory"),
+))
+def test_init_mem_from_invalid_text(tmp_path, text: str, message: str):
+    content_file = tmp_path / "content.mem"
+    content_file.write_text(text)
+    with pytest.raises(SyntaxErrorException) as error:
+        init_mem(str(content_file), 8, 4)
+    assert message in " ".join(str(error.value).split())
+
+def test_init_mem_from_text_stops_early(tmp_path):
+    """
+    Once the memory is full, the rest of the file isn't processed, even if it's all in a single line
+    """
+    content_file = tmp_path / "content.mem"
+    content_file.write_text("1 2 3 4 " + "5 " * 10000 + "not a number")
+    assert init_mem(str(content_file), 8, 4) == {0: 1, 1: 2, 2: 3, 3: 4}
+
 if __name__ == "__main__":
     #test_single_port_ram_ff("rtl")
     #test_single_port_ram_ft("rtl")
