@@ -291,6 +291,91 @@ def test_instance_with_two_names():
     with pytest.raises(AssertionError):
         _elaborate(top)
 
+class _Register(Module):
+    clk = ClkPort()
+    rst = RstPort()
+    d = Input(logic)
+    q = Output(logic)
+    def body(self):
+        self.q <<= Reg(self.d)
+
+class _AutoBindTop(Module):
+    clk = Input(logic)
+    d = Input(logic)
+    q = Output(logic)
+    other = Input(logic)
+    def body(self):
+        self.stage = _Register()
+        self.stage.d <<= self.d
+        self.q <<= self.stage.q
+
+def _get_reset_source(top_class):
+    _, top = _elaborate(top_class)
+    assert top.stage.clk.get_source() is top.clk
+    return top, top.stage.rst.get_source()
+
+def test_auto_bind_to_port():
+    class top(_AutoBindTop):
+        reset = Input(logic)
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.reset
+
+def test_auto_bind_to_property():
+    """
+    The reset is optional: if it isn't found, there's no error, just no reset
+    """
+    class top(_AutoBindTop):
+        @property
+        def rst(self):
+            return self.other
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.other
+
+def test_auto_bind_to_local_variable():
+    """
+    Local variables hide attributes of the same name
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        def body(self):
+            rst = self.other
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.other
+
+def test_auto_bind_name_order():
+    """
+    'rst' is before 'reset' in the list of names, so it's used, even if only 'reset' is a local variable
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        def body(self):
+            reset = self.other
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.rst
+
+def test_auto_bind_creates_no_ports():
+    """
+    Looking for something to bind to doesn't create ports on the enclosing module, and ignores things that aren't ports or wires
+    """
+    class top(_AutoBindTop):
+        rst = 5
+        def create_named_port_callback(self, name, net_type = None):
+            return Input(logic)
+
+    inst, source = _get_reset_source(top)
+    assert source is None
+    assert set(inst.get_ports().keys()) == {"clk", "d", "q", "other"}
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

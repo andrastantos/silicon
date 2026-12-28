@@ -12,6 +12,8 @@ from enum import Enum
 from .ordered_set import OrderedSet
 from .exceptions import SimulationException, SyntaxErrorException, InvalidPortError
 from threading import RLock
+from functools import lru_cache
+from pathlib import Path
 from itertools import chain
 from .utils import is_input_port, is_output_port, is_wire, is_module, fill_arg_names, is_iterable, MEMBER_DELIMITER, first, implicit_adapt, convert_to_junction
 from .utils import ScopedAttr
@@ -20,6 +22,11 @@ import inspect
 
 def has_port(module: 'Module', name: str) -> bool:
     return name in module.get_ports().keys()
+
+@lru_cache(maxsize=None)
+def _get_file_and_folder_name(filename: str) -> Tuple[str, str]:
+    filepath = Path(filename).absolute()
+    return filepath.name, filepath.parent.name
 
 class InlineBlock(object):
     def __init__(self, target_ports: Port):
@@ -581,21 +588,12 @@ class Module(object):
             self._parent_local_junctions = {}
             self._true_module = true_module
             self.supersetattr = supersetattr
-            # Add parents' interface and member wires
-            if parent is not None:
-                for name in dir(parent):
-                    value = getattr(parent, name)
-                    if (is_junction_base(value)) and value.allow_auto_bind():
-                        self._parent_local_junctions[name] = value
             try:
                 while True:
                     caller_code = caller_frame.f_code
                     # FIXME: should this not be in the 'if' below? If it is, what happens if we never find an acceptable parent frame?
                     self._filename = caller_code.co_filename
-                    from pathlib import Path
-                    filepath = Path(self._filename).absolute()
-                    filename = str(filepath.name)
-                    lib = str(filepath.parent.name)
+                    filename, lib = _get_file_and_folder_name(self._filename)
                     self._lineno = caller_frame.f_lineno
                     self._function = caller_code.co_name
                     if self._function not in Module.ignore_callers and filename not in Module.ignore_caller_filenames and lib not in Module.ignore_caller_libs:
@@ -1033,6 +1031,11 @@ class Module(object):
             for name in port_name_list:
                 if name in self._parent_local_junctions:
                     return convert_to_junction(self._parent_local_junctions[name])
+                # Look at the attributes of the parent too. Only read the ones that exist: reading others could create a port.
+                if self.parent is not None and (name in vars(self.parent) or hasattr(type(self.parent), name)):
+                    value = getattr(self.parent, name)
+                    if is_junction_base(value) and value.allow_auto_bind():
+                        return convert_to_junction(value)
             if self.parent is not None:
                 parent_ports = self.parent.get_ports()
                 for name in port_name_list:
