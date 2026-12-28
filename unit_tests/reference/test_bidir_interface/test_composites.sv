@@ -2,8 +2,8 @@
 // top
 ////////////////////////////////////////////////////////////////////////////////
 module top (
-	output logic top_in_bwd,
-	input logic [1:0] top_in_fwd
+	input logic [1:0] top_in_fwd,
+	output logic top_in_bwd
 );
 
 	logic [1:0] top_w_fwd;

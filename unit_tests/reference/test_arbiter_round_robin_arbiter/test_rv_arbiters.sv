@@ -4,45 +4,45 @@
 module rtl_top (
 	input logic clk,
 	input logic rst,
-	input logic [15:0] req1_data,
 	output logic req1_ready,
 	input logic req1_valid,
+	input logic [15:0] req1_data,
 
-	output logic [15:0] rsp1_data,
 	input logic rsp1_ready,
 	output logic rsp1_valid,
+	output logic [15:0] rsp1_data,
 
-	input logic [15:0] req2_data,
 	output logic req2_ready,
 	input logic req2_valid,
+	input logic [15:0] req2_data,
 
-	output logic [15:0] rsp2_data,
 	input logic rsp2_ready,
 	output logic rsp2_valid,
+	output logic [15:0] rsp2_data,
 
-	input logic [15:0] req3_data,
 	output logic req3_ready,
 	input logic req3_valid,
+	input logic [15:0] req3_data,
 
-	output logic [15:0] rsp3_data,
 	input logic rsp3_ready,
 	output logic rsp3_valid,
+	output logic [15:0] rsp3_data,
 
-	input logic [15:0] req4_data,
 	output logic req4_ready,
 	input logic req4_valid,
+	input logic [15:0] req4_data,
 
-	output logic [15:0] rsp4_data,
 	input logic rsp4_ready,
 	output logic rsp4_valid,
+	output logic [15:0] rsp4_data,
 
-	output logic [15:0] out_req_data,
 	input logic out_req_ready,
 	output logic out_req_valid,
+	output logic [15:0] out_req_data,
 
-	input logic [15:0] out_rsp_data,
 	output logic out_rsp_ready,
-	input logic out_rsp_valid
+	input logic out_rsp_valid,
+	input logic [15:0] out_rsp_data
 );
 
 	logic [1:0] dut_grant;
@@ -50,46 +50,46 @@ module rtl_top (
 	GenericRVArbiter dut (
 		.clk(clk),
 		.rst(rst),
-		.output_request_data(out_req_data),
 		.output_request_ready(out_req_ready),
 		.output_request_valid(out_req_valid),
+		.output_request_data(out_req_data),
 
-		.output_response_data(out_rsp_data),
 		.output_response_ready(out_rsp_ready),
 		.output_response_valid(out_rsp_valid),
+		.output_response_data(out_rsp_data),
 
 		.grant(dut_grant),
-		.req1_request_data(req1_data),
 		.req1_request_ready(req1_ready),
 		.req1_request_valid(req1_valid),
+		.req1_request_data(req1_data),
 
-		.req1_response_data(rsp1_data),
 		.req1_response_ready(rsp1_ready),
 		.req1_response_valid(rsp1_valid),
+		.req1_response_data(rsp1_data),
 
-		.req2_request_data(req2_data),
 		.req2_request_ready(req2_ready),
 		.req2_request_valid(req2_valid),
+		.req2_request_data(req2_data),
 
-		.req2_response_data(rsp2_data),
 		.req2_response_ready(rsp2_ready),
 		.req2_response_valid(rsp2_valid),
+		.req2_response_data(rsp2_data),
 
-		.req3_request_data(req3_data),
 		.req3_request_ready(req3_ready),
 		.req3_request_valid(req3_valid),
+		.req3_request_data(req3_data),
 
-		.req3_response_data(rsp3_data),
 		.req3_response_ready(rsp3_ready),
 		.req3_response_valid(rsp3_valid),
+		.req3_response_data(rsp3_data),
 
-		.req4_request_data(req4_data),
 		.req4_request_ready(req4_ready),
 		.req4_request_valid(req4_valid),
+		.req4_request_data(req4_data),
 
-		.req4_response_data(rsp4_data),
 		.req4_response_ready(rsp4_ready),
-		.req4_response_valid(rsp4_valid)
+		.req4_response_valid(rsp4_valid),
+		.req4_response_data(rsp4_data)
 	);
 
 endmodule
@@ -101,53 +101,53 @@ endmodule
 module GenericRVArbiter (
 	input logic clk,
 	input logic rst,
-	output logic [15:0] output_request_data,
 	input logic output_request_ready,
 	output logic output_request_valid,
+	output logic [15:0] output_request_data,
 
-	input logic [15:0] output_response_data,
 	output logic output_response_ready,
 	input logic output_response_valid,
+	input logic [15:0] output_response_data,
 
 	output logic [1:0] grant,
-	input logic [15:0] req1_request_data,
 	output logic req1_request_ready,
 	input logic req1_request_valid,
+	input logic [15:0] req1_request_data,
 
-	output logic [15:0] req1_response_data,
 	input logic req1_response_ready,
 	output logic req1_response_valid,
+	output logic [15:0] req1_response_data,
 
-	input logic [15:0] req2_request_data,
 	output logic req2_request_ready,
 	input logic req2_request_valid,
+	input logic [15:0] req2_request_data,
 
-	output logic [15:0] req2_response_data,
 	input logic req2_response_ready,
 	output logic req2_response_valid,
+	output logic [15:0] req2_response_data,
 
-	input logic [15:0] req3_request_data,
 	output logic req3_request_ready,
 	input logic req3_request_valid,
+	input logic [15:0] req3_request_data,
 
-	output logic [15:0] req3_response_data,
 	input logic req3_response_ready,
 	output logic req3_response_valid,
+	output logic [15:0] req3_response_data,
 
-	input logic [15:0] req4_request_data,
 	output logic req4_request_ready,
 	input logic req4_request_valid,
+	input logic [15:0] req4_request_data,
 
-	output logic [15:0] req4_response_data,
 	input logic req4_response_ready,
-	output logic req4_response_valid
+	output logic req4_response_valid,
+	output logic [15:0] req4_response_data
 );
 
 	logic request_progress;
 	logic selector_fifo_output_ready;
 	logic response_progress;
-	logic u5_output_port;
-	logic u7_output_port;
+	logic u4_output_port;
+	logic u6_output_port;
 	logic selector_fifo_input_valid;
 	logic req_port_ready;
 	logic rsp_port_valid;
@@ -166,6 +166,26 @@ module GenericRVArbiter (
 	assign response_progress = output_response_ready & output_response_valid;
 	always @(*) begin
 		unique case (selected_port)
+			2'd0: u4_output_port = req1_request_valid;
+			2'd1: u4_output_port = req2_request_valid;
+			2'd2: u4_output_port = req3_request_valid;
+			2'd3: u4_output_port = req4_request_valid;
+			default: u4_output_port = 1'hx;
+		endcase
+	end
+	assign output_request_valid = u4_output_port & selector_fifo_input_ready;
+	always @(*) begin
+		unique case (selected_port)
+			2'd0: u6_output_port = req1_request_valid;
+			2'd1: u6_output_port = req2_request_valid;
+			2'd2: u6_output_port = req3_request_valid;
+			2'd3: u6_output_port = req4_request_valid;
+			default: u6_output_port = 1'hx;
+		endcase
+	end
+	assign selector_fifo_input_valid = u6_output_port & output_request_ready;
+	always @(*) begin
+		unique case (selected_port)
 			2'd0: output_request_data = req1_request_data;
 			2'd1: output_request_data = req2_request_data;
 			2'd2: output_request_data = req3_request_data;
@@ -173,26 +193,6 @@ module GenericRVArbiter (
 			default: output_request_data = 16'hx;
 		endcase
 	end
-	always @(*) begin
-		unique case (selected_port)
-			2'd0: u5_output_port = req1_request_valid;
-			2'd1: u5_output_port = req2_request_valid;
-			2'd2: u5_output_port = req3_request_valid;
-			2'd3: u5_output_port = req4_request_valid;
-			default: u5_output_port = 1'hx;
-		endcase
-	end
-	assign output_request_valid = u5_output_port & selector_fifo_input_ready;
-	always @(*) begin
-		unique case (selected_port)
-			2'd0: u7_output_port = req1_request_valid;
-			2'd1: u7_output_port = req2_request_valid;
-			2'd2: u7_output_port = req3_request_valid;
-			2'd3: u7_output_port = req4_request_valid;
-			default: u7_output_port = 1'hx;
-		endcase
-	end
-	assign selector_fifo_input_valid = u7_output_port & output_request_ready;
 	assign req1_request_ready = selected_port == 1'h0 ? output_request_ready & selector_fifo_input_ready : 1'h0;
 	assign req2_request_ready = selected_port == 1'h1 ? output_request_ready & selector_fifo_input_ready : 1'h0;
 	assign req3_request_ready = selected_port == 2'h2 ? output_request_ready & selector_fifo_input_ready : 1'h0;

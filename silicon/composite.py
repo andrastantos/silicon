@@ -51,7 +51,11 @@ class Composite(NetType):
     @classmethod
     def _init_members(cls):
         cls.members = OrderedDict()
-        for name in dir(cls):
+        # Members are in the order of their declaration, the ones of the base classes first. This is the order of the bits as well, the
+        # first member being the highest. (dir() would return the names in alphabetical order.)
+        # We need our own list of names, because add_member changes __dict__.
+        names = OrderedDict.fromkeys(name for base in reversed(cls.__mro__) for name in vars(base))
+        for name in names:
             # Skip all dunder attributes
             # The reason for it is that the type system is recursive. That is to say, that __base__ and such
             # might contain things that are NetTypes, thus would qualify as a composite member.

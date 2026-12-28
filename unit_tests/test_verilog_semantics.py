@@ -1085,10 +1085,10 @@ def test_initial_value_without_reset(kind: str, data: str):
         elif data == "struct_from_number":
             initial_value = cast(U(7)(90))
         else:
-            # The same bits: 1011 for 'f', 010 for 's'
+            # The same bits: 101 for 's', 1010 for 'f'
             initial_value = Wire(InnerStruct)
-            initial_value.f <<= Number(length=4, signed=True, precision=2)(-1.25)
-            initial_value.s <<= 2
+            initial_value.s <<= -3
+            initial_value.f <<= Number(length=4, signed=True, precision=2)(-1.5)
         ports = {"reset_port": 0, "reset_value_port": initial_value}
         if kind == "reg":
             q = Reg(cast(s.a), clock_port=s.clk, clock_en=s.en, **ports)

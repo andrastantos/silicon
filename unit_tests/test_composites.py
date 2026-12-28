@@ -335,7 +335,7 @@ def test_struct_number_conversion_sim():
 
         def simulate(self) -> TSimEvent:
             for s, f, u in ((0, 0, 0), (7, 31, 31), (8, 32, 16), (15, 63, 1), (9, 5, 22), (3, 42, 7)):
-                bits = f << 9 | s << 5 | u # Members are in alphabetical order
+                bits = s << 11 | f << 5 | u # The first member has the highest bits
                 self.num_in <<= bits
                 yield 10
                 assert self.s_out.sim_value == (s if s < 8 else s - 16)
@@ -863,11 +863,11 @@ def test_find_in_member_junctions():
             assert other not in members
             assert pixel not in members
             assert 0 not in members
-            assert [members.index(member) for member in (pixel.b, pixel.g, pixel.r)] == [0, 1, 2]
-            assert members.index(pixel.r, 1) == 2
-            assert members.index(pixel.r, -1) == 2
+            assert [members.index(member) for member in (pixel.r, pixel.g, pixel.b)] == [0, 1, 2]
+            assert members.index(pixel.b, 1) == 2
+            assert members.index(pixel.b, -1) == 2
             with pytest.raises(ValueError):
-                members.index(pixel.r, 0, 2)
+                members.index(pixel.b, 0, 2)
             with pytest.raises(ValueError):
                 members.index(other)
             assert members.count(pixel.b) == 1
@@ -875,33 +875,33 @@ def test_find_in_member_junctions():
             with pytest.raises(ValueError):
                 members.remove(other)
             members.remove(pixel.g)
-            assert len(members) == 2 and members[0] is pixel.b and members[1] is pixel.r
+            assert len(members) == 2 and members[0] is pixel.r and members[1] is pixel.b
         assert pixel in pixel.get_all_member_junctions(add_self=True)
 
         # Things made of these lists work the same way
         members = pixel.get_leaf_member_junctions()
-        assert members[2] is pixel.r and members[-1] is pixel.r
+        assert members[2] is pixel.b and members[-1] is pixel.b
         extended = pixel.get_leaf_member_junctions()
         extended += [other]
         for new_members, has_other in (
             (members[:], False), (members[1:], False), (members[::-1], False), (members.copy(), False), (copy.copy(members), False),
             (members + [other], True), ([other] + members, True), (members + members, False), (extended, True)
         ):
-            assert pixel.g in new_members and pixel.r in new_members
+            assert pixel.g in new_members and pixel.b in new_members
             assert (other in new_members) == has_other
-        assert [id(member) for member in [other] + members] == [id(member) for member in (other, pixel.b, pixel.g, pixel.r)]
-        assert [id(member) for member in members + [other]] == [id(member) for member in (pixel.b, pixel.g, pixel.r, other)]
+        assert [id(member) for member in [other] + members] == [id(member) for member in (other, pixel.r, pixel.g, pixel.b)]
+        assert [id(member) for member in members + [other]] == [id(member) for member in (pixel.r, pixel.g, pixel.b, other)]
         for bad in ((other, ), None):
             with pytest.raises(TypeError):
                 members + bad
             with pytest.raises(TypeError):
                 bad + members
 
-        assert members == members.copy() and members == [pixel.b, pixel.g, pixel.r] and [pixel.b, pixel.g, pixel.r] == members
+        assert members == members.copy() and members == [pixel.r, pixel.g, pixel.b] and [pixel.r, pixel.g, pixel.b] == members
         assert not (members != members.copy())
-        assert members != [pixel.b, pixel.g, other] and members != members[1:]
-        assert not (members == [pixel.b, pixel.g, other])
-        assert members != (pixel.b, pixel.g, pixel.r) # Same as for a normal list
+        assert members != [pixel.r, pixel.g, other] and members != members[1:]
+        assert not (members == [pixel.r, pixel.g, other])
+        assert members != (pixel.r, pixel.g, pixel.b) # Same as for a normal list
 
     checks = []
 
@@ -1144,13 +1144,71 @@ def test_assign_dict_in_simulation(net_type, value, expected):
     ({"r": 1, "g": 2, "x": 3}, "Attempt to assign to nonexistent member x"),
     ({"r": 1, "x": 3}, "Attempt to assign to nonexistent member x"),
     ({"r": 1}, "There's no value for member g"),
-    ({}, "There's no value for members g, r"),
+    ({}, "There's no value for members r, g"),
     ((1, ), "Assignment to composite type should contain 2 elements. It has 1 elements"),
 ))
 def test_assign_invalid_value_in_simulation(value, message):
     with pytest.raises(SimulationException) as error:
         _simulate_assignment(_Pixel, value)
     assert message in " ".join(str(error.value).split())
+
+def test_member_order():
+    """
+    Members are in the order of their declaration, the ones of the base classes first
+    """
+    class Base(Struct):
+        z = Unsigned(4)
+        m = Unsigned(4)
+    class Derived(Base):
+        y = Unsigned(4)
+        z = Unsigned(8) # Stays where it was in the base
+        a = Unsigned(4)
+    class Leaf(Derived):
+        b = Unsigned(4)
+    class Added(Struct):
+        z = Unsigned(4)
+    Added.add_member("y", Unsigned(4))
+    Added.add_member("x", Unsigned(4))
+    class AddedLater(Added):
+        a = Unsigned(4)
+    class Stream(ReadyValid):
+        z = Unsigned(4)
+        a = Unsigned(4)
+    assert tuple(Base.get_members()) == ("z", "m")
+    assert tuple(Derived.get_members()) == ("z", "m", "y", "a")
+    assert Derived.get_members()["z"][0] is Unsigned(8)
+    assert tuple(Leaf.get_members()) == ("z", "m", "y", "a", "b")
+    assert tuple(Added.get_members()) == ("z", "y", "x")
+    assert tuple(AddedLater.get_members()) == ("z", "y", "x", "a")
+    assert tuple(Stream.get_members()) == ("ready", "valid", "z", "a")
+    assert tuple(Array(Unsigned(4), 12).get_members()) == tuple(f"element_{idx}" for idx in range(12))
+
+def test_positional_values_in_declaration_order():
+    """
+    Values without names go to the members in the order of their declaration, and the first member has the highest bits
+    """
+    class Color(Struct):
+        r = Unsigned(4)
+        g = Unsigned(4)
+        b = Unsigned(4)
+    results = []
+    class top(Module):
+        i = Input(Color)
+        sim_bits = Output(Unsigned(12))
+        body_bits = Output(Unsigned(12))
+        r = Output(Unsigned(4))
+        def body(self):
+            self.sim_bits <<= explicit_adapt(self.i, Unsigned(12))
+            self.body_bits <<= explicit_adapt(Color(1, 2, 3), Unsigned(12))
+            self.r <<= explicit_adapt(Unsigned(12)(0x456), Color).r
+        def simulate(self) -> TSimEvent:
+            self.i <<= (7, 8, 9)
+            yield 10
+            results.extend((self.i.r.sim_value, self.sim_bits.sim_value, self.body_bits.sim_value, self.r.sim_value))
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert results == [7, 0x789, 0x123, 4]
 
 if __name__ == "__main__":
     #test_select_struct()

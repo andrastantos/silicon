@@ -2,26 +2,26 @@
 // top
 ////////////////////////////////////////////////////////////////////////////////
 module top (
-	input logic [7:0] in1_data,
 	output logic in1_ready,
 	input logic in1_valid,
+	input logic [7:0] in1_data,
 
-	output logic [7:0] out1_data,
 	input logic out1_ready,
 	output logic out1_valid,
+	output logic [7:0] out1_data,
 
 	input logic clk,
 	input logic rst
 );
 
 	DelayLine dut (
-		.input_port_data(in1_data),
 		.input_port_ready(in1_ready),
 		.input_port_valid(in1_valid),
+		.input_port_data(in1_data),
 
-		.output_port_data(out1_data),
 		.output_port_ready(out1_ready),
 		.output_port_valid(out1_valid),
+		.output_port_data(out1_data),
 
 		.clock_port(clk),
 		.reset_port(rst)
@@ -34,13 +34,13 @@ endmodule
 // DelayLine
 ////////////////////////////////////////////////////////////////////////////////
 module DelayLine (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port
@@ -73,13 +73,13 @@ module DelayLine (
 	logic u3_output_port_ready;
 
 	ForwardBuf u (
-		.input_port_data(input_port_data),
 		.input_port_ready(input_port_ready),
 		.input_port_valid(input_port_valid),
+		.input_port_data(input_port_data),
 
-		.output_port_data(u_output_port_data),
 		.output_port_ready(u_output_port_ready),
 		.output_port_valid(u_output_port_valid),
+		.output_port_data(u_output_port_data),
 
 		.clock_port(clock_port),
 		.reset_port(reset_port),
@@ -88,13 +88,13 @@ module DelayLine (
 	);
 
 	ForwardBuf_2 u1 (
-		.input_port_data(u_output_port_data),
 		.input_port_ready(u_output_port_ready),
 		.input_port_valid(u_output_port_valid),
+		.input_port_data(u_output_port_data),
 
-		.output_port_data(u1_output_port_data),
 		.output_port_ready(u1_output_port_ready),
 		.output_port_valid(u1_output_port_valid),
+		.output_port_data(u1_output_port_data),
 
 		.clock_port(clock_port),
 		.reset_port(reset_port),
@@ -103,13 +103,13 @@ module DelayLine (
 	);
 
 	ForwardBuf_3 u2 (
-		.input_port_data(u1_output_port_data),
 		.input_port_ready(u1_output_port_ready),
 		.input_port_valid(u1_output_port_valid),
+		.input_port_data(u1_output_port_data),
 
-		.output_port_data(u2_output_port_data),
 		.output_port_ready(u2_output_port_ready),
 		.output_port_valid(u2_output_port_valid),
+		.output_port_data(u2_output_port_data),
 
 		.clock_port(clock_port),
 		.reset_port(reset_port),
@@ -118,13 +118,13 @@ module DelayLine (
 	);
 
 	ForwardBuf_4 u3 (
-		.input_port_data(u2_output_port_data),
 		.input_port_ready(u2_output_port_ready),
 		.input_port_valid(u2_output_port_valid),
+		.input_port_data(u2_output_port_data),
 
-		.output_port_data(u3_output_port_data),
 		.output_port_ready(u3_output_port_ready),
 		.output_port_valid(u3_output_port_valid),
+		.output_port_data(u3_output_port_data),
 
 		.clock_port(clock_port),
 		.reset_port(reset_port),
@@ -133,13 +133,13 @@ module DelayLine (
 	);
 
 	ForwardBuf_5 u4 (
-		.input_port_data(u3_output_port_data),
 		.input_port_ready(u3_output_port_ready),
 		.input_port_valid(u3_output_port_valid),
+		.input_port_data(u3_output_port_data),
 
-		.output_port_data(intermediate_data),
 		.output_port_ready(output_port_ready),
 		.output_port_valid(intermediate_valid),
+		.output_port_data(intermediate_data),
 
 		.clock_port(clock_port),
 		.reset_port(reset_port),
@@ -162,13 +162,13 @@ endmodule
 // ForwardBuf_5
 ////////////////////////////////////////////////////////////////////////////////
 module ForwardBuf_5 (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port,
@@ -199,13 +199,13 @@ endmodule
 // ForwardBuf_4
 ////////////////////////////////////////////////////////////////////////////////
 module ForwardBuf_4 (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port,
@@ -236,13 +236,13 @@ endmodule
 // ForwardBuf_3
 ////////////////////////////////////////////////////////////////////////////////
 module ForwardBuf_3 (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port,
@@ -273,13 +273,13 @@ endmodule
 // ForwardBuf_2
 ////////////////////////////////////////////////////////////////////////////////
 module ForwardBuf_2 (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port,
@@ -310,13 +310,13 @@ endmodule
 // ForwardBuf
 ////////////////////////////////////////////////////////////////////////////////
 module ForwardBuf (
-	input logic [7:0] input_port_data,
 	output logic input_port_ready,
 	input logic input_port_valid,
+	input logic [7:0] input_port_data,
 
-	output logic [7:0] output_port_data,
 	input logic output_port_ready,
 	output logic output_port_valid,
+	output logic [7:0] output_port_data,
 
 	input logic clock_port,
 	input logic reset_port,

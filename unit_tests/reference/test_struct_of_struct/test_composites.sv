@@ -2,20 +2,20 @@
 // AlphaBender
 ////////////////////////////////////////////////////////////////////////////////
 module AlphaBender (
-	input logic [7:0] in1_pixel_b,
-	input logic [7:0] in1_pixel_g,
 	input logic [7:0] in1_pixel_r,
+	input logic [7:0] in1_pixel_g,
+	input logic [7:0] in1_pixel_b,
 	input logic in1_valid,
 
-	input logic [7:0] in2_pixel_b,
-	input logic [7:0] in2_pixel_g,
 	input logic [7:0] in2_pixel_r,
+	input logic [7:0] in2_pixel_g,
+	input logic [7:0] in2_pixel_b,
 	input logic in2_valid,
 
 	input logic [7:0] alpha,
-	output logic [7:0] outp_pixel_b,
-	output logic [7:0] outp_pixel_g,
 	output logic [7:0] outp_pixel_r,
+	output logic [7:0] outp_pixel_g,
+	output logic [7:0] outp_pixel_b,
 	output logic outp_valid,
 
 	output logic error
