@@ -277,14 +277,19 @@ class ZeroDelayFifo(GenericModule):
         fifo_input.set_data_members(data)
         fifo_empty = ~fifo_output.valid
 
-        bypass = fifo_empty & self.output_port.ready & self.input_port.valid & ~self.clear
+        # An item arriving while the FIFO is empty is on the output in the same cycle, whatever the
+        # output's ready: valid and data don't depend on ready. Only where the item goes does: if it
+        # isn't taken (bypass), it's pushed into the FIFO, whose output shows it from the next cycle,
+        # so the output holds the same item until it's taken.
+        show_input = fifo_empty & self.input_port.valid & ~self.clear
+        bypass = show_input & self.output_port.ready
         self.input_port.ready <<= fifo_input.ready
         fifo_input.valid <<= ~bypass & self.input_port.valid
-        self.output_port.valid <<= (bypass | fifo_output.valid)
+        self.output_port.valid <<= (show_input | fifo_output.valid)
         fifo_output.ready <<= self.output_port.ready
 
         out_data = Wire(data.get_net_type())
-        out_data <<= Select(bypass, fifo_output.get_data_members(), data)
+        out_data <<= Select(fifo_empty, fifo_output.get_data_members(), data)
         self.output_port.set_data_members(out_data)
 
         fifo.input_port <<= fifo_input

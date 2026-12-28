@@ -182,12 +182,14 @@ def test_reverse_buf(mode: str = "rtl"):
         test.simulation(sim_top, inspect.currentframe().f_code.co_name)
 
 
-def test_reverse_buf_contract():
+def _rv_contract_sim(test_name: str, make_dut: Callable, max_held: int, in_ready_registered: bool = False, zero_latency: bool = False):
     """
-    Drives ReverseBuf directly with random traffic and checks, every cycle:
+    Drives a ready/valid buffer directly with random traffic and checks, every cycle:
     - output valid and data don't depend on output ready (both values of ready are tried within the cycle);
     - every accepted item comes out exactly once, in order;
-    - input ready is a registered copy of output ready.
+    - it never holds more than max_held items;
+    - with in_ready_registered, input ready is a registered copy of output ready;
+    - with zero_latency, an item accepted while the buffer is empty is on the output in the same cycle.
     """
     class top(Module):
         in1 = Input(RvData)
@@ -196,7 +198,7 @@ def test_reverse_buf_contract():
         rst = RstPort()
 
         def body(self):
-            self.out1 <<= ReverseBuf(self.in1)
+            self.out1 <<= make_dut(self.in1)
 
         def simulate(self) -> TSimEvent:
             from random import Random
@@ -224,6 +226,8 @@ def test_reverse_buf_contract():
             transfers = 0
             for cycle in range(2000):
                 yield 1  # just past the rising edge
+                # Phases of mostly-stalled and mostly-free output, so the buffer fills and drains
+                stall = (cycle // 50) % 3 == 1
                 in_valid = rnd.random() < 0.7
                 self.in1.valid <<= int(in_valid)
                 self.in1.data <<= next_data
@@ -233,12 +237,15 @@ def test_reverse_buf_contract():
                     yield 1
                     samples.append((val(self.out1.valid), val(self.out1.data) if val(self.out1.valid) else None))
                 assert samples[0] == samples[1], f"cycle {cycle}: output depends on ready: {samples}"
-                out_ready = int(rnd.random() < 0.6)
+                out_ready = int(rnd.random() < (0.1 if stall else 0.6))
                 self.out1.ready <<= out_ready
                 yield 1
                 in_ready = val(self.in1.ready)
-                assert in_ready == prev_out_ready, f"cycle {cycle}: input ready isn't the registered output ready"
+                if in_ready_registered:
+                    assert in_ready == prev_out_ready, f"cycle {cycle}: input ready isn't the registered output ready"
                 out_valid = val(self.out1.valid)
+                if zero_latency and in_valid and in_ready and len(sent) == len(received):
+                    assert out_valid and val(self.out1.data) == next_data, f"cycle {cycle}: an item arriving at an empty buffer isn't on the output"
                 if in_valid and in_ready:
                     sent.append(next_data)
                     next_data = (next_data + 1) & 0xff
@@ -251,11 +258,20 @@ def test_reverse_buf_contract():
                 yield 10
                 self.clk <<= ~self.clk
                 assert received == sent[:len(received)], f"cycle {cycle}: data mismatch {received[-4:]} vs {sent[:len(received)][-4:]}"
-                assert len(sent) - len(received) <= 2, f"cycle {cycle}: more than two items held"
+                assert len(sent) - len(received) <= max_held, f"cycle {cycle}: more than {max_held} items held"
             assert transfers > 500, f"too few transfers: {transfers}"
             print(f"Transfers: {transfers}")
 
-    test.simulation(top, inspect.currentframe().f_code.co_name)
+    test.simulation(top, test_name)
+
+
+def test_reverse_buf_contract():
+    _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: ReverseBuf(i), max_held=2, in_ready_registered=True)
+
+
+def test_zero_delay_fifo_contract():
+    for depth in (1, 2, 4):
+        _rv_contract_sim(f"{inspect.currentframe().f_code.co_name}_{depth}", lambda i: ZeroDelayFifo(depth)(i), max_held=depth, zero_latency=True)
 
 
 def test_fifo(mode: str = "rtl"):

@@ -55,6 +55,7 @@ module ZeroDelayFifo (
 	logic [7:0] fifo_input_data;
 	logic fifo_output_ready;
 	logic fifo_empty;
+	logic show_input;
 	logic bypass;
 	logic fifo_input_valid;
 	logic [7:0] out_data_data;
@@ -63,10 +64,11 @@ module ZeroDelayFifo (
 	logic [7:0] fifo_output_data;
 
 	assign fifo_empty =  ~ fifo_output_valid;
-	assign bypass = fifo_empty & output_port_ready & input_port_valid &  ~ clear;
+	assign show_input = fifo_empty & input_port_valid &  ~ clear;
+	assign bypass = show_input & output_port_ready;
 	assign fifo_input_valid =  ~ bypass & input_port_valid;
-	assign output_port_valid = bypass | fifo_output_valid;
-	assign out_data_data = bypass ? input_port_data : fifo_output_data;
+	assign output_port_valid = show_input | fifo_output_valid;
+	assign out_data_data = fifo_empty ? input_port_data : fifo_output_data;
 
 	Fifo fifo (
 		.input_port_data(input_port_data),
