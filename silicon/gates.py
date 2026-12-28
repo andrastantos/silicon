@@ -3,7 +3,7 @@ from typing import Dict, Optional, Tuple, Any, Generator, Union, Callable, Itera
 from .port import Input, Output, Port
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, TSimEvent, adjust_precision, NetValue, get_sim_bits
+from .utils import get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits
 
 def _is_sim_none(arg: Any) -> bool:
     return arg is None or get_sim_bits(arg.sim_value) is None
@@ -144,6 +144,7 @@ class Gate(Module):
         raise NotImplementedError
 
     def body(self) -> None:
+        check_inputs_have_type(self, self.get_inputs().keys())
         new_net_type = self.generate_output_type()
         assert not self.output_port.is_specialized() or new_net_type is None
         if new_net_type is not None:

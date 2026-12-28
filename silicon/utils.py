@@ -344,6 +344,16 @@ def get_common_net_type(junctions: Sequence['Junction'], partial_results: bool =
             raise SyntaxErrorException(f"Ports {junction_list_as_str} don't have a common superclass.")
     return superclass
 
+def check_inputs_have_type(module: 'Module', input_names: Sequence[str]) -> None:
+    """
+    Raises an exception if any of the inputs is a None without a type: there's no way to generate code for those
+    """
+    from .constant import NoneNetType
+    inputs = module.get_inputs()
+    for name in input_names:
+        if inputs[name].get_net_type() is NoneNetType:
+            raise SyntaxErrorException(f"Input '{name}' is None, which has no type. If you need an unknown value, assign None to a Wire with a type and use that instead")
+
 def get_caller_local_junctions(frame_cnt: int = 1) -> Dict[str, 'Junction']:
     import inspect as inspect
     from .port import is_junction_base

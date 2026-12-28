@@ -4,7 +4,7 @@ from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
 from collections import OrderedDict
-from .utils import ScopedAttr, get_common_net_type, adjust_precision, adapt
+from .utils import ScopedAttr, get_common_net_type, check_inputs_have_type, adjust_precision, adapt
 from .number import NumberMeta, logic, is_number
 from .utils import TSimEvent, EdgeTrigger, is_module, is_junction
 from .sil_enum import is_enum
@@ -714,6 +714,7 @@ class GenericReg(GenericModule):
 
 
     def body(self) -> None:
+        check_inputs_have_type(self, ("input_port", ))
         new_net_type = self.input_port.get_net_type() if self.input_port.is_specialized() else None
         if new_net_type is None:
             raise SyntaxErrorException(f"Can't figure out output port type for Reg")
@@ -988,6 +989,7 @@ class GenericLatch(GenericModule):
 
 
     def body(self) -> None:
+        check_inputs_have_type(self, ("input_port", ))
         new_net_type = self.input_port.get_net_type() if self.input_port.is_specialized() else None
         if new_net_type is None:
             raise SyntaxErrorException(f"Can't figure out output port type for Reg")

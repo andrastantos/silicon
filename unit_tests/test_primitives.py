@@ -703,6 +703,55 @@ def test_unsupported_clock_edge(module_class, clk_edge):
             Top()
     assert f"Unsupported clock edge: {clk_edge}" in " ".join(str(error.value).split())
 
+def _elaborate_with_none(expression):
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Unsigned(4))
+        o = Output(Unsigned(8))
+        def body(self):
+            self.o <<= expression(self)
+    with Netlist().elaborate() as netlist:
+        Top()
+    return netlist
+
+@pytest.mark.parametrize("expression, input_name", (
+    (lambda s: and_gate(None, s.a), "input_port_0"),
+    (lambda s: or_gate(s.a, None), "input_port_1"),
+    (lambda s: xor_gate(s.a, s.a, None), "input_port_2"),
+    (lambda s: nand_gate(None, None), "input_port_0"),
+    (lambda s: s.a & None, "input_port_1"),
+    (lambda s: s.a + None, "input_port_1"),
+    (lambda s: s.a - None, "input_port_1"),
+    (lambda s: s.a << None, "input_port_1"),
+    (lambda s: s.a == None, "input_port_1"),
+    (lambda s: s.a < None, "input_port_1"),
+    (lambda s: not_gate(None), "input_port_0"),
+    (lambda s: silicon.gates.bool_gate(None), "input_port_0"),
+    (lambda s: Reg(None), "input_port"),
+    (lambda s: LatchReg(None, enable=s.a[0]), "input_port"),
+    (lambda s: HighLatch(None, latch_port=s.a[0]), "input_port"),
+))
+def test_none_without_type(expression, input_name: str):
+    """
+    None doesn't have a type, so there's no way to generate code for these
+    """
+    with pytest.raises(SyntaxErrorException) as error:
+        _elaborate_with_none(expression)
+    assert f"Input '{input_name}' is None, which has no type" in " ".join(str(error.value).split())
+
+def test_none_with_type():
+    """
+    What the error message suggests has to work. Select can use None as it is.
+    """
+    def expression(s):
+        unknown = Wire(Unsigned(4))
+        unknown <<= None
+        return Select(s.a[0], None, Reg(and_gate(unknown, s.a)))
+    rtl = StrStream()
+    _elaborate_with_none(expression).generate(SystemVerilog(rtl))
+    assert "assign unknown = 4'hx;" in str(rtl)
+    assert "unknown & a" in str(rtl)
+
 if __name__ == "__main__":
     #test_select()
     #test_select_one_first()
