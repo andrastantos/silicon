@@ -1153,14 +1153,9 @@ class Number(NetTypeFactory):
             """
             assert back_end.language == "SystemVerilog"
 
-            # If 0 is in the valid range of values, use that. If not, use the value closest to it.
-            if cls.min_val <= 0 or cls.max_val >= 0:
-                val = 0
-            elif cls.min_val < 0:
-                val = cls.max_val
-            else:
-                val = cls.min_val
-            return f"{cls.get_num_bits()}'h{val:x}"
+            # The simulation must see the same value. Here, we need the bit-pattern of it, including the fractional bits.
+            val = int(cls.get_default_sim_value()) << cls.precision
+            return f"{cls.get_num_bits()}'h{val & ((1 << cls.get_num_bits()) - 1):x}"
         @classmethod
         def get_unconnected_sim_value(cls) -> Any:
             return None

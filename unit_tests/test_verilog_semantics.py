@@ -10,6 +10,7 @@ generated code with the same inputs, and compare the results bit for bit.
 
 Needs 'iverilog' and 'vvp' on the PATH; skipped otherwise.
 """
+import enum
 import os
 import random
 import shutil
@@ -655,6 +656,83 @@ def test_fractional_reset_value(precision):
     expected = [raw_bits(value, 3), 21]
     assert silicon_results == expected
     assert [int(l) for l in output.split()] == expected
+
+
+class DefaultWithoutZero(enum.Enum):
+    second = 2
+    first = 1
+class DefaultNotZero(enum.Enum):
+    one = 1
+    zero = 0
+
+
+@requires_iverilog
+@pytest.mark.parametrize("kind", ("reg", "latch"))
+@pytest.mark.parametrize("net_type, expected", (
+    (U(4), 0),
+    (S(4), 0),
+    (Number(min_val=5, max_val=10), 5),
+    (Number(min_val=-3, max_val=10), 0),
+    (Number(min_val=-7, max_val=-2), -2),
+    (Number(min_val=2, max_val=3, precision=2), 2),
+    (Number(min_val=-3, max_val=-2, precision=2), -2),
+    (EnumNet(DefaultWithoutZero), 2),
+    (EnumNet(DefaultNotZero), 1),
+), ids=lambda param: None if isinstance(param, int) else param.get_type_name())
+def test_default_reset_value(kind: str, net_type, expected: int):
+    """
+    Without a reset value, registers and latches get reset to 0, or if their type can't represent that, to the value closest
+    to it. For enums, it's the first member.
+    """
+    class ResetTop(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        d = Input(net_type)
+        q = Output(net_type)
+
+        def body(self):
+            if kind == "reg":
+                self.q <<= Reg(self.d)
+            else:
+                self.q <<= HighLatch(self.d, latch_port=self.clk)
+
+    work_dir = OUTPUT_DIR / f"default_reset_value_{kind}_{net_type.get_type_name()}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    silicon_results = []
+    class SimTop(ResetTop):
+        def simulate(self):
+            self.clk <<= 0
+            self.rst <<= 1
+            yield 10
+            self.clk <<= 1
+            yield 10
+            silicon_results.append(float(self.q.sim_value))
+
+    with Netlist().elaborate() as netlist:
+        SimTop()
+    netlist.simulate(str(work_dir / "ResetTop.vcd"))
+
+    sv_file = work_dir / "ResetTop.sv"
+    with Netlist().elaborate() as netlist:
+        ResetTop()
+    netlist.generate(SystemVerilog(), file_names=str(sv_file))
+    tb_file = work_dir / "ResetTop_tb.sv"
+    tb_file.write_text(f"""module tb;
+  logic clk, rst; logic [{net_type.length - 1}:0] d; wire {"signed" if net_type.signed else ""} [{net_type.length - 1}:0] q;
+  ResetTop dut(.clk(clk), .rst(rst), .d(d), .q(q));
+  initial begin
+    clk = 0; rst = 1; #10; clk = 1; #10;
+    $display("%0d", q);
+  end
+endmodule
+""")
+    vvp_file = work_dir / "ResetTop.vvp"
+    subprocess.run(["iverilog", "-g2012", "-o", str(vvp_file), str(tb_file), str(sv_file)], check=True)
+    output = subprocess.run(["vvp", "-n", str(vvp_file)], capture_output=True, text=True, check=True).stdout
+
+    assert silicon_results == [expected]
+    assert int(output) == expected << net_type.precision
 
 
 @requires_iverilog
