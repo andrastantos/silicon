@@ -615,3 +615,39 @@ def test_multiple_output_types():
     assert "outside of the representable range" in " ".join(str(ex.value).split())
     assert "narrow" in str(ex.value)
     assert values == [(9, 1)]
+
+def test_shared_code(monkeypatch):
+    """
+    Modules with the same source share the compiled code, but not their nets
+    """
+    import silicon.simulator
+    original = sim_compiler.compile_module
+    functions = {}
+    def compile_module(module, *args, **kwargs):
+        compiled = original(module, *args, **kwargs)
+        if compiled is not None:
+            functions[module] = compiled.run
+        return compiled
+    monkeypatch.setattr(silicon.simulator, "compile_module", compile_module)
+
+    results = []
+    class Top(Module):
+        def body(self):
+            self.a, self.b, self.c = (Wire(U2) for _ in range(3))
+            self.outs = [Wire(U2) for _ in range(3)]
+            self.outs[0] <<= self.a & self.b
+            self.outs[1] <<= self.b & self.c
+            self.outs[2] <<= self.a & self.c & 2
+        def simulate(self):
+            for values in ((3, 1, 2), (1, 3, 3), (3, 3, None)):
+                self.a <<= values[0]
+                self.b <<= values[1]
+                self.c <<= values[2]
+                yield 1
+                results.append(tuple(out.sim_value for out in self.outs))
+    for _ in range(2): # The code is shared by different simulations as well
+        simulate(Top, True)
+    assert results == [(1, 0, 2), (1, 3, 0), (3, None, None)] * 2
+    assert len(functions) == 8 # Four gates in each
+    assert len(set(functions.values())) == 8
+    assert len(set(id(run.__code__) for run in functions.values())) == 2 # Code objects with the same content are equal

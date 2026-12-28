@@ -4,7 +4,8 @@ Compiled simulation of combinational modules.
 Most combinational modules compute a simple expression of their inputs. Running them as generators takes a lot more time than what
 that computation needs. So, if a module can describe what it does (see Module.get_sim_expressions), we generate a function, such as this:
 
-    def run(now, delta):
+    def create(get_unknown_sim_value, s0, s1, port0, s_out0, validate0):
+      def run(now, delta):
         v0 = s0.value
         v1 = s1.value
         if v0 is None or v1 is None:
@@ -14,13 +15,16 @@ that computation needs. So, if a module can describe what it does (see Module.ge
         if out != s_out0.value:
             ...
             s_out0.change_value(out, now, delta)
+      return run
 
-The part after loading the inputs is repeated for every output.
+The part after loading the inputs is repeated for every output. The source only depends on the shape of the module: what is specific to
+an instance is passed to 'create'. This way, modules that have the same source can share the compiled code.
 
 These functions are called at the same point (that is: rank) where the generator of the module would run.
 """
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections import OrderedDict
+from functools import lru_cache
 import re
 
 from .module import Module
@@ -28,6 +32,18 @@ from .exceptions import SimulationException, SyntaxErrorException
 
 class _NotCompilable(Exception):
     pass
+
+@lru_cache(maxsize=10000)
+def _get_factory(source: str, module_name: str) -> Callable:
+    """
+    Returns the 'create' function from 'source'.
+
+    Compiling the source is most of the work, but there are only a few different ones, even in large designs. The result doesn't refer
+    to any net or module, so it can be shared by different simulations as well.
+    """
+    namespace = {}
+    exec(compile(source, f"<compiled {module_name}>", "exec"), namespace)
+    return namespace["create"]
 
 class CompiledModule(object):
     __slots__ = ("rank", "run", "is_scheduled")
@@ -138,7 +154,7 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
             raise SimulationException(f"Module only has a 'get_sim_expressions' method, but that can't be used: {ex}", module)
         return None
 
-    lines = ["def run(now, delta):"]
+    lines = []
     namespace = {"get_unknown_sim_value": module.get_unknown_sim_value}
     for idx, (input_state, (name, needs_conversion)) in enumerate(inputs.items()):
         namespace[f"s{idx}"] = input_state
@@ -164,8 +180,9 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
         # This converts other types (such as bool) as well, and reports values that don't fit
         lines.append(f"        if out is not None and not (type(out) is int and {state.min_val} <= out <= {state.max_val}): out = validate{idx}(out, port{idx})")
         lines.append(f"        s_out{idx}.change_value(out, now, delta)")
+    source = f"def create({', '.join(namespace.keys())}):\n  def run(now, delta):\n" + "\n".join(lines) + "\n  return run"
     try:
-        exec(compile("\n".join(lines), f"<compiled {type(module).__name__}>", "exec"), namespace)
+        run = _get_factory(source, type(module).__name__)(**namespace)
     except SyntaxError as ex:
         for name, port in outputs.items():
             try:
@@ -176,7 +193,7 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
 
     # Combinational modules only have rank 0 if nothing drives their inputs. They still have to run after everything else in rank 0:
     # contrary to generators, their output changes immediately.
-    compiled_module = CompiledModule(max(netlist.rank_map[module], 0.5), namespace["run"])
+    compiled_module = CompiledModule(max(netlist.rank_map[module], 0.5), run)
     for input_state in inputs:
         input_state.compiled_listeners.append(compiled_module)
     return compiled_module
