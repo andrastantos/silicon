@@ -651,3 +651,166 @@ def test_shared_code(monkeypatch):
     assert len(functions) == 8 # Four gates in each
     assert len(set(functions.values())) == 8
     assert len(set(id(run.__code__) for run in functions.values())) == 2 # Code objects with the same content are equal
+
+class Pair(Struct):
+    first = Unsigned(2)
+    second = S3
+
+def simulate_registers(compiled, seed=1, cycles=1500):
+    """
+    Simulates all kinds of registers with random inputs, that are often X and often change together with the clock.
+
+    Returns the values of all the outputs over time
+    """
+    from random import Random
+    random = Random(seed)
+    trace = []
+    class Top(Module):
+        def body(self):
+            self.clk, self.rst, self.en = Wire(logic), Wire(logic), Wire(logic)
+            self.d, self.e, self.f, self.r = Wire(U3), Wire(E), Wire(F), Wire(U3)
+            self.pair = Wire(Pair)
+            self.pair.first <<= self.d[1:0]
+            self.second = Wire(S3)
+            self.pair.second <<= self.second
+            pair_reset = Wire(Pair)
+            pair_reset.first <<= 2
+            pair_reset.second <<= -3
+            clocked = dict(clock_port=self.clk)
+            with_reset = dict(clock_port=self.clk, reset_port=self.rst)
+            registers = [
+                PosReg(self.d, **clocked),
+                PosReg(self.d, clock_en=self.en, **clocked),
+                PosReg(self.d, clock_en=self.en, **with_reset),
+                NegReg(self.d, clock_en=self.en, **with_reset),
+                PosReg(self.d, clock_en=self.en, reset_value_port=5, **with_reset),
+                NegReg(self.d, reset_value_port=5, **with_reset),
+                PosReg(self.d, clock_en=self.en, reset_value_port=self.r, **with_reset),
+                PosReg(self.d, reset_value_port=6, reset_port=0, **clocked),
+                PosReg(self.en, clock_en=self.en, **with_reset), # The same net for two purposes
+                PosReg(self.rst, **with_reset),
+                PosReg(self.e, **with_reset),
+                PosReg(self.e, clock_en=self.en, reset_value_port=Color.blue, **with_reset),
+                PosReg(self.f, clock_en=self.en, **with_reset),
+                PosReg(3, clock_en=self.en, **with_reset),
+            ]
+            self.outputs = []
+            for register in registers:
+                output = Wire(register.get_net_type())
+                output <<= register
+                self.outputs.append(output)
+            for register in (PosReg(self.pair, clock_en=self.en, **with_reset), PosReg(self.pair, reset_value_port=pair_reset, **with_reset)):
+                output = Wire(Pair)
+                output <<= register
+                self.outputs += [output.first, output.second]
+        def simulate(self):
+            stimulus = (
+                (self.clk, 0.6, (0, 1)), (self.rst, 0.2, (0, 0, 0, 0, 1)), (self.en, 0.3, (0, 1)),
+                (self.d, 0.4, range(8)), (self.e, 0.4, tuple(Color)), (self.f, 0.4, tuple(Number.NetValue(v, 1) for v in range(-4, 4))),
+                (self.r, 0.4, range(8)), (self.second, 0.4, range(-4, 4)),
+            )
+            for _ in range(cycles):
+                for port, chance, values in stimulus:
+                    if random.random() < chance:
+                        port <<= None if random.random() < 0.1 else random.choice(values)
+                yield 5
+                trace.append(tuple(None if output.sim_value is None else str(output.sim_value) for output in self.outputs))
+    simulate(Top, compiled)
+    return trace
+
+@pytest.mark.parametrize("seed", range(3))
+def test_registers(seed):
+    compiled, interpreted = (simulate_registers(compiled, seed) for compiled in (True, False))
+    assert compiled == interpreted
+    for idx, values in enumerate(zip(*compiled)):
+        # One of the exceptions stores its own reset, so it can never be 1. The other stores a constant.
+        num_values = 2 if idx in (9, 13) else 3
+        assert None in values and len(set(values)) >= num_values, f"The stimulus is not useful for register {idx}"
+
+def test_compiled_registers(monkeypatch):
+    """
+    Makes sure that all kinds of registers are compiled
+    """
+    import silicon.simulator
+    original = silicon.simulator.compile_clocked_module
+    results = []
+    def compile_clocked_module(module, *args, **kwargs):
+        ret_val = original(module, *args, **kwargs)
+        if isinstance(module, GenericReg):
+            results.append(ret_val is not None)
+        return ret_val
+    monkeypatch.setattr(silicon.simulator, "compile_clocked_module", compile_clocked_module)
+    simulate_registers(True, cycles=1)
+    assert results == [True] * 16
+
+    # If a sub-class changes how the register is simulated, the inherited expression is not valid
+    class OtherSimulate(PosReg):
+        def simulate(self):
+            while True:
+                yield self.clock_port
+                self.output_port <<= 1
+    class OtherReset(PosReg):
+        def _reset(self):
+            self.output_port <<= 1
+    class Same(PosReg):
+        pass
+    results.clear()
+    values = []
+    class Top(Module):
+        def body(self):
+            self.clk, self.rst, self.d = Wire(logic), Wire(logic), Wire(logic)
+            self.outs = []
+            for register in (OtherSimulate, OtherReset, Same):
+                wire = Wire(logic)
+                wire <<= register(self.d, clock_port=self.clk, reset_port=self.rst)
+                self.outs.append(wire)
+        def simulate(self):
+            self.d <<= 0
+            self.rst <<= 1
+            for clk in (0, 1):
+                self.clk <<= clk
+                yield 1
+            values.append(tuple(out.sim_value for out in self.outs))
+    simulate(Top, True)
+    assert sorted(results) == [False, False, True]
+    simulate(Top, False)
+    assert values == [(1, 1, 0)] * 2
+
+@pytest.mark.parametrize("compiled", (True, False))
+def test_register_unknown_inputs(compiled):
+    """
+    If the enable or the reset is X, the result is X as well, unless it's the same either way
+    """
+    # The value before the clock edge, then the inputs: data, enable, reset. The last one is the value after the edge. The reset value is 5.
+    cases = (
+        (3, 4, 1, 0, 4), (3, 4, 0, 0, 3), (3, 4, 0, 1, 5), (3, 4, 1, 1, 5),
+        # Unknown enable
+        (3, 4, None, 0, None), (3, 3, None, 0, 3), (3, None, None, 0, None), (3, 4, None, 1, 5),
+        # Unknown reset
+        (3, 4, 1, None, None), (3, 5, 1, None, 5), (5, 4, 0, None, 5), (3, 4, 0, None, None), (3, 5, 0, None, None),
+        # Both
+        (5, 5, None, None, 5), (3, 5, None, None, None), (5, 3, None, None, None), (3, 3, None, None, None),
+        # Unknown data
+        (3, None, 1, 0, None), (3, None, 0, 0, 3), (3, None, 1, 1, 5), (3, None, 1, None, None), (5, None, 0, None, 5),
+    )
+    results = []
+    class Top(Module):
+        def body(self):
+            self.clk, self.rst, self.en, self.d, self.q = Wire(logic), Wire(logic), Wire(logic), Wire(U3), Wire(U3)
+            self.q <<= Reg(self.d, clock_port=self.clk, clock_en=self.en, reset_port=self.rst, reset_value_port=5)
+        def simulate(self):
+            def clock(d, en, rst):
+                self.clk <<= 0
+                self.d <<= d
+                self.en <<= en
+                self.rst <<= rst
+                yield 1
+                self.clk <<= 1
+                yield 1
+            for before, d, en, rst, _ in cases:
+                yield from clock(before, 1, 0)
+                assert self.q.sim_value == before
+                yield from clock(d, en, rst)
+                results.append((before, d, en, rst, self.q.sim_value))
+    simulate(Top, compiled)
+    assert tuple(results) == cases

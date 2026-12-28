@@ -8,7 +8,7 @@ from heapq import heappush, heappop
 from .port import is_junction_base, EdgeType
 from .utils import Context, EdgeTrigger, raise_for_caller, profile
 from .exceptions import SimulationException, SyntaxErrorException
-from .sim_compiler import compile_module, get_constant_values
+from .sim_compiler import compile_module, compile_clocked_module, get_constant_values
 from pathlib import Path
 
 """
@@ -377,7 +377,8 @@ class Simulator(object):
             skipped_modules = self._merge_buffered_nets()
             constants = get_constant_values(self.netlist)
 
-            clocked_steps: Dict[Tuple[int, EdgeType, int], Tuple['Junction', List[Callable]]] = OrderedDict()
+            # The key is the clock, its edge, the rank and if the modules need to be initialized
+            clocked_modules: Dict[Tuple[SimXNetState, EdgeType, int, bool], List['CompiledClockedModule']] = OrderedDict()
 
             # Schedule an event to call all 'simulate' methods. This will start the simulation.
             for module in self.simulator.netlist.modules:
@@ -388,13 +389,12 @@ class Simulator(object):
                     # Some of the inputs might be constants, that never change
                     self.simulator.current_event.add_compiled_module(compiled_module)
                     continue
-                if hasattr(module, "get_clocked_step"):
-                    clocked_step = module.get_clocked_step()
-                    if clocked_step is not None:
-                        clock_port, edge, step = clocked_step
-                        key = (id(self.netlist.get_xnet_for_junction(clock_port).sim_state), edge, self.netlist.rank_map[module])
-                        clocked_steps.setdefault(key, (clock_port, []))[1].append(step)
-                        continue
+                compiled_module = compile_clocked_module(module, self.netlist, constants) if self.simulator.compiled else None
+                if compiled_module is not None:
+                    clock_state = self.netlist.get_xnet_for_junction(compiled_module.clock_port).sim_state
+                    key = (clock_state, compiled_module.edge, self.netlist.rank_map[module], compiled_module.initialize is not None)
+                    clocked_modules.setdefault(key, []).append(compiled_module)
+                    continue
                 # We extract all generators from the 'simulate' methods and run them to the first yield.
                 # This means that:
                 # - All xnets have a sim value of None
@@ -415,24 +415,37 @@ class Simulator(object):
                             continue
                         Simulator._process_yield(generator, sensitivity_list, self, 0)
 
-            for (_, edge, rank), (clock_port, steps) in clocked_steps.items():
-                generator = self._run_clocked_steps(clock_port, edge, steps)
+            for (clock_state, edge, rank, _), modules in clocked_modules.items():
+                generator = self._run_clocked_modules(clock_state, edge, modules)
                 self.generator_ranks[generator] = rank
                 Simulator._process_yield(generator, generator.send(None), self, 0)
 
-        def _run_clocked_steps(self, clock_port: 'Junction', edge: EdgeType, steps: Sequence[Callable]) -> Generator:
+        def _run_clocked_modules(self, clock_state: SimXNetState, edge: EdgeType, modules: Sequence['CompiledClockedModule']) -> Generator:
             """
-            Runs all the modules that only do something at the same edge of the same clock. Waking up each of them would take longer
-            than what most of them do. The order doesn't matter: their changes only take effect after all of them are done.
+            Runs all the compiled modules that have the same clock and edge. Waking up each of them would take longer than what most of
+            them do. The order doesn't matter: their changes only take effect after all of them are done.
             """
-            clock_state = self.netlist.get_xnet_for_junction(clock_port).sim_state
-            wait_for = (EdgeTrigger(clock_port, edge), )
+            wait_for = (EdgeTrigger(modules[0].clock_port, edge), )
+            functions = tuple(module.run for module in modules)
+            if modules[0].initialize is not None:
+                # Modules like these run first at time 0, so it takes two rounds for the logic that provides the initial values to settle
+                yield 0
+                yield 0
+                for module in modules:
+                    module.initialize()
             while True:
                 now = yield wait_for
-                if clock_state.is_edge():
-                    edge_type = clock_state.get_last_edge()
-                    for step in steps:
-                        step(edge_type, now)
+                if not clock_state.is_edge():
+                    continue
+                value_changes = self.simulator.current_event.value_changes
+                if clock_state.get_last_edge() is edge:
+                    for run in functions:
+                        run(now, value_changes)
+                else:
+                    # The clock changed from or to X
+                    for module in modules:
+                        for xnet in module.output_xnets:
+                            value_changes[xnet] = None
 
         def _merge_buffered_nets(self) -> Set[Module]:
             """

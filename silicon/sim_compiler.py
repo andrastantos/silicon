@@ -21,13 +21,32 @@ The part after loading the inputs is repeated for every output. The source only 
 an instance is passed to 'create'. This way, modules that have the same source can share the compiled code.
 
 These functions are called at the same point (that is: rank) where the generator of the module would run.
+
+Registers work in a similar way (see Module._get_clocked_sim_expressions), except that their functions are called at a clock edge:
+
+    def create(get_unknown_sim_value, s0, s1, port0, s_out0, xnet0):
+      def run(now, value_changes):
+        v0 = s0.value
+        if v0 is None:
+            value_changes[xnet0] = get_unknown_sim_value(port0)
+        elif v0:
+            v1 = s1.value
+            if v1 is None or (s1._last_changed == now and s1.is_edge()):
+                out = get_unknown_sim_value(port0)
+            else:
+                out = v1
+            if out != s_out0.value: value_changes[xnet0] = out
+      return run
+
+All registers must see the values from before the edge, so the outputs don't change right away: the simulator applies 'value_changes' later.
 """
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from collections import OrderedDict
 from functools import lru_cache
 import re
 
 from .module import Module
+from .port import is_junction_base
 from .exceptions import SimulationException, SyntaxErrorException
 
 class _NotCompilable(Exception):
@@ -52,14 +71,23 @@ class CompiledModule(object):
         self.run = run # Takes the current time and the delta in which the output changes
         self.is_scheduled = False
 
-def _has_valid_expression(module: Module) -> bool:
+class CompiledClockedModule(object):
+    __slots__ = ("clock_port", "edge", "run", "output_xnets", "initialize")
+    def __init__(self, clock_port: 'Junction', edge: 'EdgeType', run: Callable, output_xnets: Sequence['XNet'], initialize: Optional[Callable]):
+        self.clock_port = clock_port
+        self.edge = edge
+        self.run = run # Takes the current time and the dictionary of value changes to add the new values of the outputs to
+        self.output_xnets = output_xnets
+        self.initialize = initialize
+
+def _has_valid_expression(module: Module, method_name: str) -> bool:
     """
     Returns False if a class overrides how the module is simulated, but inherits the (now wrong) expression.
     """
     if any(name in vars(module) for name in module.sim_expressions_describe):
         return False
     for cls in type(module).__mro__:
-        if "get_sim_expressions" in vars(cls):
+        if method_name in vars(cls):
             return cls is not Module
         if any(name in vars(cls) for name in module.sim_expressions_describe):
             return False
@@ -111,7 +139,7 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
     from .number import is_number
 
     is_expression_only = _is_expression_only(module)
-    if (is_optional and not is_expression_only) or not _has_valid_expression(module):
+    if (is_optional and not is_expression_only) or not _has_valid_expression(module, "get_sim_expressions"):
         return None
 
     inputs: Dict['SimXNetState', Tuple[str, bool]] = OrderedDict() # The name of the value, and if it needs to be converted to an integer
@@ -197,3 +225,83 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
     for input_state in inputs:
         input_state.compiled_listeners.append(compiled_module)
     return compiled_module
+
+def compile_clocked_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetState', int]) -> Optional[CompiledClockedModule]:
+    """
+    Creates the function that simulates a module, which only does something at one edge of a clock.
+
+    Returns None if the module has to be simulated by its 'simulate' method.
+    """
+    if not _has_valid_expression(module, "_get_clocked_sim_expressions"):
+        return None
+
+    namespace = {"get_unknown_sim_value": module.get_unknown_sim_value}
+    input_names: Dict['SimXNetState', str] = OrderedDict()
+
+    def value_of(source: Any) -> str:
+        if not is_junction_base(source):
+            if type(source) is int:
+                return f"({source})"
+            name = f"c{len(namespace)}"
+            namespace[name] = source
+            return name
+        state = netlist.get_xnet_for_junction(source).sim_state
+        if state in constants:
+            return f"({constants[state]})"
+        if state not in input_names:
+            input_names[state] = f"v{len(input_names)}"
+        return input_names[state]
+
+    expressions = module._get_clocked_sim_expressions(value_of)
+    if expressions is None:
+        return None
+
+    def get_used_inputs(expression: str) -> Sequence[Tuple[str, 'SimXNetState']]:
+        words = set(re.findall(r"\w+", expression))
+        return tuple((name, state) for state, name in input_names.items() if name in words)
+
+    condition_inputs = get_used_inputs(expressions.condition)
+    if not all(state.has_int_values for _, state in condition_inputs):
+        return None
+    for state, name in input_names.items():
+        namespace[f"s{name[1:]}"] = state
+    condition_names = tuple(name for name, _ in condition_inputs)
+
+    lines = [f"    {name} = s{name[1:]}.value" for name in condition_names]
+    when_unknown = []
+    when_true = []
+    loaded = set(condition_names)
+    output_xnets = []
+    for idx, (port, expression) in enumerate(expressions.values.items()):
+        xnet = netlist.get_xnet_for_junction(port)
+        output_xnets.append(xnet)
+        namespace.update({f"port{idx}": port, f"s_out{idx}": xnet.sim_state, f"xnet{idx}": xnet})
+        when_unknown.append(f"        value_changes[xnet{idx}] = get_unknown_sim_value(port{idx})")
+        # We don't know if an input that changes together with the clock is sampled before or after the change
+        is_unknown = []
+        for name, _ in get_used_inputs(expression):
+            state_name = f"s{name[1:]}"
+            if name not in loaded:
+                loaded.add(name)
+                when_true.append(f"        {name} = {state_name}.value")
+            if name not in condition_names: # Otherwise we already know that it's not X
+                is_unknown.append(f"{name} is None")
+            is_unknown.append(f"({state_name}._last_changed == now and {state_name}.is_edge())")
+        if is_unknown:
+            when_true.append(f"        if {' or '.join(is_unknown)}:")
+            when_true.append(f"            out = get_unknown_sim_value(port{idx})")
+            when_true.append( "        else:")
+            when_true.append(f"            out = {expression}")
+        else:
+            when_true.append(f"        out = {expression}")
+        # This is only to save time: the simulator checks if the value is valid, and ignores it if it's not different.
+        # Values that are not integers can't be compared by '!='.
+        operator = "!=" if xnet.sim_state.has_int_values else "is not"
+        when_true.append(f"        if out {operator} s_out{idx}.value: value_changes[xnet{idx}] = out")
+    if condition_names:
+        lines += [f"    if {' or '.join(f'{name} is None' for name in condition_names)}:", *when_unknown, f"    elif {expressions.condition}:", *when_true]
+    else:
+        lines += [f"    if {expressions.condition}:", *when_true]
+    source = f"def create({', '.join(namespace.keys())}):\n  def run(now, value_changes):\n" + "\n".join(lines) + "\n  return run"
+    run = _get_factory(source, type(module).__name__)(**namespace)
+    return CompiledClockedModule(expressions.clock_port, expressions.edge, run, tuple(output_xnets), expressions.initialize)

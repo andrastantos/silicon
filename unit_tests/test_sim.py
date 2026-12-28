@@ -395,9 +395,9 @@ def test_sim_reg_edges(reg_type, expected):
     netlist.simulate(os.devnull)
     assert inst.values == expected
 
-def test_sim_reg_groups(monkeypatch):
+def test_sim_reg_groups():
     """
-    Registers on the same edge of the same clock are simulated together. This must be the same as simulating them one by one
+    Compiled registers on the same edge of the same clock are simulated together. This must be the same as simulating them one by one
     """
     class top(Module):
         clk1 = Input(logic)
@@ -445,15 +445,14 @@ def test_sim_reg_groups(monkeypatch):
                 yield 5
                 self.values.append(tuple(reg.sim_value for reg in self.regs))
 
-    def simulate():
+    def simulate(compiled):
         with Netlist().elaborate() as netlist:
             inst = top()
-        netlist.simulate(os.devnull)
+        netlist.simulate(os.devnull, compiled=compiled)
         return inst.values
 
-    together = simulate()
-    monkeypatch.setattr(GenericReg, "get_clocked_step", lambda self: None)
-    one_by_one = simulate()
+    together = simulate(compiled=True)
+    one_by_one = simulate(compiled=False)
     assert together == one_by_one
     # Make sure that the stimulus is useful: all registers change a lot, and have X-es as well. The ones on the divided clock change
     # the least, because that clock is often X.

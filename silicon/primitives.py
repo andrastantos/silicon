@@ -1,10 +1,10 @@
-from .module import Module, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
+from .module import Module, ClockedSimExpressions, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
 from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence, Callable
 from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
 from collections import OrderedDict
-from .utils import ScopedAttr, get_common_net_type, adjust_precision
+from .utils import ScopedAttr, get_common_net_type, adjust_precision, adapt
 from .number import NumberMeta, logic, is_number
 from .utils import TSimEvent, EdgeTrigger, is_module, is_junction
 from .sil_enum import is_enum
@@ -693,6 +693,8 @@ def _is_unknown(sim_value: Any) -> bool:
     return sim_value is None or getattr(sim_value, "value", sim_value) is None
 
 class GenericReg(GenericModule):
+    sim_expressions_describe = ("simulate", "_reset")
+
     output_port = Output()
     input_port = Input()
     clock_port = ClkPort()
@@ -703,6 +705,7 @@ class GenericReg(GenericModule):
     def construct(self, clk_edge: EdgeType) -> None:
         self.sync_reset = True
         self.clk_edge = clk_edge
+        self.members = None # See _get_members
         if self.clk_edge not in (EdgeType.Negative, EdgeType.Positive):
             raise SyntaxErrorException(f"Unsupported clock edge: {self.edge}")
 
@@ -797,117 +800,100 @@ class GenericReg(GenericModule):
             ret_val += f"initial {output_name} <= {rst_val_expression};\n"
         return ret_val
 
-    def get_clocked_step(self) -> Optional[Tuple[Junction, EdgeType, Callable]]:
+    def _get_members(self) -> Dict[int, Tuple[Junction, Junction, Any]]:
         """
-        The simulator calls this instead of 'simulate', if a module only does something at one edge of a clock.
+        Returns each (leaf) member of the output, with the matching member of the input and the reset value, which is either a port
+        or a constant. The key is the id of the member.
+        """
+        if self.members is None:
+            def members_of(port: Junction) -> Sequence[Junction]:
+                return port.get_leaf_member_junctions() if port.is_composite() else (port, )
 
-        Returns the clock, its edge and the function to call at that edge (or if the clock changes from or to X). If the module
-        needs to be simulated on its own, it returns None. In that case, 'simulate' is used as for any other module.
-        """
-        if self.reset_value_port.has_driver() or not self.sync_reset or type(self).simulate is not GenericReg.simulate:
-            return None
-        return self.clock_port, self.clk_edge, self._create_step()[0]
-
-    def _create_step(self) -> Tuple[Callable, Callable]:
-        """
-        Returns the functions for a clock edge and for a reset in simulation
-        """
-        def reset():
+            outputs = members_of(self.output_port)
             if self.reset_value_port.has_driver():
-                self.output_port <<= self.reset_value_port
+                reset_values = members_of(self.reset_value_port)
             else:
-                if self.output_port.is_composite():
-                    members = self.output_port.get_leaf_member_junctions()
-                    for member in members:
-                        member <<= member.get_net_type().get_default_sim_value()
-                else:
-                    self.output_port <<= self.output_port.get_net_type().get_default_sim_value()
+                reset_values = tuple(
+                    adapt(output.get_net_type().get_default_sim_value(), output.get_net_type(), implicit=False, force=False, allow_memberwise_adapt=False)
+                    for output in outputs
+                )
+            self.members = OrderedDict((id(members[0]), members) for members in zip(outputs, members_of(self.input_port), reset_values))
+        return self.members
 
-        def members_of(port: Junction) -> Tuple[Junction, ...]:
-            return tuple(port.get_leaf_member_junctions()) if port.is_composite() else (port, )
+    def get_unknown_sim_value(self, output: Junction) -> Any:
+        # If either the reset or the enable is X, we don't know which value gets loaded. The generated RTL is a series
+        # of ?: operators: the result is X, unless all possible values are the same.
+        _, input, reset_value = self._get_members()[id(output)]
+        reset = self.reset_port.sim_value if self.reset_port.has_driver() else 0
+        enable = self.clock_en.sim_value if self.clock_en.has_driver() else 1
+        candidates = []
+        if _is_unknown(reset) or reset == 1:
+            candidates.append(reset_value.sim_value if is_junction(reset_value) else reset_value)
+        if _is_unknown(reset) or reset != 1:
+            if _is_unknown(enable) or enable == 1:
+                # We don't know the value of an input that changes together with the clock either
+                candidates.append(None if input.get_sim_edge() != EdgeType.NoEdge else input.sim_value)
+            if _is_unknown(enable) or enable != 1:
+                candidates.append(output.sim_value)
+        if any(_is_unknown(candidate) or candidate != candidates[0] for candidate in candidates):
+            return None
+        return candidates[0]
 
-        def update_unknown():
-            # Either the reset or the enable is X, so we don't know which of these values gets loaded. The generated RTL
-            # is a series of ?: operators: the result is X, unless all possible values are the same.
-            reset = self.reset_port.sim_value if has_reset else 0
-            enable = self.clock_en.sim_value if has_clk_en else 1
-            out_members = members_of(self.output_port)
-            in_members = members_of(self.input_port)
-            if not _is_unknown(reset):
-                reset_members = (None, ) * len(out_members)
-            elif self.reset_value_port.has_driver():
-                reset_members = members_of(self.reset_value_port)
-            else:
-                reset_members = tuple(member.get_net_type().get_default_sim_value() for member in out_members)
-            for out_member, in_member, reset_member in zip(out_members, in_members, reset_members):
-                candidates = []
-                if _is_unknown(reset):
-                    candidates.append(reset_member.sim_value if is_junction(reset_member) else reset_member)
-                if _is_unknown(enable) or enable == 1:
-                    candidates.append(None if in_member.get_sim_edge() != EdgeType.NoEdge else in_member.sim_value)
-                if _is_unknown(enable) or enable != 1:
-                    candidates.append(out_member.sim_value)
-                if any(_is_unknown(candidate) or candidate != candidates[0] for candidate in candidates):
-                    out_member <<= None
-                else:
-                    out_member <<= candidates[0]
+    def _get_clocked_sim_expressions(self, value_of: Callable) -> Optional[ClockedSimExpressions]:
+        if not self.sync_reset:
+            return None
+        reset = value_of(self.reset_port) if self.reset_port.has_driver() else None
+        enable = value_of(self.clock_en) if self.clock_en.has_driver() else None
+        if enable is None:
+            condition = "True"
+        else:
+            condition = enable if reset is None else f"{enable} or {reset}"
+        values = OrderedDict()
+        for output, input, reset_value in self._get_members().values():
+            values[output] = value_of(input) if reset is None else f"{value_of(reset_value)} if {reset} else {value_of(input)}"
+        # The reset value is the initial value as well
+        return ClockedSimExpressions(self.clock_port, self.clk_edge, condition, values, self._reset if self.reset_value_port.has_driver() else None)
 
-        has_reset = self.reset_port.has_driver()
-        has_clk_en = self.clock_en.has_driver()
-        clk_edge = self.clk_edge
-        # Registers run a lot, but none of these can change during simulation
-        reset_state = self.reset_port._xnet.sim_state if has_reset else None
-        enable_state = self.clock_en._xnet.sim_state if has_clk_en else None
-        member_states = tuple(
-            (out_member, in_member, out_member._xnet.sim_state, in_member._xnet.sim_state)
-            for out_member, in_member in zip(members_of(self.output_port), members_of(self.input_port))
-        )
-
-        def step(edge_type: EdgeType, now: int) -> None:
-            if edge_type is not clk_edge:
-                if edge_type is EdgeType.Undefined:
-                    self.output_port <<= None
-                return
-            is_reset = reset_state.get_condition() if has_reset else False
-            if is_reset:
-                reset()
-                return
-            is_enabled = enable_state.get_condition() if has_clk_en else True
-            if is_reset is None or is_enabled is None:
-                update_unknown()
-            elif is_enabled:
-                for out_member, in_member, out_state, in_state in member_states:
-                    if in_state._last_changed == now and in_state.is_edge():
-                        # The input changes together with the clock
-                        out_member <<= None
-                    elif in_state.value is not out_state.value:
-                        # Registers often keep their value. The object is usually the same in that case, because it was loaded from
-                        # the same net. If it's not, there's no harm in assigning it: the simulator ignores that.
-                        out_member <<= in_member
-
-        return step, reset
+    def _reset(self) -> None:
+        for output, _, reset_value in self._get_members().values():
+            output <<= reset_value
 
     def simulate(self) -> TSimEvent:
-        step, reset = self._create_step()
-        has_async_reset = not self.sync_reset and self.reset_port.has_driver()
+        members = tuple(self._get_members().values())
+        has_reset = self.reset_port.has_driver()
+        has_async_reset = has_reset and not self.sync_reset
+        has_clk_en = self.clock_en.has_driver()
+
         # There's nothing to do on the other edge of the clock, so don't even wake up for that
         clock_edge = EdgeTrigger(self.clock_port, self.clk_edge)
-        if has_async_reset:
-            wait_for = (self.reset_port, clock_edge)
-        else:
-            wait_for = (clock_edge, )
+        wait_for = (self.reset_port, clock_edge) if has_async_reset else (clock_edge, )
         if self.reset_value_port.has_driver():
             # The reset value is the initial value as well. Modules like this one run first at time 0, so it takes
             # two rounds for the logic that provides the reset value to settle.
             yield 0
             yield 0
-            reset()
+            self._reset()
         while True:
-            now = yield wait_for
+            yield wait_for
             if has_async_reset and self.reset_port.sim_value == 1:
-                reset()
-            else:
-                step(self.clock_port.get_sim_edge(), now)
+                self._reset()
+                continue
+            edge_type = self.clock_port.get_sim_edge()
+            if edge_type is EdgeType.Undefined:
+                for output, _, _ in members:
+                    output <<= None
+            elif edge_type is self.clk_edge:
+                reset_value = self.reset_port.sim_value if has_reset else 0
+                enable = self.clock_en.sim_value if has_clk_en else 1
+                if _is_unknown(reset_value) or _is_unknown(enable):
+                    for output, _, _ in members:
+                        output <<= self.get_unknown_sim_value(output)
+                elif reset_value == 1:
+                    self._reset()
+                elif enable == 1:
+                    for output, input, _ in members:
+                        # We don't know if an input that changes together with the clock is sampled before or after the change
+                        output <<= None if input.get_sim_edge() != EdgeType.NoEdge else input
 
 class PosReg(GenericReg):
     def __new__(cls, *args, **kwargs):

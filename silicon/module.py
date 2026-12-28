@@ -1,9 +1,9 @@
 # We will be able to rework generic modules when https://www.python.org/dev/peps/pep-0637/ becomes reality (currently targeting python 3.10)
 # Well, that PEP got rejected, so I guess there goes that...
-from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, Generator, Sequence, Callable
+from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, Generator, Sequence, Callable, NamedTuple
 import typing
 from collections import OrderedDict
-from .port import Junction, Port, Output, Input, Wire, JunctionBase, is_port, is_junction_base
+from .port import Junction, Port, Output, Input, Wire, JunctionBase, is_port, is_junction_base, EdgeType
 from .net_type import NetType, NetTypeMeta
 from .utils import is_junction, str_block, TSimEvent, ContextMarker, first, Context
 from .tracer import Tracer
@@ -99,6 +99,16 @@ class GlobalSymbolTable(object):
         self.modules
     def find_module(self, module: 'Module') -> bool:
         pass
+
+class ClockedSimExpressions(NamedTuple):
+    """
+    What Module._get_clocked_sim_expressions returns
+    """
+    clock_port: 'Junction'
+    edge: EdgeType
+    condition: str
+    values: Dict['Junction', str]
+    initialize: Optional[Callable[[], None]] = None
 
 class Module(object):
     _in_new = False
@@ -285,8 +295,11 @@ class Module(object):
         pass
     sim_expressions_describe = ("simulate", )
     """
-    The methods that 'get_sim_expressions' is an alternative of. If a sub-class overrides any of these, but not 'get_sim_expressions',
-    the inherited expressions are not used.
+    The methods that 'get_sim_expressions' (or '_get_clocked_sim_expressions') is an alternative of. If a sub-class overrides any of
+    these, but not 'get_sim_expressions', the inherited expressions are not used.
+
+    If 'simulate' calls other methods of the module that do something that the expressions do as well, those must be listed too.
+    Methods that the expressions also depend on, such as 'get_unknown_sim_value', don't need to be.
     """
 
     def get_sim_expressions(self, value_of: Callable[['Junction'], str]) -> Dict['Junction', str]:
@@ -321,6 +334,24 @@ class Module(object):
         Use the 'sim_value' of the inputs to compute it.
 
         The default is that the output is X as well.
+        """
+        return None
+
+    def _get_clocked_sim_expressions(self, value_of: Callable[[Any], str]) -> Optional['ClockedSimExpressions']:
+        """
+        The same as 'get_sim_expressions' for modules that only do something at one edge of a clock, such as registers.
+
+        Returns None if the 'simulate' method must be used.
+
+        - 'value_of' accepts anything that's not a port as well. These are used as constants.
+        - Composite outputs must be listed by their (leaf) members.
+        - The outputs only change if the condition is true. If any of the inputs in the condition is X, 'get_unknown_sim_value' is
+          called for all outputs. These inputs must be integers.
+        - 'get_unknown_sim_value' is called for an output if any of the inputs in its expression is X, or changes together with the clock.
+          Inputs that only the condition uses are not checked for that: their new value is used.
+        - If the clock changes from or to X, all outputs become X.
+        - 'initialize' is called at the start of the simulation, when constants and simple logic already have their values. The module
+          ignores its clock until then.
         """
         return None
 
