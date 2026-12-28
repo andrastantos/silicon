@@ -636,6 +636,85 @@ def test_different_classes_with_same_qualified_name():
     assert {name: re.findall(r"\b[ab]\b", body) for name, body in bodies.items()} == {"Subtract": ["a", "b"], "Subtract_2": ["b", "a"]}
     assert re.findall(r"^\t(Subtract\w*) \w+ \($", str(rtl), re.MULTILINE) == ["Subtract", "Subtract_2", "Subtract"]
 
+class _BoundPair(Struct):
+    first = logic
+    second = logic
+class _PairStage(Module):
+    a = Input(_BoundPair)
+    y = Output(_BoundPair)
+    def body(self):
+        self.y <<= self.a
+
+def _bind_then_call(self):
+    stage = _Stage()
+    stage.b <<= self.a
+    return stage(self.a, self.b)
+def _bind_then_call_with_name(self):
+    stage = _Stage()
+    stage.b <<= self.a
+    return stage(self.a, b=self.b)
+def _call_twice(self):
+    stage = _Stage()
+    stage(self.a, self.b)
+    return stage(self.b)
+def _positional_and_named(self):
+    stage = _Stage()
+    return stage(self.a, self.b, a=self.b)
+def _bind_member_then_call(self):
+    pair_stage = _PairStage()
+    pair_stage.a.first <<= self.a
+    return pair_stage(self.pair).first
+def _bind_new_port_then_call(self):
+    gate = and_gate()
+    gate(self.a, self.b)
+    return gate(self.b)
+
+@pytest.mark.parametrize("bind", (_bind_then_call, _bind_then_call_with_name, _call_twice, _positional_and_named, _bind_member_then_call, _bind_new_port_then_call))
+def test_call_with_bound_port(bind):
+    """
+    Calling a module binds its ports the same way as '<<=' does: they can't have a source already
+    """
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        pair = Input(_BoundPair)
+        y = Output(logic)
+        def body(self):
+            self.y <<= bind(self)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "is already bound to" in " ".join(str(error.value).split())
+
+def test_call_with_other_ports_bound():
+    """
+    Ports can be bound in several steps, as long as each of them is bound only once
+    """
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        y = Output(logic)
+        z = Output(logic)
+        def body(self):
+            stage = _Stage()
+            stage.b <<= self.b
+            self.y <<= stage(self.a)
+            stage = _Stage()
+            stage(self.a)
+            self.z <<= stage(b=self.b)
+        def simulate(self) -> TSimEvent:
+            for a, b in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                self.a <<= a
+                self.b <<= b
+                yield 10
+                assert self.y.sim_value == a ^ b
+                assert self.z.sim_value == a ^ b
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+
 @pytest.mark.parametrize("where", ["class", "construct"])
 def test_wire_attribute_with_default(where):
     def body(self):

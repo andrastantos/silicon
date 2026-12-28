@@ -199,12 +199,15 @@ class Module(object):
                     except InvalidPortError:
                         raise SyntaxErrorException(f"Module {self} doesn't support dynamic creation of more positional ports")
                     my_positional_inputs = tuple(self._impl.get_positional_inputs().values())
+                my_positional_inputs[idx]._check_unbound()
                 my_positional_inputs[idx].set_source(arg, scope)
             for arg_name, arg_value in kwargs.items():
                 if not has_port(self, arg_name):
                     self.create_named_port(arg_name)
                 if arg_value is not None:
-                    getattr(self, arg_name).set_source(arg_value, scope)
+                    port = getattr(self, arg_name)
+                    port._check_unbound()
+                    port.set_source(arg_value, scope)
             ret_val = tuple(self._impl.get_positional_outputs().values())
             if len(ret_val) == 1:
                 return ret_val[0]
