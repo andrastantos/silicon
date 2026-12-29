@@ -179,6 +179,14 @@ def _(s):
     s.q <<= explicit_adapt((s.a + s.b)[2:0], U(6))
     s.r <<= U(2)(U(3)(s.b[3:1])[2:1])
     s.t <<= Number(length=4, signed=False, precision=2)(s.a[1:0]) + s.b
+# There's nothing to slice in a single bit, but the result is still unsigned
+@case("slice_signed_bit", {"a": S(1), "b": U(2), "c": logic}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= s.a[0] << s.b
+    s.p <<= (-s.c)[0] << s.b
+    s.q <<= s.a[0] - s.b
+    s.r <<= s.a[0]
+    s.t <<= U(4)(s.a[0]) + (s.a[0] > s.b)
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):

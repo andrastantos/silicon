@@ -643,7 +643,10 @@ class Number(NetTypeFactory):
             #self.output_port = Output(Number(length=self.key.length, signed=number.signed))
             self.output_port = Output(Number(length=self.key.length, signed=False))
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
-            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
+            # Single-bit numbers are not sliced in the generated code (see below), so the slice of a signed one is still signed there
+            input_type = self.input_port.get_net_type()
+            back_end_signed = input_type.signed and input_type.length == 1
+            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), None, back_end_signed)
         def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
             assert back_end.language == "SystemVerilog"
             input_type = self.input_port.get_net_type()
