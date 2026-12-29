@@ -423,7 +423,11 @@ def adjust_precision(input: 'Junction', expression: str, precedence: int, target
             else:
                 op = ">>"
             op_precedence = back_end.get_operator_precedence(op)
-            ret_val, _ = back_end.wrap_expression(ret_val, precedence, op_precedence)
+            if not input.signed and precedence > back_end.get_operator_precedence("()"):
+                # The operand must be evaluated at its own width: '~a >> 2' in a wider context would shift in the 1s above 'a'
+                ret_val = f"{{{ret_val}}}"
+            else:
+                ret_val, _ = back_end.wrap_expression(ret_val, precedence, op_precedence)
             ret_val = f"{ret_val} {op} {input.precision - target_precision}"
             precedence = op_precedence
         else:

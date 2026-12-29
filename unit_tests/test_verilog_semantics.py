@@ -146,6 +146,24 @@ def _(s):
     s.r <<= -signed(s.a)
     s.t <<= ~U(3)(s.b)
 
+# The operand gets more bits when its binary point is aligned with the one of the other
+@case("aligned_operand_width", {"a": Number(length=6, signed=False, precision=3), "b": Number(length=6, signed=True, precision=2)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= ~s.a >= 10
+    s.p <<= 5 != ~(s.a >> 1)
+    s.q <<= concat(s.a, s.b + 18)
+    s.r <<= ~(s.b + 20) + s.a
+# 'a & 7' is wider than its type in the generated code, also after its binary point is aligned. It must not widen the inversion.
+@case("aligned_masked_operand", {"a": U(5), "b": Number(length=5, signed=False, precision=2), "c": logic}, ("o", "p"))
+def _(s):
+    s.o <<= ~s.b < Number(length=5, signed=False, precision=2)(s.a & 7)
+    s.p <<= ~s.b < Select(s.c, s.b, s.a & 7)
+# The operand of the shift to a lower precision must keep its own width
+@case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
+def _(s):
+    s.o <<= U(4)(~s.a)
+    s.p <<= U(3)(~s.a) + 1
+
 # Operations on the right side of others with the same precedence
 @case("nested_shift_amount", {"a": U(8), "b": U(3), "c": U(2)}, ("o", "p", "q", "r"))
 def _(s):

@@ -170,19 +170,38 @@ class Gate(Module):
         else:
             raise InvalidPortError()
 
+    def get_operand_precision(self) -> Optional[int]:
+        """
+        Returns the precision that all operands are adjusted to, to align their binary points. None, if the operation doesn't need that.
+        """
+        return self.output_port.precision
+
+    def get_added_precision(self, input: 'Junction') -> int:
+        """
+        Returns the number of fractional bits that 'input' gets in addition to its own ones
+        """
+        precision = self.get_operand_precision()
+        return 0 if precision is None else max(precision - input.precision, 0)
+
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        raise NotImplementedError
+        precision = self.get_operand_precision()
+        if precision is None:
+            return input_expression, input_precedence
+        return adjust_precision(input, input_expression, input_precedence, precision, back_end)
 
     def get_operand_context(self, back_end: 'BackEnd') -> Tuple[Optional[int], bool]:
         """
         Returns the bit-width and the signedness the target language evaluates the operands of this gate's operation at
-        (see get_operand_expression). By default that's the widest of the output and the inputs, signed if any of them is.
+        (see get_operand_expression). By default that's the widest of the output and the inputs (with their binary points aligned),
+        signed if any of them is.
         """
         assert back_end.language == "SystemVerilog"
         ports = list(self.get_inputs().values())
+        widths = [input.get_num_bits() + self.get_added_precision(input) for input in ports if input.is_specialized()]
         if self.output_port.is_specialized():
             ports.append(self.output_port)
-        bits = max((p.get_num_bits() for p in ports if p.is_specialized()), default=None)
+            widths.append(self.output_port.get_num_bits())
+        bits = max(widths, default=None)
         signed = any(_is_signed(p) for p in ports)
         return bits, signed
 
@@ -191,7 +210,10 @@ class Gate(Module):
         Returns the width of the widest operand in the generated expression. Unsigned operands of signed operations have an extra bit.
         """
         _, context_signed = self.get_operand_context(back_end)
-        return max(input.get_num_bits() + (1 if context_signed and not _is_signed(input) else 0) for input in self.get_inputs().values())
+        return max(
+            input.get_num_bits() + self.get_added_precision(input) + (1 if context_signed and not _is_signed(input) else 0)
+            for input in self.get_inputs().values()
+        )
 
     def is_back_end_signed(self, back_end: 'BackEnd') -> bool:
         """
@@ -205,8 +227,12 @@ class Gate(Module):
 
     def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
         _, context_signed = self.get_operand_context(back_end)
-        if context_signed and any(not _is_signed(input) and input.get_num_bits() >= output_port.length for input in self.get_inputs().values()):
-            return False # Unsigned operands of signed operations get an extra bit
+        for input in self.get_inputs().values():
+            bits = input.get_num_bits() + self.get_added_precision(input)
+            if bits > output_port.length:
+                return False
+            if context_signed and not _is_signed(input) and bits >= output_port.length:
+                return False # Unsigned operands of signed operations get an extra bit
         return super().has_exact_width(output_port, back_end, target_namespace)
 
     def get_adjusted_operand_expression(
@@ -221,6 +247,8 @@ class Gate(Module):
         """
         Returns the expression for an input, adjusted to the width, signedness and precision of the operation
         """
+        if context_bits is not None:
+            context_bits -= self.get_added_precision(input) # Those are appended to the operand
         operand, precedence = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), outer_precedence, context_bits, context_signed)
         expression, precedence = self.adjust_fractional(input, operand, precedence, back_end)
         return restore_operand_sign(input, operand, expression, precedence, back_end, context_signed)
@@ -337,8 +365,6 @@ class and_gate(NInputGate):
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "AND"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class nand_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
@@ -361,8 +387,6 @@ class nand_gate(NInputGate):
         return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NAND"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 
 
@@ -378,8 +402,6 @@ class or_gate(NInputGate):
         return "|", back_end.get_operator_precedence("|", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "OR"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class nor_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
@@ -402,8 +424,6 @@ class nor_gate(NInputGate):
         return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NOR"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class xor_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
@@ -415,8 +435,6 @@ class xor_gate(NInputGate):
         return "^", back_end.get_operator_precedence("^", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "XOR"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class sum_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
@@ -428,8 +446,6 @@ class sum_gate(NInputGate):
         return "+", back_end.get_operator_precedence("+", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "SUM"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class prod_gate(NInputGate):
     def sim_op(self, next_value: Any, partial_output: Any) -> Any:
@@ -441,8 +457,8 @@ class prod_gate(NInputGate):
         return "*", back_end.get_operator_precedence("*", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "PROD"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return input_expression, input_precedence
+    def get_operand_precision(self) -> Optional[int]:
+        return None
 
 
 
@@ -515,8 +531,6 @@ class not_gate(UnaryGate):
         return not output_port.signed or super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "NOT"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class neg_gate(UnaryGate):
     def sim_op(cls, input: Port) -> Any:
@@ -535,8 +549,6 @@ class neg_gate(UnaryGate):
         return "-", back_end.get_operator_precedence("-", back_end.UNARY)
     def get_operation_str(self) -> str:
         return "NEG"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class abs_gate(UnaryGate):
     def sim_op(cls, input: Port) -> Any:
@@ -558,8 +570,6 @@ class abs_gate(UnaryGate):
         return f"{input_expression} > {zero} ? {input_expression} : -{input_expression}", q_op_precedence
     def get_operation_str(self) -> str:
         return "ABS"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
 
 class bool_gate(UnaryGate):
     def construct(self):
@@ -647,8 +657,6 @@ class sub_gate(BinaryGate):
         return "-", back_end.get_operator_precedence("-", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "SUB"
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
     def get_back_end_width(self, back_end: 'BackEnd') -> int:
         return self.get_widest_operand_bits(back_end)
 
@@ -678,8 +686,8 @@ class lshift_gate(BinaryGate):
     def is_back_end_signed(self, back_end: 'BackEnd') -> bool:
         assert back_end.language == "SystemVerilog"
         return _is_signed(self.input_port_0)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return input_expression, input_precedence
+    def get_operand_precision(self) -> Optional[int]:
+        return None
     def get_back_end_width(self, back_end: 'BackEnd') -> int:
         assert back_end.language == "SystemVerilog"
         return self.input_port_0.get_num_bits()
@@ -716,8 +724,8 @@ class rshift_gate(BinaryGate):
     def is_back_end_signed(self, back_end: 'BackEnd') -> bool:
         assert back_end.language == "SystemVerilog"
         return _is_signed(self.input_port_0)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return input_expression, input_precedence
+    def get_operand_precision(self) -> Optional[int]:
+        return None
     def get_back_end_width(self, back_end: 'BackEnd') -> int:
         assert back_end.language == "SystemVerilog"
         return self.input_port_0.get_num_bits()
@@ -730,6 +738,8 @@ class ComparisonGate(BinaryGate):
         self.output_port.set_net_type(logic)
     def generate_output_type(self) -> Optional['NumberMeta']:
         return None
+    def get_operand_precision(self) -> Optional[int]:
+        return max(input.precision for input in self.get_inputs().values())
     def get_back_end_width(self, back_end: 'BackEnd') -> int:
         assert back_end.language == "SystemVerilog"
         return 1
@@ -751,8 +761,6 @@ class lt_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "<", back_end.get_operator_precedence("<", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 
 class le_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -766,8 +774,6 @@ class le_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "<=", back_end.get_operator_precedence("<=", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 
 class eq_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -781,8 +787,6 @@ class eq_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "==", back_end.get_operator_precedence("==", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 
 class ne_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -796,8 +800,6 @@ class ne_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "!=", back_end.get_operator_precedence("!=", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 
 class gt_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -811,8 +813,6 @@ class gt_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return ">", back_end.get_operator_precedence(">", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 
 class ge_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -826,6 +826,4 @@ class ge_gate(ComparisonGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return ">=", back_end.get_operator_precedence(">=", back_end.BINARY)
-    def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
-        return adjust_precision(input, input_expression, input_precedence, max(i.precision for i in self.get_inputs().values()), back_end)
 

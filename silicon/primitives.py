@@ -62,8 +62,11 @@ def _get_value_expression(
     precision of it. Verilog knows nothing about precision: it would align the least significant bits, not the binary points.
     """
     context_bits, context_signed = _output_context(output_port)
+    needs_alignment = all(p.is_specialized() and is_number(p.get_net_type()) for p in (port, output_port))
+    if needs_alignment:
+        context_bits -= max(output_port.precision - port.precision, 0) # Those are appended to the operand
     operand, precedence = get_operand_expression(port, back_end, target_namespace, default_type, outer_precedence, context_bits, context_signed)
-    if not all(p.is_specialized() and is_number(p.get_net_type()) for p in (port, output_port)):
+    if not needs_alignment:
         return operand, precedence
     expression, precedence = adjust_precision(port, operand, precedence, output_port.precision, back_end)
     return restore_operand_sign(port, operand, expression, precedence, back_end, context_signed)
