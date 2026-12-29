@@ -172,6 +172,13 @@ def _(s):
     s.r <<= abs(s.a < s.b)
     s.t <<= (abs(s.d) << 1) + s.d
     s.u <<= concat(abs(s.a), abs(~s.c))
+@case("cast_slice", {"a": U(5), "b": S(4)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= U(4)(s.a[0])
+    s.p <<= S(3)(s.a[3:1])
+    s.q <<= explicit_adapt((s.a + s.b)[2:0], U(6))
+    s.r <<= U(2)(U(3)(s.b[3:1])[2:1])
+    s.t <<= Number(length=4, signed=False, precision=2)(s.a[1:0]) + s.b
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):
@@ -1071,7 +1078,7 @@ class RandomExpressions(object):
         if kind == "abs":
             return f"abs({self.get_expression(depth)})"
         if kind == "slice":
-            return f"concat(({self.get_expression(depth)})[0])" # A slice itself can't be cast
+            return f"({self.get_expression(depth)})[0]"
         if kind == "invert":
             return f"{self.rnd.choice('~~~-')}({self.get_expression(depth)})"
         if kind == "shift":
@@ -1124,8 +1131,7 @@ class RandomFractionalExpressions(object):
         if kind == "abs":
             return f"abs({first})", precision
         if kind == "slice":
-            # Numbers with nothing but fractional bits have no bit 0, but their bit-pattern does. A slice itself can't be cast.
-            return f"concat(concat({first})[0])", 0
+            return f"concat({first})[0]", 0 # Numbers with nothing but fractional bits have no bit 0, but their bit-pattern does
         if kind == "invert":
             return f"{self.rnd.choice('~~-')}({first})", precision
         if kind == "shift":

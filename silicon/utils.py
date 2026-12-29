@@ -256,6 +256,8 @@ def adapt(input: Any, output_type: 'NetType', implicit: bool, force: bool, allow
     except AttributeError:
         pass
 
+    # Slices only become a junction here, so this must come before the check for the type
+    input = convert_to_junction(input, output_type)
     try:
         if not is_value and not input.is_specialized():
             from .delayed_adaptor import DelayedAdaptor
@@ -263,7 +265,6 @@ def adapt(input: Any, output_type: 'NetType', implicit: bool, force: bool, allow
     except AttributeError:
         pass
 
-    input = convert_to_junction(input, output_type)
     try:
         return output_type.adapt_from(input, implicit, force, allow_memberwise_adapt)
     except AdaptTypeError:
