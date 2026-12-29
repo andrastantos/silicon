@@ -121,6 +121,14 @@ def _(s):
     s.p <<= S(4)(s.b + 12) + s.b
     s.q <<= S(6)(23 | U(6)(s.c))
     s.r <<= concat(s.a, S(4)(s.b + 12))
+@case("repeated_cast", {"a": U(3), "b": S(6)}, ("o", "p", "q", "r"))
+def _(s):
+    # The second cast has nothing to do
+    s.o <<= U(4)(U(4)(s.b))
+    s.p <<= U(3)(s.a) + U(3)(s.a)
+    wide = U(5)(s.a)
+    s.q <<= U(5)(wide) - wide[1:0]
+    s.r <<= S(6)(S(6)(S(6)(s.b)))
 @case("unsigned_cast_size", {"a": S(3), "b": U(3)}, ("o", "p", "q"))
 def _(s):
     s.o <<= U(8)(S(8)(s.a))

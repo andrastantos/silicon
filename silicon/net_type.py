@@ -82,7 +82,9 @@ def suppress_init(obj: object) -> object:
     """
     Replaces the __init__ method on the object with one that does nothing
     """
-    obj.__class__ = type(obj.__class__.__name__, (__FakeInit, obj.__class__, ), {})
+    # A cast returns the original net if there's nothing to convert, so this can be called several times for the same one
+    if not isinstance(obj, __FakeInit):
+        obj.__class__ = type(obj.__class__.__name__, (__FakeInit, obj.__class__, ), {})
     return obj
 
 class NetType(object, metaclass=NetTypeMeta):
