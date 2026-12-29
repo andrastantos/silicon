@@ -614,7 +614,9 @@ class BinaryGate(Gate):
                 ret_val += f" {op} "
             first = False
             context_bits, context_signed = self.get_input_operand_context(idx)
-            input_expression, _ = self.get_adjusted_operand_expression(input, back_end, target_namespace, op_precedence, context_bits, context_signed)
+            # Operators of the same precedence are evaluated from left to right, so on the right side they need parentheses: a - (b - c)
+            outer_precedence = op_precedence if idx == 0 else op_precedence - 1
+            input_expression, _ = self.get_adjusted_operand_expression(input, back_end, target_namespace, outer_precedence, context_bits, context_signed)
             ret_val += input_expression
         return ret_val, op_precedence
     def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:

@@ -93,6 +93,24 @@ def _(s):
     s.o <<= ((s.a & s.c) | ~s.b) == s.c
     s.p <<= Select(s.a == s.c, s.a & s.c, ~s.b) == s.c
 
+# Operations on the right side of others with the same precedence
+@case("nested_shift_amount", {"a": U(8), "b": U(3), "c": U(2)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= s.a >> (s.b >> s.c)
+    s.p <<= s.a << (s.b >> s.c)
+    s.q <<= s.a >> (s.c << s.c)
+    s.r <<= (s.a >> s.b) >> s.c
+@case("nested_comparison", {"a": U(1), "b": U(1), "c": U(1)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= s.a < (s.b < s.c)
+    s.p <<= s.a >= (s.b > s.c)
+    s.q <<= s.a == (s.b != s.c)
+    s.r <<= (s.a < s.b) < s.c
+@case("nested_difference", {"a": U(5), "b": U(2)}, ("o", "p"))
+def _(s):
+    s.o <<= -5 - (s.a - (s.b + 16))
+    s.p <<= -5 - ((s.b + 16) + s.a[3:0])
+
 # Selects with narrower values or an expression as selector
 @case("selectone_not_value", {"c": logic, "a": U(4), "b": U(8)})
 def _(s): s.o <<= SelectOne(s.c, ~s.a, ~s.c, s.b)
