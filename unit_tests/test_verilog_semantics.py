@@ -1021,6 +1021,14 @@ def test_verilog_matches_simulation(name: str):
     assert not mismatches, f"{len(mismatches)} of {len(vectors)} vectors differ (see {sv_file}):\n" + "\n".join(mismatches[:5])
 
 
+def get_random_select(rnd: random.Random, condition: str, first: str, second: str) -> str:
+    return rnd.choice((
+        f"Select({condition}, {first}, {second})",
+        f"SelectFirst({condition}, {first}, default_port={second})",
+        f"SelectOne({condition}, {first}, ~({condition}), {second})",
+        f"SelectOne({condition}, {first}, default_port={second})",
+    ))
+
 class RandomExpressions(object):
     """
     Creates expressions (as Python code) from inputs with random types. The same seed always gives the same ones.
@@ -1057,9 +1065,13 @@ class RandomExpressions(object):
             return self.get_input()
         depth -= 1
         kind = self.rnd.choices(
-            ("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select"),
-            (10, 3, 3, 2, 2, 1, 1, 1)
+            ("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select", "abs", "slice"),
+            (10, 3, 3, 2, 2, 1, 1, 2, 1, 1)
         )[0]
+        if kind == "abs":
+            return f"abs({self.get_expression(depth)})"
+        if kind == "slice":
+            return f"concat(({self.get_expression(depth)})[0])" # A slice itself can't be cast
         if kind == "invert":
             return f"{self.rnd.choice('~~~-')}({self.get_expression(depth)})"
         if kind == "shift":
@@ -1071,7 +1083,9 @@ class RandomExpressions(object):
             return f"concat({self.get_expression(depth)}, {self.get_expression(depth)})"
         first, second = self.get_operands(depth)
         if kind == "select":
-            return f"Select({self.get_input()} > 1, {first}, {second})"
+            return get_random_select(self.rnd, f"{self.get_input()} > 1", first, second)
+        if kind == "bitwise" and self.rnd.random() < 0.2:
+            return f"{self.rnd.choice(('nand_gate', 'nor_gate'))}({first}, {second})"
         operators = {"bitwise": ("&", "|", "^"), "arithmetic": ("+", "-", "*"), "compare": ("<", "<=", ">", ">=", "==", "!=")}
         return f"({first} {self.rnd.choice(operators[kind])} {second})"
 
@@ -1105,8 +1119,13 @@ class RandomFractionalExpressions(object):
         if depth == 0:
             return self.get_input()
         depth -= 1
-        kind = self.rnd.choices(("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select"), (6, 2, 8, 3, 2, 4, 1, 2))[0]
+        kind = self.rnd.choices(("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select", "abs", "slice"), (6, 2, 8, 3, 2, 4, 1, 3, 2, 1))[0]
         first, precision = self.get_expression(depth)
+        if kind == "abs":
+            return f"abs({first})", precision
+        if kind == "slice":
+            # Numbers with nothing but fractional bits have no bit 0, but their bit-pattern does. A slice itself can't be cast.
+            return f"concat(concat({first})[0])", 0
         if kind == "invert":
             return f"{self.rnd.choice('~~-')}({first})", precision
         if kind == "shift":
@@ -1120,6 +1139,8 @@ class RandomFractionalExpressions(object):
         if kind == "bitwise":
             if second_precision != precision:
                 second, _ = self.get_cast(second, precision)
+            if self.rnd.random() < 0.2:
+                return f"{self.rnd.choice(('nand_gate', 'nor_gate'))}({first}, {second})", precision
             return f"({first} {self.rnd.choice('&|^')} {second})", precision
         if self.rnd.random() < 0.3:
             second, second_precision = str(self.rnd.randint(-9, 20)), 0 # Expressions can't have float constants
@@ -1128,7 +1149,7 @@ class RandomFractionalExpressions(object):
         if kind == "compare":
             return f"({first} {self.rnd.choice(('<', '<=', '>', '>=', '==', '!='))} {second})", 0
         if kind == "select":
-            return f"Select({self.get_input()[0]} > 1, {first}, {second})", max(precision, second_precision)
+            return get_random_select(self.rnd, f"{self.get_input()[0]} > 1", first, second), max(precision, second_precision)
         operator = self.rnd.choice("+-*")
         return f"({first} {operator} {second})", precision + second_precision if operator == "*" else max(precision, second_precision)
 
