@@ -443,6 +443,219 @@ def test_fifo_invalid_flags(fifo_class, args, message: str):
             top()
     assert message in " ".join(str(error.value).split())
 
+class _CdcFifoTop(Module):
+    """
+    Base class for testing CdcFifo
+    """
+    clk_a = Input(logic)
+    rst_a = Input(logic)
+    clk_b = Input(logic)
+    rst_b = Input(logic)
+    i = Input(RvData)
+    o = Output(RvData)
+
+    def create_fifo(self) -> Module:
+        return CdcFifo(8)
+
+    def body(self):
+        self.dut = self.create_fifo()
+        self.dut.input_port <<= self.i
+        self.dut.input_clock_port <<= self.clk_a
+        self.dut.input_reset_port <<= self.rst_a
+        self.dut.output_clock_port <<= self.clk_b
+        self.dut.output_reset_port <<= self.rst_b
+        self.o <<= self.dut.output_port
+
+def test_cdc_fifo():
+    class top(_CdcFifoTop):
+        almost_full = Output(logic)
+        almost_empty = Output(logic)
+        def create_fifo(self):
+            return CdcFifo(16, almost_full=2, almost_empty=1, sync_stages=3)
+        def body(self):
+            super().body()
+            self.almost_full <<= self.dut.almost_full
+            self.almost_empty <<= self.dut.almost_empty
+    test.rtl_generation(top, inspect.currentframe().f_code.co_name)
+
+@pytest.mark.parametrize("depth, sync_stages, almost_full, almost_empty", ((2, 2, 1, 1), (4, 2, 0, 0), (8, 2, 2, 1), (8, 3, 7, 7), (16, 2, 3, 4)))
+@pytest.mark.parametrize("period_a, period_b", ((100, 100), (100, 110), (110, 100), (100, 370), (370, 100)))
+def test_cdc_fifo_sim(period_a: int, period_b: int, depth: int, sync_stages: int, almost_full: int, almost_empty: int):
+    """
+    Compares the FIFO with a model after every edge, with random traffic and jitter on both clocks, and with resets in between
+    """
+    item_counts = set()
+    pop_count = 0
+
+    class top(_CdcFifoTop):
+        def create_fifo(self):
+            return CdcFifo(depth, almost_full=almost_full, almost_empty=almost_empty, sync_stages=sync_stages)
+
+        def simulate(self) -> TSimEvent:
+            nonlocal pop_count
+            rnd = Random(depth)
+            now = 0
+            next_edge = {"a": 100, "b": 102}
+            clocks = {"a": self.clk_a, "b": self.clk_b}
+            periods = {"a": period_a, "b": period_b}
+
+            def edge():
+                """ Creates the next clock edge and returns which clock it was. The two never have an edge at the same time """
+                nonlocal now
+                clock = min(next_edge, key=next_edge.get)
+                yield next_edge[clock] - now
+                before = (self.i.ready.sim_value, self.o.valid.sim_value, self.o.data.sim_value)
+                clk = clocks[clock]
+                clk <<= 1
+                yield 1
+                clk <<= 0
+                now = next_edge[clock] + 1
+                next_edge[clock] += (periods[clock] + rnd.randint(-10, 10)) // 4 * 4
+                return clock, before
+
+            def check(clock):
+                if clock == "a":
+                    assert self.i.ready.sim_value == (pushes - pops_seen < depth)
+                    assert self.dut.almost_full.sim_value == (depth - (pushes - pops_seen) <= almost_full)
+                else:
+                    assert self.o.valid.sim_value == (pushes_seen > pops)
+                    assert self.dut.almost_empty.sim_value == (pushes_seen - pops <= almost_empty)
+                # Whatever the delays are, these must always be true
+                assert len(stored) <= depth
+                assert self.dut.almost_full.sim_value or depth - len(stored) > almost_full
+                assert self.dut.almost_empty.sim_value or len(stored) > almost_empty
+
+            for clk in clocks.values():
+                clk <<= 0
+            for round in range(6):
+                # Both sides go into reset, and leave it in a random order. The FIFO still has items from the last round.
+                valid = ready = 0
+                self.i.valid <<= 0
+                self.o.ready <<= 0
+                self.rst_a <<= 1
+                self.rst_b <<= 1
+                edge_counts = {"a": 0, "b": 0}
+                while min(edge_counts.values()) < 2:
+                    clock, _ = yield from edge()
+                    edge_counts[clock] += 1
+                in_reset = {"a": rnd.randint(0, 8), "b": rnd.randint(0, 8)} # The number of edges to stay in reset for
+                in_reset[rnd.choice("ab")] = 0
+                self.rst_a <<= in_reset["a"] > 0
+                self.rst_b <<= in_reset["b"] > 0
+                stored = []
+                pushes = pops = pushes_seen = pops_seen = 0
+                push_stages, pop_stages = [0] * sync_stages, [0] * sync_stages # What's in the registers of the other side
+
+                for step in range(800):
+                    valid_chance, ready_chance = ((0.9, 0.1), (1, 1), (0.1, 0.9), (0.7, 0.7))[(step // 100) % 4]
+                    clock, (was_ready, was_valid, was_data) = yield from edge()
+                    if clock == "a":
+                        if in_reset["a"] == 0:
+                            if valid and was_ready:
+                                stored.append(data)
+                                pushes += 1
+                            pops_seen = pop_stages.pop(0)
+                            pop_stages.append(pops)
+                        check("a")
+                        in_reset["a"] = max(in_reset["a"] - 1, 0)
+                        self.rst_a <<= in_reset["a"] > 0
+                        # Right after the edge, so that there are edges of the other clock before this gets registered
+                        valid = int(in_reset["a"] == 0 and rnd.random() < valid_chance)
+                        data = rnd.randint(0, 255)
+                        self.i.valid <<= valid
+                        self.i.data <<= data
+                    else:
+                        if in_reset["b"] == 0:
+                            if ready and was_valid:
+                                assert was_data == stored.pop(0)
+                                pops += 1
+                            pushes_seen = push_stages.pop(0)
+                            push_stages.append(pushes)
+                        check("b")
+                        in_reset["b"] = max(in_reset["b"] - 1, 0)
+                        self.rst_b <<= in_reset["b"] > 0
+                        ready = int(in_reset["b"] == 0 and rnd.random() < ready_chance)
+                        self.o.ready <<= ready
+                    item_counts.add(len(stored))
+                pop_count += pops
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert {0, depth} <= item_counts
+    assert pop_count > 6 * depth # Enough to wrap around in every round
+
+@pytest.mark.parametrize("sync_stages", (2, 3))
+def test_cdc_fifo_throughput(sync_stages: int):
+    """
+    An item in every cycle, if the FIFO is large enough
+    """
+    valids = []
+
+    class top(_CdcFifoTop):
+        def create_fifo(self):
+            return CdcFifo(8 * (sync_stages - 1), sync_stages=sync_stages)
+        def simulate(self) -> TSimEvent:
+            for port, value in ((self.clk_a, 0), (self.clk_b, 0), (self.rst_a, 1), (self.rst_b, 1), (self.i.valid, 1), (self.i.data, 0), (self.o.ready, 1)):
+                port <<= value
+            for cycle in range(200):
+                if cycle == 4:
+                    self.rst_a <<= 0
+                    self.rst_b <<= 0
+                yield 5
+                self.clk_a <<= 1
+                self.clk_b <<= 1
+                yield 5
+                self.clk_a <<= 0
+                self.clk_b <<= 0
+                valids.append(self.o.valid.sim_value)
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert valids[:4 + sync_stages + 1] == [0] * (4 + sync_stages + 1)
+    assert valids[4 + sync_stages + 1:] == [1] * (200 - 4 - sync_stages - 1)
+
+@pytest.mark.parametrize("args, message", (
+    ({"depth": 0}, "CdcFifo depth must be a power of two and at least 2. It is 0"),
+    ({"depth": 1}, "CdcFifo depth must be a power of two and at least 2. It is 1"),
+    ({"depth": 10}, "CdcFifo depth must be a power of two and at least 2. It is 10"),
+    ({"depth": 8, "almost_full": 8}, "Fifo almost_full must be between 0 and 7 for a depth of 8. It is 8"),
+    ({"depth": 8, "sync_stages": 1}, "CdcReg needs at least 2 stages"),
+))
+def test_cdc_fifo_invalid_args(args, message: str):
+    class top(_CdcFifoTop):
+        def create_fifo(self):
+            return CdcFifo(**args)
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(error.value).split())
+
+@pytest.mark.parametrize("missing", ("input_clock_port", "output_clock_port", "input_reset_port", "output_reset_port"))
+def test_cdc_fifo_missing_connection(missing: str):
+    """
+    The 'clk' and 'rst' of the enclosing module must not be used for any of them
+    """
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        i = Input(RvData)
+        o = Output(RvData)
+        def body(self):
+            fifo = CdcFifo(8)
+            fifo.input_port <<= self.i
+            for name, source in (("input_clock_port", self.clk), ("output_clock_port", self.clk), ("input_reset_port", self.rst), ("output_reset_port", self.rst)):
+                if name != missing:
+                    port = getattr(fifo, name)
+                    port <<= source
+            self.o <<= fifo.output_port
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    message = " ".join(str(error.value).split())
+    assert "Can't auto-connect port" in message and missing in message
+
 def test_fifo(mode: str = "rtl"):
     class top(Module):
         in1 = Input(RvData)

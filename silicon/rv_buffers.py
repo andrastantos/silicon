@@ -10,6 +10,7 @@ from .number import Number, Unsigned, logic
 from .utils import increment, is_power_of_two
 from .memory import MemoryPortConfig, MemoryConfig, Memory
 from .fsm import FSM
+from .cdc import CdcCounter
 from .net_type import NetType
 
 class ForwardBufLogic(Module):
@@ -391,6 +392,103 @@ class ZeroDelayFifo(GenericModule):
             self.almost_full <<= fifo.almost_full
         if self.almost_empty_threshold is not None:
             self.almost_empty <<= fifo.almost_empty
+
+class CdcFifo(GenericModule):
+    """
+    A FIFO with its input and output in different clock domains.
+
+    Each side learns about the other one with a delay. This is always safe: the input can see the FIFO fuller, the output can see it
+    emptier than it really is.
+    - An item gets to the output 'sync_stages' + 1 output clock edges after the input clock edge that stored it, or one more.
+    - 'depth' must be a power of two. A slot takes a few cycles of both clocks to become available again, so small FIFOs can't transfer
+      an item in every cycle. With similar clocks, that needs a depth of at least 2 * 'sync_stages' + 4.
+
+    There are two optional outputs, which only exist if their threshold is specified. Both are registered:
+    - almost_full (in the domain of the input) is 1 if there are at most that many free slots left.
+    - almost_empty (in the domain of the output) is 1 if there are at most that many items in the FIFO.
+    Because of the delay, both can stay 1 for a few cycles too long, but they are never 0 when they should be 1.
+
+    Both sides have to be in reset at the same time, for at least two cycles of both clocks. The order they leave it doesn't matter.
+
+    Both clocks and both resets have to be connected. None of them has a default, as connecting both sides to the same clock by accident
+    would be hard to notice.
+
+    Timing constraints have to make sure that the bits of the counts (from 'input_gray' to 'stage_1' in push_counter and pop_counter) arrive
+    within a cycle of their source clock.
+    """
+    input_port = Input()
+    output_port = Output()
+    input_clock_port = ClkPort(auto_port_names=("input_clk", "input_clk_port", "input_clock", "input_clock_port"))
+    input_reset_port = RstPort(auto_port_names=("input_rst", "input_rst_port", "input_reset", "input_reset_port"), optional=False)
+    output_clock_port = ClkPort(auto_port_names=("output_clk", "output_clk_port", "output_clock", "output_clock_port"))
+    output_reset_port = RstPort(auto_port_names=("output_rst", "output_rst_port", "output_reset", "output_reset_port"), optional=False)
+
+    def construct(self, depth: int, *, almost_full: Optional[int] = None, almost_empty: Optional[int] = None, sync_stages: int = 2):
+        # The other side can move by several items at once, so counting the changes for the flags wouldn't work
+        _construct_fifo(self, depth, almost_full, almost_empty, FifoFlagLogic.ptr_diff)
+        if self.depth < 2 or not is_power_of_two(self.depth):
+            raise SyntaxErrorException(f"CdcFifo depth must be a power of two and at least 2. It is {depth}")
+        self.sync_stages = sync_stages # Gets checked by CdcReg
+
+    def body(self):
+        input_ports = {"clock_port": self.input_clock_port, "reset_port": self.input_reset_port}
+        output_ports = {"clock_port": self.output_clock_port, "reset_port": self.output_reset_port}
+
+        self.output_port.set_net_type(self.input_port.get_net_type())
+        input_data = self.input_port.get_data_members()
+        data_type = input_data.get_net_type()
+
+        full = Wire(logic)
+        empty = Wire(logic)
+        self.input_port.ready <<= ~full
+        self.output_port.valid <<= ~empty
+        push = ~full & self.input_port.valid
+        pop = ~empty & self.output_port.ready
+
+        # The counts have one more bit than the address, to tell a full FIFO from an empty one
+        addr_bits = (self.depth - 1).bit_length()
+        self.push_counter = CdcCounter(addr_bits + 1, stages=self.sync_stages)
+        self.push_counter.increment <<= push
+        self.push_counter.input_clock_port <<= self.input_clock_port
+        self.push_counter.input_reset_port <<= self.input_reset_port
+        self.push_counter.output_clock_port <<= self.output_clock_port
+        self.push_counter.output_reset_port <<= self.output_reset_port
+        self.pop_counter = CdcCounter(addr_bits + 1, stages=self.sync_stages)
+        self.pop_counter.increment <<= pop
+        self.pop_counter.input_clock_port <<= self.output_clock_port
+        self.pop_counter.input_reset_port <<= self.output_reset_port
+        self.pop_counter.output_clock_port <<= self.input_clock_port
+        self.pop_counter.output_reset_port <<= self.input_reset_port
+
+        next_push_count = self.push_counter.next_input_count
+        next_pop_count = self.pop_counter.next_input_count
+        pop_count_seen = self.pop_counter.output_count # In the input domain
+        push_count_seen = self.push_counter.output_count # In the output domain
+
+        full <<= Reg(next_push_count == (pop_count_seen ^ self.depth), **input_ports)
+        empty <<= Reg(next_pop_count == push_count_seen, reset_value_port=1, **output_ports)
+        if self.almost_full_threshold is not None:
+            next_input_items = (next_push_count - pop_count_seen)[addr_bits:0]
+            self.almost_full <<= Reg(next_input_items >= self.depth - self.almost_full_threshold, **input_ports)
+        if self.almost_empty_threshold is not None:
+            next_output_items = (push_count_seen - next_pop_count)[addr_bits:0]
+            self.almost_empty <<= Reg(next_output_items <= self.almost_empty_threshold, reset_value_port=1, **output_ports)
+
+        # There's no need for a bypass: an item is in the memory long before the output side learns about it
+        addr_type = Unsigned(addr_bits)
+        buffer_mem = Memory(MemoryConfig((
+            MemoryPortConfig(addr_type, data_type, registered_input=False, registered_output=True),
+            MemoryPortConfig(addr_type, data_type, registered_input=False, registered_output=True)
+        )))
+        buffer_mem.port1_clk <<= self.input_clock_port
+        buffer_mem.port1_data_in <<= input_data
+        buffer_mem.port1_addr <<= self.push_counter.input_count[addr_bits-1:0]
+        buffer_mem.port1_write_en <<= push
+        buffer_mem.port2_clk <<= self.output_clock_port
+        buffer_mem.port2_addr <<= next_pop_count[addr_bits-1:0]
+        output_data = Wire(data_type)
+        output_data <<= buffer_mem.port2_data_out
+        self.output_port.set_data_members(output_data)
 
 """
 TODO:
