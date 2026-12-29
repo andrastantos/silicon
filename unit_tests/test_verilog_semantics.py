@@ -187,7 +187,7 @@ def _(s):
     s.q <<= s.a[0] - s.b
     s.r <<= s.a[0]
     s.t <<= U(4)(s.a[0]) + (s.a[0] > s.b)
-# -1 has 2 bits and gets another one for the precision, but the type of the result only has 2
+# The values and the result have different precisions, and -1 is all sign
 @case("select_wide_value", {"a": Number(length=2, signed=True, precision=1), "b": Number(length=4, signed=False, precision=1), "c": U(2)}, ("o", "p", "q", "r"))
 def _(s):
     unsigned = Number(length=2, signed=False, precision=1)
@@ -195,6 +195,14 @@ def _(s):
     s.p <<= unsigned(SelectOne(s.c > 1, s.a, default_port=-1)) | s.b
     s.q <<= unsigned(Select(s.c > 1, s.a, -1)) | s.b
     s.r <<= unsigned(Select(s.c, s.a, -1, s.a)) | s.b
+# These constants are the most negative values of their length: 1'sh1, 2'sh2, 4'sh8
+@case("negative_constants", {"a": S(3), "b": U(3), "c": logic}, ("o", "p", "q", "r", "t"))
+def _(s):
+    s.o <<= s.a + -1
+    s.p <<= s.b * -2
+    s.q <<= Select(s.c, -1, s.a) & -8
+    s.r <<= Select(s.c, -1, -2)
+    s.t <<= concat(s.b, -1 - s.a)
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):

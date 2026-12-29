@@ -61,7 +61,8 @@ class Number(NetTypeFactory):
             Returns the length (integer and fractional part combined) and signedness used for a range, if they are not specified
             """
             if min_val < 0: # In theory, we only need the sign bit if min and max straddle 0, but that would leave us with an unsigned representation for negative ranges.
-                return max(abs(max_val), abs(min_val + 1)).bit_length() + 1 + precision, True
+                # The largest negative number of a given length is one more than the largest positive one: -8...7
+                return max(max_val, -min_val - 1).bit_length() + 1 + precision, True
             # (0).bit_length() is 0, so let's patch that up
             return max(max_val.bit_length(), 1) + precision, False
 
