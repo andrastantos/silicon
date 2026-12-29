@@ -87,6 +87,14 @@ def _get_values_width(value_ports: Iterable[Junction], output_port: Junction) ->
     ), default=None)
 
 
+def _get_and_or_width(value_ports: Iterable[Junction], output_port: Junction) -> Optional[int]:
+    """
+    The same for an and-or select. That also contains a zero, which is as wide as 'output_port' (see _zero).
+    """
+    values_width = _get_values_width(value_ports, output_port)
+    return None if values_width is None else max(values_width, output_port.get_num_bits())
+
+
 def _zero(output_port: Junction) -> str:
     """The all-0 filler of an and-or select: it must be signed for a signed output, or it makes the whole expression unsigned"""
     return f"{output_port.get_net_type().length}'{'s' if _is_signed(output_port) else ''}b0"
@@ -288,6 +296,7 @@ class Select(Module):
             # We don't add the default expression, because that's not the right thing to do: we would have to guard it with an 'else' clause, but that doesn't really exist in a series of and-or gates
             #default_expression, _ = self.default_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
             #ret_val += default_expression
+            back_end_width = _get_and_or_width(value_ports.values(), output_port)
 
         return ret_val, final_precedence, back_end_width
 
@@ -483,15 +492,17 @@ class SelectOne(_SelectOneHot):
 
 
             for idx, output_port in enumerate(output_port_members):
-                expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port_members[idx], selector_to_value_member_map[idx], default_member_map[idx])
-                sub_block = InlineExpression(output_port, expression, precedence)
+                sub_block = InlineExpression(output_port, *self.generate_inline_expression(back_end, target_namespace, output_port_members[idx], selector_to_value_member_map[idx], default_member_map[idx]))
                 inline_block.add_member_inlines((sub_block, ))
             yield inline_block
         else:
             default_member = self.default_port if self.has_default() else None
             yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.output_port, self.selector_to_value_map, default_member))
 
-    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, selector_to_value_map: Dict[Junction, Junction], default_member: Optional[Junction]) -> Tuple[str, int]:
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, selector_to_value_map: Dict[Junction, Junction], default_member: Optional[Junction]) -> Tuple[str, int, Optional[int]]:
+        """
+        Returns the expression, its precedence and its width (None, if that's the one of 'output_port')
+        """
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         zero = _zero(output_port)
@@ -525,7 +536,8 @@ class SelectOne(_SelectOneHot):
             if is_enum(output_port.get_net_type()):
                 ret_val = f"{output_port.get_net_type().generate_type_ref(back_end)}'({ret_val})"
                 final_precedence = back_end.cast_precedence()
-        return ret_val, final_precedence
+        value_ports = tuple(selector_to_value_map.values()) + (() if default_member is None else (default_member, ))
+        return ret_val, final_precedence, _get_and_or_width(value_ports, output_port)
 
 class SelectFirst(_SelectOneHot):
     """

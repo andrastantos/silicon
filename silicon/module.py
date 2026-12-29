@@ -458,6 +458,8 @@ class Module(object):
             return False
         xnet = target_namespace._impl.netlist.get_xnet_for_junction(output_port)
         _, _, back_end_width, _ = back_end.get_net_state(xnet, target_namespace).rhs_expression
+        if back_end_width > output_port.length:
+            return False
         is_padded = back_end_width < output_port.length
         if not is_padded and max(input.length for input in inputs) != output_port.length:
             return False
