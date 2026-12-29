@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Dict, Sequence
+from typing import Callable, Dict, Sequence, Tuple
 
 import pytest
 
@@ -831,9 +831,8 @@ def make_vectors(inputs: Dict[str, type], count: int = 48) -> list:
         if t.precision != 0:
             scale = 1 << t.precision
             return [0, 1 / scale, t.min_sim_val / scale, t.max_sim_val / scale]
-        if t.min_val < 0:
-            return [0, -1, t.min_val, t.max_val]
-        return [0, 1, t.max_val, max(t.max_val - 1, 0)]
+        values = [0, -1, t.min_val, t.max_val] if t.min_val < 0 else [0, 1, t.max_val, t.max_val - 1]
+        return [min(max(value, t.min_val), t.max_val) for value in values]
     def random_value(t):
         if t.precision != 0:
             return rnd.randint(t.min_sim_val, t.max_sim_val) / (1 << t.precision)
@@ -956,6 +955,96 @@ def test_verilog_matches_simulation(name: str):
             if act[o] is None or (exp[o] & mask) != (act[o] & mask):
                 mismatches.append(f"{vector}: Silicon {o}={exp[o] & mask}, Verilog {o}={act[o]}")
     assert not mismatches, f"{len(mismatches)} of {len(vectors)} vectors differ (see {sv_file}):\n" + "\n".join(mismatches[:5])
+
+
+class RandomExpressions(object):
+    """
+    Creates expressions (as Python code) from inputs with random types. The same seed always gives the same ones.
+    """
+    def __init__(self, seed: int):
+        self.rnd = random.Random(seed)
+        self.inputs = {name: self.get_type() for name in "abc"}
+        self.inputs["n"] = U(2) # For shifts: with others, the results could get huge
+
+    def get_type(self) -> type:
+        kind = self.rnd.randrange(4)
+        if kind == 0:
+            return U(self.rnd.randint(1, 6))
+        if kind == 1:
+            return S(self.rnd.randint(1, 6))
+        limits = self.rnd.randint(-20, 20), self.rnd.randint(-20, 20)
+        if kind == 2:
+            limits = tuple(abs(limit) for limit in limits)
+        return Number(min_val=min(limits), max_val=max(limits))
+
+    def get_input(self) -> str:
+        return f"s.{self.rnd.choice('abc')}"
+
+    def get_operands(self, depth: int) -> Tuple[str, str]:
+        """
+        Returns two operands. One of them can be a constant, but not both: that would be calculated by Python.
+        """
+        operands = [self.get_expression(depth), self.get_expression(depth) if self.rnd.random() < 0.7 else str(self.rnd.randint(-9, 40))]
+        self.rnd.shuffle(operands)
+        return tuple(operands)
+
+    def get_expression(self, depth: int) -> str:
+        if depth == 0:
+            return self.get_input()
+        depth -= 1
+        kind = self.rnd.choices(
+            ("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select"),
+            (10, 3, 3, 2, 2, 1, 1, 1)
+        )[0]
+        if kind == "invert":
+            return f"{self.rnd.choice('~~~-')}({self.get_expression(depth)})"
+        if kind == "shift":
+            amount = self.rnd.choice(("s.n", "1", "(s.n >> 1)", "(s.n >> s.n)"))
+            return f"({self.get_expression(depth)} {self.rnd.choice(('>>', '<<'))} {amount})"
+        if kind == "cast":
+            return f"{self.rnd.choice('US')}({self.rnd.randint(1, 9)})({self.get_expression(depth)})"
+        if kind == "concat":
+            return f"concat({self.get_expression(depth)}, {self.get_expression(depth)})"
+        first, second = self.get_operands(depth)
+        if kind == "select":
+            return f"Select({self.get_input()} > 1, {first}, {second})"
+        operators = {"bitwise": ("&", "|", "^"), "arithmetic": ("+", "-", "*"), "compare": ("<", "<=", ">", ">=", "==", "!=")}
+        return f"({first} {self.rnd.choice(operators[kind])} {second})"
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_expressions(seed: int):
+    """
+    Compares random expressions. This is for the combinations that nobody thinks of. If it finds a difference, add the expression as a
+    case above, so that it stays covered if these ones change.
+    """
+    generator = RandomExpressions(seed)
+    inputs = generator.inputs
+    expressions = {f"o{idx}": generator.get_expression(1 + idx % 3) for idx in range(30)}
+    def body(self):
+        for output, expression in expressions.items():
+            port = getattr(self, output)
+            port <<= eval(expression, globals(), {"s": self})
+
+    name = f"random_expressions_{seed}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, tuple(expressions), body)
+    vectors = make_vectors(inputs)
+    expected, widths = simulate_silicon(dut, inputs, tuple(expressions), vectors, work_dir)
+    got, sv_file = simulate_verilog(dut, inputs, tuple(expressions), vectors, widths, work_dir)
+
+    assert len(got) == len(expected) == len(vectors)
+    differences = []
+    for output, expression in expressions.items():
+        mask = (1 << widths[output]) - 1
+        for vector, silicon_values, verilog_values in zip(vectors, expected, got):
+            assert silicon_values[output] is not None, f"{expression} is X for {vector}"
+            if silicon_values[output] & mask != verilog_values[output]:
+                differences.append(f"{output} = {expression}\n    {vector}: Silicon {silicon_values[output] & mask}, Verilog {verilog_values[output]}")
+                break
+    types = ", ".join(f"{name}: {net_type.__name__}" for name, net_type in inputs.items())
+    assert not differences, f"{len(differences)} expressions differ (see {sv_file}) with {types}:\n" + "\n".join(differences)
 
 
 @requires_iverilog
