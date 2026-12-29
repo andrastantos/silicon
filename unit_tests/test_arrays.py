@@ -313,6 +313,35 @@ def test_invalid_array_select(first, second, message):
     assert message in " ".join(str(error.value).split())
 
 
+class _StructOfInterface(Struct):
+    index = Unsigned(2)
+    req = _ArrReq
+
+class _StructOfInterfaces(Struct):
+    reqs = Array(_ArrReq, 2)
+
+@pytest.mark.parametrize("select", (
+    lambda sel, a, b: Select(sel, a, b),
+    lambda sel, a, b: SelectOne(sel, a, default_port=b),
+    lambda sel, a, b: SelectFirst(sel, a, default_port=b),
+), ids=("Select", "SelectOne", "SelectFirst"))
+@pytest.mark.parametrize("net_type", (_StructOfInterface, _StructOfInterfaces), ids=lambda net_type: net_type.__name__)
+def test_invalid_struct_select(net_type, select):
+    """The reversed members would be driven in the wrong direction"""
+    class top(Module):
+        a = Input(net_type)
+        b = Input(net_type)
+        sel = Input(logic)
+        out_port = Output(net_type)
+        def body(self):
+            self.out_port <<= select(self.sel, self.a, self.b)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "not supported on structs that contain interfaces with reversed members" in " ".join(str(error.value).split())
+
+
 def _assign_out_of_range(self): self.out_port[4] <<= self.in1
 def _assign_negative(self): self.out_port[-1] <<= self.in1
 def _assign_element_twice(self):

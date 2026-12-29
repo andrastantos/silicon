@@ -191,6 +191,14 @@ class Composite(NetType):
         else:
             assert False, f"Unknown context: {context}"
 
+def _has_reversed_members(net_type: NetTypeMeta) -> bool:
+    """
+    Returns True if any member of 'net_type' is reversed, including the members of its members
+    """
+    if not (is_net_type(net_type) and issubclass(net_type, Composite)):
+        return False
+    return any(reversed or _has_reversed_members(member) for member, reversed in net_type.get_members().values())
+
 def is_struct(thing: Any) -> bool:
     try:
         return issubclass(thing, Struct)
@@ -295,6 +303,8 @@ class Struct(Composite, support_reverse=False):
             for net_type in net_types[1:]:
                 if first_type is not net_type:
                     raise SyntaxErrorException("SELECT is only supported on structs of the same type")
+            if _has_reversed_members(first_type):
+                raise SyntaxErrorException("SELECT is not supported on structs that contain interfaces with reversed members")
             return first_type
         else:
             return super().result_type(net_types, operation) # Will raise an exception.
@@ -512,14 +522,6 @@ class Interface(Composite, support_reverse=True):
     def get_default_value(cls, back_end: 'BackEnd') -> str:
         raise SyntaxErrorException(f"Unconnected interfaces are not supported")
 
-
-def _has_reversed_members(net_type: NetTypeMeta) -> bool:
-    """
-    Returns True if any member of 'net_type' is reversed, including the members of its members
-    """
-    if not (is_net_type(net_type) and issubclass(net_type, Composite)):
-        return False
-    return any(reversed or _has_reversed_members(member) for member, reversed in net_type.get_members().values())
 
 class _ArrayType(Composite, support_reverse=False):
     Key = Number.Instance.Key
