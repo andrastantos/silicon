@@ -311,6 +311,50 @@ def test_shared_module_body_unconnected_input(port_type, connected):
     names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
     assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_2"]
 
+@pytest.mark.parametrize("second, shared", (
+    (Constant(Unsigned(2), 3), True),
+    (Constant(Unsigned(2), 2), False),
+    (Constant(Unsigned(4), 3), False),
+    (Constant(Unsigned(2), None), False),
+))
+def test_shared_module_body_constants(second, shared):
+    """
+    Constants are the same if both their types and their values are
+    """
+    class Leaf(Module):
+        in1 = Input(Unsigned(4))
+        out1 = Output(Unsigned(4))
+
+        def construct(self):
+            self._constants = []
+
+        def body(self):
+            self.out1 <<= self.in1 ^ self._constants[0]
+
+    class top(Module):
+        a = Input(Unsigned(4))
+        x = Output(Unsigned(4))
+        y = Output(Unsigned(4))
+
+        def body(self):
+            self.first = Leaf()
+            self.first._constants.append(Constant(Unsigned(2), 3))
+            self.second = Leaf()
+            self.second._constants.append(second)
+            self.x <<= self.first(self.a)
+            self.y <<= self.second(self.a)
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    assert (netlist.get_module_class_name(inst.first) == netlist.get_module_class_name(inst.second)) == shared
+
+def test_constant_equality():
+    constant = Constant(Unsigned(2), 1)
+    assert constant == Constant(Unsigned(2), 1)
+    assert hash(constant) == hash(Constant(Unsigned(2), 1))
+    for other in (Constant(Unsigned(2), 2), Constant(Unsigned(3), 1), Constant(Unsigned(2), True), Constant(Unsigned(2), None), 1, None):
+        assert constant != other
+
 @pytest.mark.parametrize("second_name", ["attribute", "variable", "loop variable"])
 def test_instance_with_two_names(second_name):
     """

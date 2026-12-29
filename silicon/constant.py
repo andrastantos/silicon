@@ -16,6 +16,16 @@ class Constant(object):
         self.value = value
     def __str__(self):
         return str(self.value)
+    def __eq__(self, other: Any) -> bool:
+        """
+        Two constants are only the same if their types are too. Among others, this decides if two instances can share a module.
+        """
+        if not isinstance(other, Constant):
+            return NotImplemented
+        # '==' for net types is not a comparison during elaboration. The value can be equal to one of another type, such as 1 and True.
+        return self.net_type is other.net_type and type(self.value) is type(other.value) and self.value == other.value
+    def __hash__(self) -> int:
+        return hash(id(self.net_type)) # The value might not be hashable
 
 class ConstantModule(GenericModule):
     def construct(self, constant: Constant) -> None:

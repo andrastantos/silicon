@@ -180,7 +180,7 @@ module ForwardBuf_5 (
 
 	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
 
-	ForwardBufLogic_5 fsm (
+	ForwardBufLogic fsm (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.input_valid(input_port_valid),
@@ -217,7 +217,7 @@ module ForwardBuf_4 (
 
 	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
 
-	ForwardBufLogic_4 fsm (
+	ForwardBufLogic fsm (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.input_valid(input_port_valid),
@@ -254,7 +254,7 @@ module ForwardBuf_3 (
 
 	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
 
-	ForwardBufLogic_3 fsm (
+	ForwardBufLogic fsm (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.input_valid(input_port_valid),
@@ -291,7 +291,7 @@ module ForwardBuf_2 (
 
 	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
 
-	ForwardBufLogic_2 fsm (
+	ForwardBufLogic fsm (
 		.clock_port(clock_port),
 		.reset_port(reset_port),
 		.input_valid(input_port_valid),
@@ -340,102 +340,6 @@ module ForwardBuf (
 	);
 
 	assign output_port_data = buf_data_data;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBufLogic_5
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBufLogic_5 (
-	input logic clock_port,
-	input logic reset_port,
-	input logic input_valid,
-	output logic input_ready,
-	output logic output_valid,
-	input logic output_ready,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic buf_valid;
-
-	assign out_reg_en = input_valid & input_ready;
-	always_ff @(posedge clock_port) buf_valid <= reset_port ? 1'h0 : clear ? 1'h0 : (input_valid & input_ready) ? 1'h1 : (output_ready & buf_valid) ? 1'h0 : buf_valid;
-	assign input_ready =  ~ buf_valid | output_ready;
-
-	assign output_valid = buf_valid;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBufLogic_4
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBufLogic_4 (
-	input logic clock_port,
-	input logic reset_port,
-	input logic input_valid,
-	output logic input_ready,
-	output logic output_valid,
-	input logic output_ready,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic buf_valid;
-
-	assign out_reg_en = input_valid & input_ready;
-	always_ff @(posedge clock_port) buf_valid <= reset_port ? 1'h0 : clear ? 1'h0 : (input_valid & input_ready) ? 1'h1 : (output_ready & buf_valid) ? 1'h0 : buf_valid;
-	assign input_ready =  ~ buf_valid | output_ready;
-
-	assign output_valid = buf_valid;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBufLogic_3
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBufLogic_3 (
-	input logic clock_port,
-	input logic reset_port,
-	input logic input_valid,
-	output logic input_ready,
-	output logic output_valid,
-	input logic output_ready,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic buf_valid;
-
-	assign out_reg_en = input_valid & input_ready;
-	always_ff @(posedge clock_port) buf_valid <= reset_port ? 1'h0 : clear ? 1'h0 : (input_valid & input_ready) ? 1'h1 : (output_ready & buf_valid) ? 1'h0 : buf_valid;
-	assign input_ready =  ~ buf_valid | output_ready;
-
-	assign output_valid = buf_valid;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBufLogic_2
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBufLogic_2 (
-	input logic clock_port,
-	input logic reset_port,
-	input logic input_valid,
-	output logic input_ready,
-	output logic output_valid,
-	input logic output_ready,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic buf_valid;
-
-	assign out_reg_en = input_valid & input_ready;
-	always_ff @(posedge clock_port) buf_valid <= reset_port ? 1'h0 : clear ? 1'h0 : (input_valid & input_ready) ? 1'h1 : (output_ready & buf_valid) ? 1'h0 : buf_valid;
-	assign input_ready =  ~ buf_valid | output_ready;
-
-	assign output_valid = buf_valid;
 endmodule
 
 

@@ -103,7 +103,7 @@ module CdcFifo (
 		.output_reset_port(input_reset_port)
 	);
 
-	CdcCounter_2 push_counter (
+	CdcCounter push_counter (
 		.increment(push),
 		.input_count(push_counter_input_count),
 		.next_input_count(next_push_count),
@@ -161,44 +161,6 @@ module Memory (
 
 	assign {port2_data_out_data} = real_mem_port2_data_out;
 
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// CdcCounter_2
-////////////////////////////////////////////////////////////////////////////////
-module CdcCounter_2 (
-	input logic increment,
-	output logic [4:0] input_count,
-	output logic [4:0] next_input_count,
-	output logic [4:0] output_count,
-	input logic input_clock_port,
-	input logic input_reset_port,
-	input logic output_clock_port,
-	input logic output_reset_port
-);
-
-	logic [5:0] u_output_port;
-	logic [4:0] next_count;
-	logic [4:0] count;
-	logic [4:0] input_gray;
-	logic [4:0] output_gray;
-
-	assign next_count = increment ? u_output_port[4:0] : count;
-	always_ff @(posedge input_clock_port) count <= input_reset_port ? 5'h0 : next_count;
-	always_ff @(posedge input_clock_port) input_gray <= input_reset_port ? 5'h0 : next_count ^ {next_count >> 1'h1};
-	assign output_count = {output_gray[4], output_gray[4] ^ output_gray[3], output_gray[4] ^ output_gray[3] ^ output_gray[2], output_gray[4] ^ output_gray[3] ^ output_gray[2] ^ output_gray[1], output_gray[4] ^ output_gray[3] ^ output_gray[2] ^ output_gray[1] ^ output_gray[0]};
-
-	CdcReg sync (
-		.input_port(input_gray),
-		.output_port(output_gray),
-		.clock_port(output_clock_port),
-		.reset_port(output_reset_port)
-	);
-
-	assign u_output_port = count + 1'h1 + 6'b0;
-	assign next_input_count = next_count;
-	assign input_count = count;
 endmodule
 
 
