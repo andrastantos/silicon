@@ -113,7 +113,7 @@ def test_chain_with_feedback():
                 yield 5
                 results.append(tuple(int(value.sim_value) for value in (self.q.x, self.q.w, self.r.x, self.r.w)))
     netlist, _ = _elaborate(Top)
-    netlist.simulate("/dev/null")
+    netlist.simulate(os.devnull)
     assert results == [(i + 1, 0, i + 1, 100 + i) for i in range(5)]
 
 def test_untyped_wire_loop():

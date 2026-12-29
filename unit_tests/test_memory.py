@@ -905,7 +905,7 @@ def test_basic_memory_wakes(capsys):
     assert top.values == [42, 42, 44, 44, None, None]
 
 
-def _shared_clock_memory_rtl(separate_clocks: bool) -> str:
+def _shared_clock_memory_rtl(separate_clocks: bool, init_content: Optional[str] = None) -> str:
     """
     Generates a simple dual-port memory (read port 'rd', write port 'wr', both with registered inputs)
     and returns the SystemVerilog of the Memory module. The two port clocks come either from two
@@ -926,7 +926,7 @@ def _shared_clock_memory_rtl(separate_clocks: bool) -> str:
             config = MemoryConfig((
                 MemoryPortConfig(addr_type=Unsigned(4), data_type=Unsigned(8), registered_input=True, registered_output=False, prefix="rd"),
                 MemoryPortConfig(addr_type=Unsigned(4), data_type=Unsigned(8), registered_input=True, registered_output=False, prefix="wr"),
-            ))
+            ), init_content=init_content)
             mem = Memory(config)
             mem.rd_clk <<= self.clk_a
             mem.wr_clk <<= self.clk_b if separate_clocks else self.clk_a
@@ -943,6 +943,13 @@ def _shared_clock_memory_rtl(separate_clocks: bool) -> str:
     match = re.search(r"^module Memory.*?^endmodule", str(rtl), re.MULTILINE | re.DOTALL)
     assert match is not None, "no Memory module in the generated RTL"
     return match.group(0)
+
+
+def test_readmemh_filename():
+    rtl = _shared_clock_memory_rtl(separate_clocks=False, init_content=r'C:\test\new folder\rom.hex')
+    assert r'$readmemh("C:\\test\\new folder\\rom.hex", mem);' in rtl
+    rtl = _shared_clock_memory_rtl(separate_clocks=True, init_content='rom "v2".hex')
+    assert r'$readmemh("rom \"v2\".hex", mem);' in rtl
 
 
 def _assert_each_port_clocked_by_own_clock(memory_rtl: str):
