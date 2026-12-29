@@ -61,10 +61,14 @@ module CdcFifo (
 	logic [7:0] input_data_data;
 	logic push;
 	logic pop;
+	logic next_full;
+	logic next_empty;
 	logic full;
 	logic empty;
 	logic signed [5:0] u13_output_port;
+	logic next_almost_full;
 	logic signed [5:0] u18_output_port;
+	logic next_almost_empty;
 	logic [4:0] next_pop_count;
 	logic [4:0] pop_counter_input_count;
 	logic [4:0] pop_count_seen;
@@ -77,11 +81,15 @@ module CdcFifo (
 	assign output_port_valid =  ~ empty;
 	assign push =  ~ full & input_port_valid;
 	assign pop =  ~ empty & output_port_ready;
-	always_ff @(posedge input_clock_port) full <= input_reset_port ? 1'h0 : next_push_count == (pop_count_seen ^ 5'h10);
-	always @(posedge output_clock_port) empty <= output_reset_port ? 1'h1 : next_pop_count == push_count_seen;
+	assign next_full = next_push_count == (pop_count_seen ^ 5'h10);
+	always_ff @(posedge input_clock_port) full <= input_reset_port ? 1'h0 : next_full;
+	assign next_empty = next_pop_count == push_count_seen;
+	always @(posedge output_clock_port) empty <= output_reset_port ? 1'h1 : next_empty;
 	initial empty <= 1'h1;
-	always_ff @(posedge input_clock_port) almost_full <= input_reset_port ? 1'h0 : u13_output_port[4:0] >= 4'he;
-	always @(posedge output_clock_port) almost_empty <= output_reset_port ? 1'h1 : u18_output_port[4:0] <= 1'h1;
+	assign next_almost_full = u13_output_port[4:0] >= 4'he;
+	always_ff @(posedge input_clock_port) almost_full <= input_reset_port ? 1'h0 : next_almost_full;
+	assign next_almost_empty = u18_output_port[4:0] <= 1'h1;
+	always @(posedge output_clock_port) almost_empty <= output_reset_port ? 1'h1 : next_almost_empty;
 	initial almost_empty <= 1'h1;
 
 	CdcCounter pop_counter (

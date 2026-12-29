@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Tuple
 from enum import Enum
 from .module import Module, GenericModule
 from .rv_interface import ReadyValid
@@ -10,7 +10,7 @@ from .number import Number, Unsigned, logic
 from .utils import increment, is_power_of_two
 from .memory import MemoryPortConfig, MemoryConfig, Memory
 from .fsm import FSM
-from .cdc import CdcCounter
+from .cdc import CdcCounter, CdcReg
 from .net_type import NetType
 
 class ForwardBufLogic(Module):
@@ -408,6 +408,13 @@ class CdcFifo(GenericModule):
     - almost_empty (in the domain of the output) is 1 if there are at most that many items in the FIFO.
     Because of the delay, both can stay 1 for a few cycles too long, but they are never 0 when they should be 1.
 
+    'clear' is optional, and belongs to the domain of the output. No item that got into the FIFO before it comes out afterwards. As with
+    Fifo, 'valid' is 0 from the next cycle on, but the input side only learns about it later:
+    - Items that arrive in the first few cycles after 'clear' are dropped as well.
+    - Then, the 'ready' of the input is 0 for a few cycles, while both sides start over. How long this takes doesn't depend on the depth.
+    - almost_full and almost_empty are 1 during that time.
+    'clear' can be active at any time and for any number of cycles, even if the last one is still in progress.
+
     Both sides have to be in reset at the same time, for at least two cycles of both clocks. The order they leave it doesn't matter.
 
     Both clocks and both resets have to be connected. None of them has a default, as connecting both sides to the same clock by accident
@@ -422,6 +429,7 @@ class CdcFifo(GenericModule):
     input_reset_port = RstPort(auto_port_names=("input_rst", "input_rst_port", "input_reset", "input_reset_port"), optional=False)
     output_clock_port = ClkPort(auto_port_names=("output_clk", "output_clk_port", "output_clock", "output_clock_port"))
     output_reset_port = RstPort(auto_port_names=("output_rst", "output_rst_port", "output_reset", "output_reset_port"), optional=False)
+    clear = Input(logic, can_be_deleted=True)
 
     def construct(self, depth: int, *, almost_full: Optional[int] = None, almost_empty: Optional[int] = None, sync_stages: int = 2):
         # The other side can move by several items at once, so counting the changes for the flags wouldn't work
@@ -450,13 +458,11 @@ class CdcFifo(GenericModule):
         self.push_counter = CdcCounter(addr_bits + 1, stages=self.sync_stages)
         self.push_counter.increment <<= push
         self.push_counter.input_clock_port <<= self.input_clock_port
-        self.push_counter.input_reset_port <<= self.input_reset_port
         self.push_counter.output_clock_port <<= self.output_clock_port
         self.push_counter.output_reset_port <<= self.output_reset_port
         self.pop_counter = CdcCounter(addr_bits + 1, stages=self.sync_stages)
         self.pop_counter.increment <<= pop
         self.pop_counter.input_clock_port <<= self.output_clock_port
-        self.pop_counter.input_reset_port <<= self.output_reset_port
         self.pop_counter.output_clock_port <<= self.input_clock_port
         self.pop_counter.output_reset_port <<= self.input_reset_port
 
@@ -465,14 +471,31 @@ class CdcFifo(GenericModule):
         pop_count_seen = self.pop_counter.output_count # In the input domain
         push_count_seen = self.push_counter.output_count # In the output domain
 
-        full <<= Reg(next_push_count == (pop_count_seen ^ self.depth), **input_ports)
-        empty <<= Reg(next_pop_count == push_count_seen, reset_value_port=1, **output_ports)
+        next_full = next_push_count == (pop_count_seen ^ self.depth)
+        next_empty = next_pop_count == push_count_seen
+        if self.clear.has_driver():
+            input_clearing, output_clearing = self._create_clear(input_ports, output_ports)
+            next_full = next_full | input_clearing
+            next_empty = next_empty | output_clearing
+        else:
+            input_clearing = output_clearing = None
+            self.push_counter.input_reset_port <<= self.input_reset_port
+            self.pop_counter.input_reset_port <<= self.output_reset_port
+
+        full <<= Reg(next_full, **input_ports)
+        empty <<= Reg(next_empty, reset_value_port=1, **output_ports)
         if self.almost_full_threshold is not None:
             next_input_items = (next_push_count - pop_count_seen)[addr_bits:0]
-            self.almost_full <<= Reg(next_input_items >= self.depth - self.almost_full_threshold, **input_ports)
+            next_almost_full = next_input_items >= self.depth - self.almost_full_threshold
+            if input_clearing is not None:
+                next_almost_full = next_almost_full | input_clearing
+            self.almost_full <<= Reg(next_almost_full, **input_ports)
         if self.almost_empty_threshold is not None:
             next_output_items = (push_count_seen - next_pop_count)[addr_bits:0]
-            self.almost_empty <<= Reg(next_output_items <= self.almost_empty_threshold, reset_value_port=1, **output_ports)
+            next_almost_empty = next_output_items <= self.almost_empty_threshold
+            if output_clearing is not None:
+                next_almost_empty = next_almost_empty | output_clearing
+            self.almost_empty <<= Reg(next_almost_empty, reset_value_port=1, **output_ports)
 
         # There's no need for a bypass: an item is in the memory long before the output side learns about it
         addr_type = Unsigned(addr_bits)
@@ -489,6 +512,47 @@ class CdcFifo(GenericModule):
         output_data = Wire(data_type)
         output_data <<= buffer_mem.port2_data_out
         self.output_port.set_data_members(output_data)
+
+    def _create_clear(self, input_ports: Dict[str, Junction], output_ports: Dict[str, Junction]) -> Tuple[Junction, Junction]:
+        """
+        Resets both counters with a handshake. Resetting a counter changes several bits of its count at once, so the other side must not
+        look at it until all of them have arrived:
+
+        1. The output side stops and sends a request.
+        2. The input side stops, resets push_counter and acknowledges the request.
+        3. The output side resets pop_counter. It withdraws the request a cycle later, so that the count is there first.
+        4. The input side starts again from an empty FIFO, and withdraws the acknowledge.
+        5. The output side starts again. The count it gets has been changing by one at a time since step 4.
+
+        Returns if the input and the output side has to be stopped in the next cycle.
+        """
+        clear_request = Wire(logic)
+        clear_pending = Wire(logic)
+
+        self.clear_request_sync = CdcReg(stages=self.sync_stages)
+        self.clear_request_sync.input_port <<= clear_request
+        self.clear_request_sync.clock_port <<= self.input_clock_port
+        self.clear_request_sync.reset_port <<= self.input_reset_port
+        request_seen = self.clear_request_sync.output_port
+        clear_acknowledge = Reg(request_seen, **input_ports)
+        self.push_counter.input_reset_port <<= self.input_reset_port | request_seen
+
+        self.clear_acknowledge_sync = CdcReg(stages=self.sync_stages)
+        self.clear_acknowledge_sync.input_port <<= clear_acknowledge
+        self.clear_acknowledge_sync.clock_port <<= self.output_clock_port
+        self.clear_acknowledge_sync.reset_port <<= self.output_reset_port
+        acknowledge_seen = self.clear_acknowledge_sync.output_port
+        self.pop_counter.input_reset_port <<= self.output_reset_port | acknowledge_seen
+        pop_counter_cleared = Reg(acknowledge_seen, **output_ports)
+
+        # While there's a request, the input side can't have started again, so another clear has nothing more to do. After that, it could
+        # have new items already, so another clear has to wait for the end of this one and then start over.
+        want_clear = self.clear | clear_pending
+        idle = ~clear_request & ~acknowledge_seen
+        clear_request <<= Reg(Select(clear_request, want_clear & idle, ~pop_counter_cleared), **output_ports)
+        clear_pending <<= Reg(want_clear & ~clear_request & acknowledge_seen, **output_ports)
+
+        return request_seen, want_clear | clear_request | acknowledge_seen
 
 """
 TODO:

@@ -1149,13 +1149,16 @@ def test_fifo_flags(depth: int, fifo_class, flag_logic):
 
 @requires_iverilog
 @pytest.mark.parametrize("depth, sync_stages", ((2, 2), (8, 2), (16, 3)))
-def test_cdc_fifo(depth: int, sync_stages: int):
+@pytest.mark.parametrize("has_clear", (False, True))
+def test_cdc_fifo(depth: int, sync_stages: int, has_clear: bool):
     def body(s):
         fifo = CdcFifo(depth, almost_full=1, almost_empty=1, sync_stages=sync_stages)
         fifo.input_clock_port <<= s.clk_a
         fifo.input_reset_port <<= s.rst
         fifo.output_clock_port <<= s.clk_b
         fifo.output_reset_port <<= s.rst
+        if has_clear:
+            fifo.clear <<= s.clear
         s.fifo_in = Wire(FifoData)
         s.fifo_out = Wire(FifoData)
         s.fifo_in.valid <<= s.valid
@@ -1169,7 +1172,7 @@ def test_cdc_fifo(depth: int, sync_stages: int):
         s.almost_full <<= fifo.almost_full
         s.almost_empty <<= fifo.almost_empty
 
-    inputs = {"clk_a": logic, "clk_b": logic, "rst": logic, "valid": logic, "data": U(8), "ready": logic}
+    inputs = {"clk_a": logic, "clk_b": logic, "rst": logic, "valid": logic, "data": U(8), "ready": logic, "clear": logic}
     outputs = ("in_ready", "out_valid", "out_data", "almost_full", "almost_empty")
     rnd = random.Random(depth)
     values = {name: 0 for name in inputs}
@@ -1182,9 +1185,9 @@ def test_cdc_fifo(depth: int, sync_stages: int):
         vectors.append(dict(values))
         if idx >= 12:
             valid_chance, ready_chance = ((0.9, 0.2), (0.2, 0.9))[(idx // 200) % 2]
-            values.update({"rst": 0, "valid": int(rnd.random() < valid_chance), "data": idx % 256, "ready": int(rnd.random() < ready_chance)})
+            values.update({"rst": 0, "valid": int(rnd.random() < valid_chance), "data": idx % 256, "ready": int(rnd.random() < ready_chance), "clear": int(rnd.random() < 0.01)})
             vectors.append(dict(values))
-    name = f"cdc_fifo_{depth}_{sync_stages}"
+    name = f"cdc_fifo_{depth}_{sync_stages}_{has_clear}"
     work_dir = OUTPUT_DIR / name
     work_dir.mkdir(parents=True, exist_ok=True)
     dut = make_dut(name, inputs, outputs, body)

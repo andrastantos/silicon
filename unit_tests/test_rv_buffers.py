@@ -656,6 +656,262 @@ def test_cdc_fifo_missing_connection(missing: str):
     message = " ".join(str(error.value).split())
     assert "Can't auto-connect port" in message and missing in message
 
+class _CdcData(ReadyValid):
+    data = Unsigned(16)
+
+class _CdcFifoClearTop(Module):
+    """
+    Base class for testing the clear of CdcFifo. The data is wide enough to give a different number to each item.
+    """
+    clk_a = Input(logic)
+    rst_a = Input(logic)
+    clk_b = Input(logic)
+    rst_b = Input(logic)
+    i = Input(_CdcData)
+    o = Output(_CdcData)
+    clear = Input(logic)
+
+    def create_fifo(self) -> Module: raise NotImplementedError
+
+    def body(self):
+        self.dut = self.create_fifo()
+        self.dut.input_port <<= self.i
+        self.dut.input_clock_port <<= self.clk_a
+        self.dut.input_reset_port <<= self.rst_a
+        self.dut.output_clock_port <<= self.clk_b
+        self.dut.output_reset_port <<= self.rst_b
+        self.dut.clear <<= self.clear
+        self.o <<= self.dut.output_port
+
+def test_cdc_fifo_clear():
+    class top(_CdcFifoClearTop):
+        almost_full = Output(logic)
+        almost_empty = Output(logic)
+        def create_fifo(self):
+            return CdcFifo(8, almost_full=2, almost_empty=1)
+        def body(self):
+            super().body()
+            self.almost_full <<= self.dut.almost_full
+            self.almost_empty <<= self.dut.almost_empty
+    test.rtl_generation(top, inspect.currentframe().f_code.co_name)
+
+def _create_skewed_cdc_reg(period_a: int, period_b: int, jitter: int) -> type:
+    """
+    Creates a replacement for CdcReg, where each bit arrives with its own random delay of almost a cycle of the source clock.
+    """
+    class SkewedCdcReg(GenericModule):
+        input_port = Input()
+        output_port = Output()
+        clock_port = ClkPort()
+        reset_port = RstPort()
+
+        def construct(self, stages: int):
+            self.stages = stages
+
+        def body(self):
+            self.output_port.set_net_type(self.input_port.get_net_type())
+
+        def simulate(self, simulator) -> TSimEvent:
+            rnd = Random(self.input_port.get_net_type().length)
+            values = [0] * self.stages
+            current = arrived = 0
+            arrivals = [] # Time, bit
+            last_edge = None
+            max_delay = 0
+            self.output_port <<= 0
+            while True:
+                yield (self.input_port, self.clock_port)
+                value = self.input_port.sim_value or 0
+                for bit in range(value.bit_length() + current.bit_length()):
+                    if (value ^ current) >> bit & 1:
+                        arrivals.append((simulator.now + rnd.choice((0, rnd.random(), 1)) * max_delay, bit))
+                current = value
+                if self.clock_port.get_sim_edge() == EdgeType.Positive:
+                    if last_edge is not None:
+                        # The source clock is the one that's not ours. If we can't tell, take the shorter one.
+                        period = simulator.now - last_edge
+                        max_delay = min(other for own, other in ((period_a, period_b), (period_b, period_a)) if abs(period - own) <= jitter) - jitter - 1
+                    last_edge = simulator.now
+                    for _, bit in filter(lambda arrival: arrival[0] < simulator.now, arrivals):
+                        arrived ^= 1 << bit
+                    arrivals = [arrival for arrival in arrivals if arrival[0] >= simulator.now]
+                    values = [0] * self.stages if self.reset_port.sim_value else [arrived] + values[:-1]
+                    self.output_port <<= values[-1]
+    return SkewedCdcReg
+
+@pytest.mark.parametrize("skewed", (False, True))
+@pytest.mark.parametrize("depth, sync_stages, almost_full, almost_empty", ((2, 2, 1, 1), (4, 3, 0, 0), (8, 2, 2, 1), (16, 2, 3, 4)))
+@pytest.mark.parametrize("period_a, period_b", ((100, 100), (100, 110), (110, 100), (100, 370), (370, 100)))
+def test_cdc_fifo_clear_sim(period_a: int, period_b: int, depth: int, sync_stages: int, almost_full: int, almost_empty: int, skewed: bool, monkeypatch):
+    """
+    The data is the number of the item. This way we can tell for each one if it's allowed to come out.
+    """
+    jitter = 12
+    if skewed:
+        import silicon.cdc, silicon.rv_buffers
+        for module in (silicon.cdc, silicon.rv_buffers):
+            monkeypatch.setattr(module, "CdcReg", _create_skewed_cdc_reg(period_a, period_b, jitter))
+    max_items = 0
+    clear_count = 0
+    clears_in_progress = 0
+    items_after_clear = 0
+
+    class top(_CdcFifoClearTop):
+        def create_fifo(self):
+            return CdcFifo(depth, almost_full=almost_full, almost_empty=almost_empty, sync_stages=sync_stages)
+
+        def simulate(self) -> TSimEvent:
+            nonlocal max_items, clear_count, clears_in_progress, items_after_clear
+            rnd = Random(depth)
+            now = 0
+            next_edge = {"a": 100, "b": 102}
+            clocks = {"a": self.clk_a, "b": self.clk_b}
+            resets = {"a": self.rst_a, "b": self.rst_b}
+            periods = {"a": period_a, "b": period_b}
+            for port in (self.clk_a, self.clk_b, self.i.valid, self.i.data, self.o.ready, self.clear):
+                port <<= 0
+            for reset in resets.values():
+                reset <<= 1
+            accepted = 0 # The number of the next item
+            popped = 0 # The last item that came out + 1
+            restart = 0 # The first item after the input side started again
+            barrier = 0 # Nothing before this one is allowed to come out
+            expected = 0 # The next item to come out, None after a clear
+            valid = ready = clear = 0
+            in_reset = {"a": 3, "b": 3}
+            both_in_reset = {"a": 0, "b": 0}
+            after_clear = False
+            for step in range(6000):
+                clock = min(next_edge, key=next_edge.get)
+                yield next_edge[clock] - now
+                was_ready, was_valid, was_data = self.i.ready.sim_value, self.o.valid.sim_value, self.o.data.sim_value
+                stopping = self.dut.clear_request_sync.output_port.sim_value
+                in_progress = self.dut.clear_request_sync.input_port.sim_value or self.dut.clear_acknowledge_sync.output_port.sim_value
+                clk = clocks[clock]
+                clk <<= 1
+                yield 1
+                clk <<= 0
+                now = next_edge[clock] + 1
+                next_edge[clock] += (periods[clock] + rnd.randint(2 - jitter, jitter - 2)) // 4 * 4
+
+                draining = step % 2000 >= 1700
+                phase = (step // 300) % 3 # Fills up with hardly any clears, then more and more of them
+                if clock == "a":
+                    if not in_reset["a"]:
+                        if valid and was_ready:
+                            accepted += 1
+                        if stopping:
+                            restart = accepted
+                            assert self.i.ready.sim_value == 0
+                            assert self.dut.almost_full.sim_value == 1
+                    valid = int(not draining and rnd.random() < (0.95, 0.3, 1)[phase])
+                    self.i.valid <<= valid
+                    self.i.data <<= accepted
+                else:
+                    if not in_reset["b"]:
+                        if ready and was_valid:
+                            if expected is None:
+                                # Everything that arrived since the input side started again has to come out
+                                expected = restart
+                                items_after_clear += 1
+                            assert was_data == expected
+                            assert was_data >= barrier
+                            expected += 1
+                            popped = expected
+                        if clear:
+                            barrier = accepted
+                            expected = None
+                            clear_count += 1
+                            clears_in_progress += bool(in_progress)
+                            assert self.o.valid.sim_value == 0
+                    ready = int(draining or rnd.random() < (0.1, 0.9, 1)[phase])
+                    clear = int(not draining and rnd.random() < (0.7 if clear else (0.003, 0.05, 0.1)[phase]))
+                    self.o.ready <<= ready
+                    self.clear <<= clear
+
+                # Both sides go into reset at the same time sometimes, whatever they are doing, and leave it in a random order
+                if step % 2000 == 1200:
+                    in_reset = {"a": rnd.randint(3, 8), "b": rnd.randint(3, 8)}
+                    both_in_reset = {"a": 0, "b": 0}
+                elif in_reset[clock]:
+                    both_in_reset[clock] += 1
+                    if min(both_in_reset.values()) >= 2:
+                        in_reset[clock] = max(in_reset[clock] - 1, 0)
+                for name, reset in resets.items():
+                    reset <<= in_reset[name] > 0
+                if in_reset["a"]:
+                    valid = 0
+                    self.i.valid <<= 0
+                if in_reset["b"]:
+                    ready = clear = 0
+                    self.o.ready <<= 0
+                    self.clear <<= 0
+                if min(both_in_reset.values()) < 2:
+                    # Everything gets lost
+                    restart = popped = barrier = expected = accepted
+                    continue
+
+                # Whatever the delays are, these must always be true
+                item_count = accepted - max(restart, popped)
+                max_items = max(max_items, item_count)
+                assert item_count <= depth
+                assert self.dut.almost_full.sim_value or depth - item_count > almost_full
+                if expected is None and clear_count and self.o.valid.sim_value == 0:
+                    assert self.dut.almost_empty.sim_value
+                assert self.dut.almost_empty.sim_value or accepted - (restart if expected is None else expected) > almost_empty
+                if step % 2000 == 1999:
+                    # Everything had enough time to get out
+                    assert self.i.ready.sim_value == 1 and self.o.valid.sim_value == 0
+                    assert popped == accepted or (expected is None and restart == accepted)
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert max_items == depth
+    assert clear_count > 40 and clears_in_progress > 10 and items_after_clear > 10
+
+@pytest.mark.parametrize("sync_stages", (2, 3))
+def test_cdc_fifo_clear_time(sync_stages: int):
+    """
+    The time it takes to clear a full FIFO doesn't depend on its depth
+    """
+    def measure(depth: int) -> Tuple[int, int]:
+        ready_low = []
+        valid_low = []
+        class top(_CdcFifoClearTop):
+            def create_fifo(self):
+                return CdcFifo(depth, sync_stages=sync_stages)
+            def simulate(self) -> TSimEvent:
+                for port, value in ((self.clk_a, 0), (self.clk_b, 0), (self.rst_a, 1), (self.rst_b, 1), (self.i.valid, 1), (self.i.data, 0), (self.o.ready, 0), (self.clear, 0)):
+                    port <<= value
+                for cycle in range(depth + 100):
+                    if cycle == 4:
+                        self.rst_a <<= 0
+                        self.rst_b <<= 0
+                    clear_cycle = cycle - depth - 30
+                    if clear_cycle == 0:
+                        assert self.i.ready.sim_value == 0 and self.o.valid.sim_value == 1
+                    self.clear <<= clear_cycle == 0
+                    yield 5
+                    self.clk_a <<= 1
+                    yield 1
+                    self.clk_b <<= 1
+                    yield 4
+                    self.clk_a <<= 0
+                    self.clk_b <<= 0
+                    if clear_cycle >= 0:
+                        ready_low.append(self.i.ready.sim_value == 0)
+                        valid_low.append(self.o.valid.sim_value == 0)
+        with Netlist().elaborate() as netlist:
+            top()
+        netlist.simulate(False)
+        return ready_low.index(False), valid_low.index(False)
+    times = measure(16)
+    assert times == measure(128)
+    # Three trips to the other side until 'ready' is back, one more for the first item
+    assert times[0] <= 3 * (sync_stages + 1) + 2
+    assert times[1] <= 4 * (sync_stages + 1) + 3
+
 def test_fifo(mode: str = "rtl"):
     class top(Module):
         in1 = Input(RvData)
