@@ -47,7 +47,7 @@ class EnumNet(Number):
 
         @classmethod
         def get_type_name(cls) -> str:
-            # The base_types' name is unique and a much better name to be used in RTL then our own, which has 'EnumType' pre-pended to it.
+            # The back-end disambiguates local enums with the same name during RTL generation.
             return cls.base_type.__name__
 
         @classmethod
@@ -56,9 +56,9 @@ class EnumNet(Number):
             if back_end.support_enum:
                 base_type = super().generate_type_ref(back_end)
                 const_val_method = super().generate_const_val
-                values = ",\n".join(f"{cls.get_type_name()}__{e.name}={const_val_method(e.value, back_end)}" for e in cls.base_type)
+                values = ",\n".join(f"{cls.generate_const_val(e, back_end)}={const_val_method(e.value, back_end)}" for e in cls.base_type)
                 with back_end.indent_block():
-                    return f"typedef enum {base_type} {{\n{back_end.indent(values)}\n}} {cls.get_type_name()};"
+                    return f"typedef enum {base_type} {{\n{back_end.indent(values)}\n}} {cls.generate_type_ref(back_end)};"
             else:
                 ret_val = ""
                 for e in cls.base_type:
@@ -69,7 +69,7 @@ class EnumNet(Number):
         def generate_type_ref(cls, back_end: 'BackEnd') -> str:
             assert back_end.language == "SystemVerilog"
             if back_end.support_enum:
-                return cls.get_type_name()
+                return back_end.get_enum_name(cls)
             else:
                 return super().generate_type_ref(back_end)
 
@@ -78,10 +78,8 @@ class EnumNet(Number):
         @classmethod
         def generate_const_val(cls, value: Optional[Enum], back_end: 'BackEnd') -> str:
             assert back_end.language == "SystemVerilog"
-            if back_end.support_enum:
-                return f"{cls.get_type_name()}__{value.name}"
-            else:
-                return f"`{cls.get_type_name()}__{value.name}"
+            prefix = "" if back_end.support_enum else "`"
+            return f"{prefix}{back_end.get_enum_name(cls)}__{value.name}"
 
         @classmethod
         def convert_to_vcd_type(cls, value: Optional[Union['EnumNet', 'EnumNet.NetValue']]) -> Any:
@@ -104,9 +102,10 @@ class EnumNet(Number):
                 rhs_name, _ = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), allow_expression = True)
                 if back_end.support_enum:
                     assert back_end.support_cast;
-                    ret_val = f"{self.output_port.get_net_type().get_type_name()}'({rhs_name})"
+                    ret_val = f"{self.output_port.get_net_type().generate_type_ref(back_end)}'({rhs_name})"
                     precedence = back_end.cast_precedence()
                     yield InlineExpression(self.output_port, ret_val, precedence)
+                    return
 
                 ret_val = ""
                 need_sign_cast = self.input_port.signed and not self.output_port.signed

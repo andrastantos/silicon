@@ -7,6 +7,7 @@ from abc import abstractmethod
 import re
 from .exceptions import SyntaxErrorException
 from .memory_style import MemoryStyle
+from .sil_enum import is_enum
 from .utils import get_numbered_name
 
 class NetState(object):
@@ -148,6 +149,7 @@ class SystemVerilog(BackEnd):
     def __init__(self, stream_class = File):
         self.language = "SystemVerilog"
         self.stream_class = stream_class
+        self._enum_names: Dict[type, str] = {}
         self.support_enum = False
         self.support_always_comb = False
         self.support_always_ff = True
@@ -174,6 +176,9 @@ class SystemVerilog(BackEnd):
     def get_unconnected_value(self) -> str:
         return f"'X"
 
+    def get_enum_name(self, net_type: 'NetType') -> str:
+        return self._enum_names.get(net_type, net_type.get_type_name())
+
     def generate_order(self, netlist: 'Netlist', file_names: Optional[Union[Union[str, Path], Dict[type, Union[str, Path]]]] = None, out_dir: Optional[Union[str, Path]] = None) -> Dict[Any, Tuple[Sequence['Module'], Sequence['NetType']]]:
         """
         Returns a list of modules and types per output file name. Modules are going to be generated into their corresponding files in order
@@ -196,8 +201,19 @@ class SystemVerilog(BackEnd):
             for variant_instances in variant.values():
                 variant_instance = variant_instances[0]
                 ret_val[top_file][0].append(variant_instance)
-        for _, type_instances in netlist.net_types.items():
-            ret_val[top_file][1].append(type_instances[0])
+        # Local Python enums can share a name, but their definitions and constants share one RTL namespace.
+        # Reserve the original names first so a numbered variant can't take the name of a later type.
+        self._enum_names.clear()
+        used_names = set(netlist.net_types)
+        for name, type_instances in netlist.net_types.items():
+            for index, net_type in enumerate(dict.fromkeys(type_instances)):
+                if index > 0:
+                    if not is_enum(net_type):
+                        continue
+                    enum_name = get_numbered_name(name, index, used_names)
+                    self._enum_names[net_type] = enum_name
+                    used_names.add(enum_name)
+                ret_val[top_file][1].append(net_type)
         return ret_val
 
     UNARY = True
