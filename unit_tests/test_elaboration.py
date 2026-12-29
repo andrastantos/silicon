@@ -668,6 +668,94 @@ def test_auto_bind_to_reassigned_local_variable():
     for name, expected in checks:
         assert sources[name] is getattr(inst, expected), name
 
+def _scope_then_local(top):
+    with top.a as rst:
+        top.add(_Register(), "a")
+    rst = top.a
+    top.add(_Register(), "a")
+
+def _scope_with_same_local(top):
+    rst = top.a
+    with top.a as rst:
+        top.add(_Register(), "a")
+    top.add(_Register(), "a")
+
+def _scope_with_other_name(top):
+    with top.rst as other_name:
+        top.add(_Register(), "rst")
+    top.add(_Register(), "rst")
+
+def _scopes_in_sequence(top):
+    with top.a as rst:
+        top.add(_Register(), "a")
+    with top.b as rst:
+        top.add(_Register(), "b")
+    top.add(_Register(), "rst")
+
+def _scopes_in_loop(top):
+    for net, name in ((top.a, "a"), (top.b, "b"), (top.a, "a")):
+        with net as rst:
+            top.add(_Register(), name)
+    del net
+    top.add(_Register(), "rst")
+
+def _nested_scopes(top):
+    with top.a as rst:
+        with top.b as rst:
+            top.add(_Register(), "b")
+        top.add(_Register(), "a")
+    top.add(_Register(), "rst")
+
+def _nested_scopes_with_same_net(top):
+    with top.a as rst:
+        with rst as rst:
+            top.add(_Register(), "a")
+        top.add(_Register(), "a")
+        with rst as reset:
+            top.add(_Register(), "a")
+        top.add(_Register(), "a")
+    top.add(_Register(), "rst")
+
+def _scope_in_called_function(top):
+    def inner():
+        rst = top.b
+        with top.a as rst:
+            top.add(_Register(), "a")
+        top.add(_Register(), "b")
+    with top.a as rst:
+        inner()
+        top.add(_Register(), "a")
+    top.add(_Register(), "rst")
+
+@pytest.mark.parametrize("use_scopes", (
+    _scope_then_local, _scope_with_same_local, _scope_with_other_name, _scopes_in_sequence, _scopes_in_loop,
+    _nested_scopes, _nested_scopes_with_same_net, _scope_in_called_function
+))
+def test_auto_bind_after_scopes(use_scopes):
+    """
+    After a 'with' statement, its name is what it was before. The net itself can still be used through other names.
+    """
+    class top(Module):
+        clk = Input(logic)
+        rst = Input(logic)
+        a = Input(logic)
+        b = Input(logic)
+        d = Input(logic)
+
+        def add(self, register, expected):
+            register.d <<= self.d
+            setattr(self, f"stage_{len(checks)}", register)
+            checks.append(expected)
+
+        def body(self):
+            use_scopes(self)
+
+    checks = []
+    _, inst = _elaborate(top)
+    assert len(checks) >= 2
+    for idx, expected in enumerate(checks):
+        assert getattr(inst, f"stage_{idx}").rst.get_source() is getattr(inst, expected), idx
+
 def test_auto_bind_name_order():
     """
     'rst' is before 'reset' in the list of names, so it's used, even if only 'reset' is a local variable

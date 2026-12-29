@@ -47,7 +47,6 @@ class JunctionBase(object):
 
         super().__init__()
         self._parent_module = parent_module
-        self._allow_auto_bind = True
         self._no_rtl = False # If set to true, we'll try to not generate RTL code for this junction, by not registering it in Tracer or in _body
         self._scoped_ports = []
         if parent_module is not None:
@@ -75,14 +74,12 @@ class JunctionBase(object):
         raise TypeError()
 
     def __enter__(self) -> 'Junction':
-        self._allow_auto_bind = True
         scoped_port = ScopedPort(convert_to_junction(self))
         self._scoped_ports.append((scoped_port, get_caller_local_junctions(2)))
         return scoped_port
 
 
     def __exit__(self, exception_type, exception_value, traceback):
-        self._allow_auto_bind = False
         # TODO: This can be perf optimized: we iterate twice, once in get_caller_local_junctions and once here...
         junctions_after_scope = get_caller_local_junctions(2)
         found = False
@@ -367,10 +364,9 @@ class JunctionBase(object):
     def allow_auto_bind(self) -> bool:
         """
         Determines if auto-binding to this junction is allowed.
-        Defaults to True, but for scoped ports, get set to False
-        upon __exit__
+        Always True, except for scoped ports after __exit__
         """
-        return self._allow_auto_bind
+        return True
 
     def allow_bind(self) -> bool:
         """
@@ -1484,12 +1480,9 @@ class ScopedPort(JunctionBase):
     def allow_auto_bind(self) -> bool:
         """
         Determines if auto-port binding to this port is allowed.
-        Defaults to True, but for scoped ports, get set to False
-        upon __exit__
+        After __exit__, it's only allowed if the name had another junction before the scope
         """
-        if self._real_junction is None:
-            return False
-        return self.get_underlying_junction().allow_auto_bind()
+        return self.get_underlying_junction() is not None
     def allow_bind(self) -> bool:
         """
         Determines if port binding to this port is allowed.
