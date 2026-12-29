@@ -3,7 +3,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 module top (
 	input logic [3:0] i,
-	output logic [5:0] o
+	output logic [3:0] o
 );
 
 	logic [3:0] top_if_rev;
@@ -23,7 +23,7 @@ endmodule
 ////////////////////////////////////////////////////////////////////////////////
 module mod (
 	input logic [3:0] mod_out_rev,
-	output logic [5:0] x
+	output logic [3:0] x
 );
 
 	assign x = 6'h2a & mod_out_rev;

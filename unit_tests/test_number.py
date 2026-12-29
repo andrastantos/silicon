@@ -331,6 +331,86 @@ def test_shift_result_range(operation):
             assert result_type.precision == precision, names
             assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision), names
 
+def test_and_result_type():
+    """AND narrows to the narrowest non-negative operand's bit width, staying signed only if all operands can be negative."""
+    assert Number.Instance.result_type((Unsigned(32), Number(min_val=7, max_val=7)), "AND") is Unsigned(3)
+    assert Number.Instance.result_type((Signed(32), Number(min_val=7, max_val=7)), "AND") is Unsigned(3)
+    assert Number.Instance.result_type((Unsigned(32), Number(min_val=5, max_val=5)), "AND") is Unsigned(3)
+    assert Number.Instance.result_type((Unsigned(32), Unsigned(4)), "AND") is Unsigned(4)
+    assert Number.Instance.result_type((Signed(4), Unsigned(4)), "AND") is Unsigned(4)
+    assert Number.Instance.result_type((Signed(8), Signed(4)), "AND") is Signed(8)
+    assert Number.Instance.result_type((Unsigned(32), Number(length=8, signed=True, min_val=0, max_val=7)), "AND") is Unsigned(3)
+    assert Number.Instance.result_type((Unsigned(8), Signed(8), Unsigned(2)), "AND") is Unsigned(2)
+
+    F02 = Number(length=2, signed=False, precision=2)
+    F12 = Number(length=3, signed=False, precision=2)
+    SF22 = Number(length=4, signed=True, precision=2)
+    assert Number.Instance.result_type((F02, F12), "AND") is F02
+    assert Number.Instance.result_type((F02, SF22), "AND") is F02
+
+    # Exhaustively verify every possible bitwise AND result fits within the inferred type
+    small_types = (
+        Unsigned(1), Unsigned(3), Signed(3), Signed(4),
+        Number(min_val=0, max_val=5), Number(min_val=2, max_val=6),
+        Number(min_val=-3, max_val=2), Number(min_val=-4, max_val=-1),
+        Number(length=6, signed=True, min_val=0, max_val=5),
+    )
+    for t1, t2 in itertools.product(small_types, repeat=2):
+        result_type = Number.Instance.result_type((t1, t2), "AND")
+        for v1 in range(t1.min_sim_val, t1.max_sim_val + 1):
+            for v2 in range(t2.min_sim_val, t2.max_sim_val + 1):
+                res = v1 & v2
+                assert result_type.min_sim_val <= res <= result_type.max_sim_val, f"{t1} & {t2}: {v1} & {v2} = {res}"
+
+def test_lshift_with_and_mask():
+    """Expressions like 1 << (op_a & 7) must infer a tight shift range instead of expanding to 2^32 bits."""
+    class Top(Module):
+        op_u = Input(Unsigned(32))
+        op_s = Input(Signed(32))
+        out_u = Output()
+        out_s = Output()
+
+        def body(self):
+            self.out_u <<= 1 << (self.op_u & 7)
+            self.out_s <<= 1 << (self.op_s & 7)
+
+        def simulate(self):
+            for u_val, s_val in ((0, 0), (1, -1), (7, -8), (0x12345675, -3), (0xffffffff, -(1 << 31))):
+                self.op_u <<= u_val
+                self.op_s <<= s_val
+                yield 1
+                assert self.out_u.sim_value == (1 << (u_val & 7))
+                assert self.out_s.sim_value == (1 << (s_val & 7))
+            self.checked = True
+
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    assert top.out_u.get_net_type() is Number(min_val=1, max_val=128)
+    assert top.out_s.get_net_type() is Number(min_val=1, max_val=128)
+    netlist.generate(SystemVerilog(StrStream()))
+    netlist.simulate(os.devnull)
+    assert top.checked
+
+def test_shift_and_number_range_guards():
+    """Huge shift results, negative shift amounts, and excessively wide Numbers must fail fast instead of freezing Python."""
+    with pytest.raises(SyntaxErrorException, match="maximum supported"):
+        Number.Instance.result_type((Number(min_val=1, max_val=1), Unsigned(32)), "SHL")
+    with pytest.raises(SyntaxErrorException, match="maximum supported"):
+        Number.Instance.result_type((Unsigned(16), Number(min_val=0, max_val=Number.max_length)), "SHL")
+    with pytest.raises(SyntaxErrorException, match="maximum supported"):
+        Number(length=10 ** 9, signed=False)
+    with pytest.raises(SyntaxErrorException, match="maximum supported"):
+        Number(min_val=0, max_val=1 << Number.max_length)
+    with pytest.raises(SyntaxErrorException, match="non-negative"):
+        Number.Instance.result_type((Unsigned(8), Signed(4)), "SHL")
+    with pytest.raises(SyntaxErrorException, match="non-negative"):
+        Number.Instance.result_type((Unsigned(8), Signed(4)), "SHR")
+
+    # Shifting 0 left by a wide type still produces 0, and shifting right by a huge unsigned type must not raise OverflowError
+    assert Number.Instance.result_type((Number(min_val=0, max_val=0), Unsigned(64)), "SHL") is Number(min_val=0, max_val=0)
+    assert Number.Instance.result_type((Unsigned(32), Unsigned(64)), "SHR") is Unsigned(32)
+    assert Number.Instance.result_type((Signed(32), Unsigned(64)), "SHR") is Signed(32)
+
 def test_closure():
     class top(Module):
         uout11 = Output(Unsigned(length=1))
@@ -1131,9 +1211,9 @@ def test_bitwise_gates_with_unknown_inputs():
                         if value is None:
                             assert inverted is None, f"{types} {choice}"
                         else:
-                            max_sim_val = out.get_net_type().max_sim_val
+                            max_sim_val = inverted_out.get_net_type().max_sim_val
                             # For signed types ~x is -x-1, for unsigned ones, it's max-x
-                            expected = -value[0] - 1 if out.signed else max_sim_val - value[0]
+                            expected = -value[0] - 1 if inverted_out.signed else max_sim_val - value[0]
                             assert inverted == (expected, value[1]), f"{types} {choice}"
                 for choice, (or_result, and_result) in results.items():
                     completions = [results[c] for c in itertools.product(*(

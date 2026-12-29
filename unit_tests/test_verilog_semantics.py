@@ -390,6 +390,14 @@ def _(s):
     s.r <<= concat(s.b, U(8)(s.a) + U(8)(s.b))
     s.t <<= concat(s.b, concat(s.c, U(8)(s.a)), s.a == s.b)
     s.u <<= concat(s.b, U(8)(5))
+@case("narrowed_and_and_shift", {"a": U(8), "b": U(4), "c": U(4), "s": S(8)}, ("o", "p", "q", "r", "t", "u"))
+def _(s):
+    s.o <<= 1 << (s.a & 7)
+    s.p <<= 1 << (s.s & 7)
+    s.q <<= concat(s.b, s.s & s.c)
+    s.r <<= ~(s.s & s.c)
+    s.t <<= (s.s & 7) + s.s
+    s.u <<= (s.s & 7) >> 1
 @case("concat_inverted", {"a": U(4), "b": U(4), "c": logic}, ("o", "p", "q"))
 def _(s):
     s.o <<= concat(s.b, ~U(8)(s.a))
