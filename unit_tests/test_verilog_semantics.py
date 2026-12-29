@@ -135,6 +135,17 @@ def _(s):
     s.p <<= U(5)(S(5)(s.a)) + s.b
     s.q <<= concat(s.b, U(5)(S(5)(s.a)))
 
+# The shift to a lower precision is an operand of another operation
+@case("lower_precision_operand", {"a": Number(length=6, signed=True, precision=3), "b": Number(length=6, signed=False, precision=3)}, ("o", "p", "q", "r", "t"))
+def _(s):
+    signed = Number(length=5, signed=True, precision=2)
+    unsigned = Number(length=5, signed=False, precision=2)
+    s.o <<= signed(s.a) + 5
+    s.p <<= 16 - unsigned(s.b)
+    s.q <<= 4 * signed(s.a)
+    s.r <<= -signed(s.a)
+    s.t <<= ~U(3)(s.b)
+
 # Operations on the right side of others with the same precedence
 @case("nested_shift_amount", {"a": U(8), "b": U(3), "c": U(2)}, ("o", "p", "q", "r"))
 def _(s):
