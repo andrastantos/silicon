@@ -560,14 +560,18 @@ class abs_gate(UnaryGate):
         return {self.output_port: f"abs({value_of(self.input_port_0)})"}
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
-        q_op_precedence = back_end.get_operator_precedence("?:", None)
-        op_precedence = max(q_op_precedence, back_end.get_operator_precedence(">", True))
         context_bits, context_signed = self.get_operand_context(back_end)
-        input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
-        input_expression, _ = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), None, context_bits, context_signed)
+        input_expression, input_precedence = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
+        if not _is_signed(self.input_port_0):
+            return input_expression, input_precedence # Can't be negative
+        # The operand of a unary operator must be a primary
+        input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("-", back_end.UNARY) - 1)
         # The zero must be signed: comparing with an unsigned 1'b0 makes the comparison unsigned, and a negative input 'greater'
-        zero = "1'sb0" if _is_signed(self.input_port_0) else "1'b0"
-        return f"{input_expression} > {zero} ? {input_expression} : -{input_expression}", q_op_precedence
+        return f"{input_expression} > 1'sb0 ? {input_expression} : -{input_expression}", back_end.get_operator_precedence("?:", None)
+    def get_back_end_width(self, back_end: 'BackEnd') -> Optional[int]:
+        assert back_end.language == "SystemVerilog"
+        return self.input_port_0.get_num_bits()
     def get_operation_str(self) -> str:
         return "ABS"
 

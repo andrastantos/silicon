@@ -164,6 +164,14 @@ def _(s):
     s.o <<= (Select(s.c, s.a, s.b) << 1) + s.a
     s.p <<= (SelectFirst(s.c, s.a, default_port=s.b) << 1) + s.a
     s.q <<= concat(s.c, Select(s.c, s.a, s.b))
+@case("abs_expression", {"a": S(4), "b": S(4), "c": U(3), "d": Number(length=3, signed=False, precision=3)}, ("o", "p", "q", "r", "t", "u"))
+def _(s):
+    s.o <<= abs(s.a - s.b)
+    s.p <<= abs(~s.a) + abs(-s.c)
+    s.q <<= abs(s.c - 5) - abs(s.a ^ s.b)
+    s.r <<= abs(s.a < s.b)
+    s.t <<= (abs(s.d) << 1) + s.d
+    s.u <<= concat(abs(s.a), abs(~s.c))
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):
