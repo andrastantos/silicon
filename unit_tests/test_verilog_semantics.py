@@ -445,7 +445,9 @@ def read_mixed_width_memory(s, init_content):
     s.o <<= memory.wide_data_out
     s.p <<= memory.narrow_data_out
 @case("memory_mixed_width_text", {"a": U(3), "b": U(5)}, ("o", "p"))
-def _(s): read_mixed_width_memory(s, str(Path(__file__).parent / "memory_content.hex"))
+def _(s):
+    # Keep non-ASCII checkout paths out of the filename passed to Icarus.
+    read_mixed_width_memory(s, os.path.relpath(Path(__file__).with_name("memory_content.hex")))
 @case("memory_mixed_width_binary", {"a": U(3), "b": U(5)}, ("o", "p"))
 def _(s): read_mixed_width_memory(s, bytes(range(1, 256, 17))[:16])
 
@@ -977,7 +979,8 @@ def test_default_reset_value(kind: str, net_type, expected: int):
             else:
                 self.q <<= HighLatch(self.d, latch_port=self.clk)
 
-    work_dir = OUTPUT_DIR / f"default_reset_value_{kind}_{net_type.get_type_name()}"
+    type_name = net_type.get_type_name().replace(":", "_")
+    work_dir = OUTPUT_DIR / f"default_reset_value_{kind}_{type_name}"
     work_dir.mkdir(parents=True, exist_ok=True)
 
     silicon_results = []

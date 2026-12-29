@@ -710,7 +710,9 @@ class _Memory(GenericModule):
             rtl_body += f"initial begin\n"
             with back_end.indent_block():
                 if isinstance(self.config.init_content, str):
-                    rtl_body += back_end.indent(f'$readmemh("{self.config.init_content}", mem);\n')
+                    # A literal backslash in a filename must not start a SystemVerilog escape.
+                    filename = self.config.init_content.replace("\\", "\\\\").replace('"', '\\"')
+                    rtl_body += back_end.indent(f'$readmemh("{filename}", mem);\n')
                 else:
                     content = init_mem(self.config.init_content, self.mem_data_bits, self.mem_addr_range)
                     factor2d = self.mem_max_data_bits // self.mem_data_bits
