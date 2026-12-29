@@ -807,12 +807,25 @@ def simulate_silicon(dut: type, inputs, outputs, vectors, work_dir: Path):
     return results, widths
 
 
+# A cast right after a unary operator ('~ 8'(a)', '- 8'(a)', '~ type_t'(a)'): legal, but Quartus (25.1 Lite) rejects it. It accepts
+# the cast in parentheses. '~' alone is always unary ('~&', '~|', '~^' and '^~' aren't followed by a cast this way); '-' is unary
+# where it starts an operand.
+UNARY_BEFORE_CAST = re.compile(r"(?<!\^)~\s*\w+'\(|(?:^|[(=?:,{])\s*-\s*\w+'\(", re.MULTILINE)
+
+
+def assert_quartus_compatible(sv_file: Path) -> None:
+    text = sv_file.read_text()
+    bad = [m.group(0) for m in UNARY_BEFORE_CAST.finditer(text)]
+    assert not bad, f"a cast right after a unary operator, which Quartus rejects, in {sv_file}: {bad[:3]}"
+
+
 def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path):
     name = dut.__name__
     sv_file = work_dir / f"{name}.sv"
     with Netlist().elaborate() as netlist:
         dut()
     netlist.generate(SystemVerilog(), file_names=str(sv_file))
+    assert_quartus_compatible(sv_file)
 
     lines = ["module tb;"]
     lines += [f"  logic [{t.length - 1}:0] {k};" for k, t in inputs.items()]

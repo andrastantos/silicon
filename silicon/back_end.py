@@ -162,6 +162,16 @@ class SystemVerilog(BackEnd):
                 return precedence
         assert False, f"Unknown operator: {operator}"
 
+    def cast_precedence(self) -> int:
+        """
+        The precedence of a size or type cast (8'(x), type_t'(x)), for wrap_expression.
+
+        A cast is a primary in the grammar, but Quartus (25.1 Lite) rejects one right after a unary operator ('~ 8'(x)'), while it
+        accepts '~ (8'(x))'. With the precedence of the unary operators, those put the cast in parentheses, and nothing else does:
+        every binary operator binds more loosely.
+        """
+        return self.get_operator_precedence("~", self.UNARY)
+
     def wrap_expression(self, expression: str, expression_precedence: int, outer_op_precedence: Optional[int]) -> Tuple[str, int]:
         """
         Wraps the expression in parenthesis if needed, based on precedence

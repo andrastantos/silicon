@@ -502,7 +502,7 @@ class SelectOne(_SelectOneHot):
         if back_end.support_enum:
             if is_enum(output_port.get_net_type()):
                 ret_val = f"{output_port.get_net_type().generate_type_ref(back_end)}'({ret_val})"
-                final_precedence = 0
+                final_precedence = back_end.cast_precedence()
         return ret_val, final_precedence
 
 class SelectFirst(_SelectOneHot):
