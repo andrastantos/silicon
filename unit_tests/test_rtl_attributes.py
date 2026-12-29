@@ -34,9 +34,9 @@ def _elaborate(top_class):
         top_class()
     return netlist
 
-def _generate(netlist) -> str:
+def _generate(netlist, back_end = SystemVerilog) -> str:
     rtl = StrStream()
-    netlist.generate(SystemVerilog(rtl))
+    netlist.generate(back_end(rtl))
     return str(rtl)
 
 def _declarations(rtl: str, module: str = "top") -> dict:
@@ -295,3 +295,145 @@ def test_outside_of_module():
     with pytest.raises(SyntaxErrorException) as exc_info:
         Input(logic).set_rtl_attributes(keep=True)
     assert "can only be set in 'body' or 'construct'" in " ".join(str(exc_info.value).split())
+
+class _MarkingBackEnd(SystemVerilog):
+    def mark_synchronizer(self, net):
+        return {"sync": net.get_num_bits()}
+    def mark_custom(self, net, value, other=0):
+        return {"custom": value, "other": other}
+
+class _SyncTop(_Top):
+    def body(self):
+        self.sync = CdcReg(stages=3)
+        self.sync.input_port <<= self.a
+        self.y <<= self.sync.output_port
+
+@pytest.mark.parametrize("back_end, attributes", (
+    (SystemVerilog, None),
+    (YosysSystemVerilog, "keep"),
+    (VivadoSystemVerilog, 'ASYNC_REG = "TRUE"'),
+    (GowinSystemVerilog, "syn_preserve = 1"),
+    (QuartusSystemVerilog,
+        'altera_attribute = "-name ADV_NETLIST_OPT_ALLOWED NEVER_ALLOW; -name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS; '
+        '-name DONT_MERGE_REGISTER ON; -name PRESERVE_REGISTER ON"'
+    ),
+))
+def test_synchronizer(back_end, attributes):
+    """
+    All stages of CdcReg have the attributes for the tool, and nothing else has any
+    """
+    rtl = _generate(_elaborate(_SyncTop), back_end)
+    declarations = _declarations(rtl, "CdcReg")
+    assert {"stage_1", "stage_2", "stage_3", "input_port", "output_port"} <= declarations.keys()
+    for name, value in declarations.items():
+        assert value == (attributes if name.startswith("stage_") else None), name
+    assert not any(_declarations(rtl, "_SyncTop").values())
+
+def test_unknown_mark_changes_nothing():
+    def create(mark):
+        class top(_Top):
+            def body(self):
+                net = self.a & self.b
+                if mark:
+                    net.mark("mark_custom", value=1)
+                self.y <<= net | self.b
+                del net
+        return top
+
+    assert _generate(_elaborate(create(True))) == _generate(_elaborate(create(False)))
+
+def test_marks_and_attributes_together():
+    class top(_Top):
+        def body(self):
+            self.stage = Reg(self.a).mark_synchronizer().mark("mark_custom", value="x", other=2).set_rtl_attributes(keep=True, sync=4)
+            self.stage.mark_synchronizer()
+            self.y <<= self.stage
+
+    assert _declarations(_generate(_elaborate(top), _MarkingBackEnd))["stage"] == 'keep, sync = 4, custom = "x", other = 2'
+
+def test_mark_on_struct():
+    class top(Module):
+        clk = ClkPort()
+        pair_in = Input(_Pair)
+        pair_out = Output(_Pair)
+        def body(self):
+            self.pair_out <<= Reg(self.pair_in).mark_synchronizer()
+
+    declarations = _declarations(_generate(_elaborate(top), _MarkingBackEnd))
+    assert (declarations["pair_out_x"], declarations["pair_out_y"]) == ("sync = 4", "sync = 1")
+
+@pytest.mark.parametrize("attribute, mark_value, message", (
+    ({"sync": 5}, 1, "RTL attribute sync of"), # Between an attribute and a mark
+    ({}, 2, "RTL attribute custom of"), # Between two marks
+))
+def test_conflict_with_mark(attribute, mark_value, message):
+    class top(_Top):
+        def body(self):
+            self.stage = Reg(self.a).set_rtl_attributes(**attribute).mark_synchronizer()
+            self.stage.mark("mark_custom", value=1)
+            self.stage.mark("mark_custom", value=mark_value)
+            self.y <<= self.stage
+
+    _generate(_elaborate(top)) # The conflict only exists for the back-end that knows the marks
+    with pytest.raises(SyntaxErrorException) as exc_info:
+        _generate(_elaborate(top), _MarkingBackEnd)
+    text = " ".join(str(exc_info.value).split())
+    assert message in text and "has different values" in text
+
+def test_module_sharing_with_marks():
+    class _Inner(Module):
+        clk = ClkPort()
+        data_in = Input(Unsigned(4))
+        data_out = Output(Unsigned(4))
+        def construct(self):
+            self.value = None
+        def body(self):
+            self.stage = Reg(self.data_in)
+            if self.value is not None:
+                self.stage.mark("mark_custom", value=self.value)
+            self.data_out <<= self.stage
+
+    class top(_Top):
+        def body(self):
+            net = self.a
+            self.stages = tuple(_Inner() for _ in values)
+            for stage, value in zip(self.stages, values):
+                stage.value = value
+                stage.data_in <<= net
+                net = stage.data_out
+            self.y <<= net
+            del net, stage
+
+    values = (1, None, 2, 1, None)
+    rtl = _generate(_elaborate(top), _MarkingBackEnd)
+    assert len(re.findall(r"^module _Inner", rtl, re.MULTILINE)) == 3
+
+def test_quartus_merges_settings():
+    def merged(*attributes):
+        class top(_Top):
+            def body(self):
+                self.stage = Reg(self.a)
+                self.other_name = Wire(Unsigned(4))
+                self.other_name <<= self.stage
+                for net, attribute in zip((self.stage, self.other_name), attributes):
+                    net.set_rtl_attributes(altera_attribute=attribute)
+                del net
+                self.y <<= self.other_name
+        return _declarations(_generate(_elaborate(top), QuartusSystemVerilog))["stage"]
+
+    assert merged("-name A ON; -name B 1", " -name B  1;-name C OFF; ") == 'altera_attribute = "-name A ON; -name B 1; -name C OFF"'
+    assert merged('-name SDC_STATEMENT "x; y"', '-name SDC_STATEMENT "z"') == \
+        r'altera_attribute = "-name SDC_STATEMENT \"x; y\"; -name SDC_STATEMENT \"z\""'
+    with pytest.raises(SyntaxErrorException):
+        merged("-name A ON", "-name A OFF")
+
+def test_bad_marks():
+    def create(mark, **arguments):
+        class top(_Top):
+            def body(self):
+                self.y <<= self.a
+                self.a.mark(mark, **arguments)
+        return top
+
+    _expect_error(create("generate_order"), "must start with 'mark_'")
+    _expect_error(create("mark_custom", value=[1]), "must be hashable")

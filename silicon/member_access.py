@@ -141,7 +141,7 @@ class UniSlicer(JunctionBase):
         key_chain = ((self.key, self.key_kind), ) + key_chain
         self.parent.set_partial_source(key_chain, source, scope)
 
-    def set_rtl_attributes(self, **attributes) -> 'JunctionBase':
+    def _get_junction_for_attributes(self) -> Tuple['Junction', 'Module']:
         raise SyntaxErrorException(f"Can't set RTL attributes on a part of a net, only on the whole net: {self.parent}")
 
     def get_default_name(self, scope: object) -> str:

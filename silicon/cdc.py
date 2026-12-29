@@ -22,6 +22,9 @@ class CdcReg(GenericModule):
       to be Gray-coded.
 
     Timing constraints can find the registers by their name: these are called stage_1, stage_2 and so on.
+
+    Synthesis tools can turn the registers into a shift register in a memory or a LUT, which is a bad synchronizer. Use the back-end for
+    the tool (such as QuartusSystemVerilog) to prevent that: it adds the necessary attributes.
     """
     input_port = Input()
     output_port = Output()
@@ -38,7 +41,7 @@ class CdcReg(GenericModule):
         reg_ports = {"reset_value_port": self.reset_value_port} if self.reset_value_port.has_driver() else {}
         value = self.input_port
         for idx in range(self.stages):
-            value = Reg(value, **reg_ports)
+            value = Reg(value, **reg_ports).mark_synchronizer()
             setattr(self, f"stage_{idx + 1}", value)
         self.output_port <<= value
 

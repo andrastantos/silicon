@@ -457,7 +457,7 @@ class Module(object):
         rtl_attributes = {}
 
         if not self_inline_support:
-            xnet_attributes = self._impl.get_xnet_attributes()
+            xnet_attributes = self._impl.get_xnet_attributes(back_end)
             for xnet in xnet_attributes.keys():
                 xnet.make_name_explicit(self)
 
@@ -632,6 +632,7 @@ class Module(object):
             caller_frame = current_frame.f_back
             self._parent_locals = {}
             self._rtl_attributes: Dict[int, Tuple[Junction, Dict[str, Union[str, int]]]] = OrderedDict() # By the id of the junction
+            self._marks: Dict[Tuple[int, str, Tuple], Junction] = OrderedDict() # By the id of the junction, the name of the mark and its arguments
             self._true_module = true_module
             self.supersetattr = supersetattr
             try:
@@ -1637,8 +1638,8 @@ class Module(object):
         def _get_wiring_key(self) -> Tuple:
             """
             Describes the connections inside the module, in a way that's the same for two instances with the same wiring: junctions are
-            identified by their position. The result has the position of the source for each junction that has one within the module, and the
-            RTL attributes.
+            identified by their position. The result has the position of the source for each junction that has one within the module, the
+            RTL attributes and the marks.
             """
             junctions = []
             positions = {}
@@ -1662,35 +1663,46 @@ class Module(object):
                             # Some helper wires (the data members of an interface for example) are not registered in the module
                             add_with_members(source)
                         connections.append((idx, positions[id(source)]))
-            attributes = []
-            for junction, junction_attributes in self._rtl_attributes.values():
+            def get_position(junction: Junction) -> int:
                 if id(junction) not in positions:
                     add_with_members(junction)
-                attributes.append((positions[id(junction)], tuple(sorted(junction_attributes.items()))))
-            return (tuple(connections), tuple(attributes))
+                return positions[id(junction)]
+            attributes = tuple(
+                (get_position(junction), tuple(sorted(junction_attributes.items()))) for junction, junction_attributes in self._rtl_attributes.values()
+            )
+            marks = tuple((get_position(junction), mark, arguments) for (_, mark, arguments), junction in self._marks.items())
+            return (tuple(connections), attributes, marks)
 
         def add_rtl_attributes(self, junction: Junction, attributes: Dict[str, Union[str, int]]) -> None:
             """
             Records the attributes that 'junction' gets in the generated code of this module
             """
             _, junction_attributes = self._rtl_attributes.setdefault(id(junction), (junction, {}))
-            self._merge_rtl_attributes(junction_attributes, attributes, junction)
+            for name, value in attributes.items():
+                if junction_attributes.setdefault(name, value) != value:
+                    self._report_attribute_conflict(junction, name, junction_attributes[name], value)
 
-        def _merge_rtl_attributes(self, attributes: Dict[str, Union[str, int]], new_attributes: Dict[str, Union[str, int]], junction: Junction) -> None:
-            for name, value in new_attributes.items():
-                if attributes.setdefault(name, value) != value:
-                    raise SyntaxErrorException(
-                        f"RTL attribute {name} of {junction} has different values: {attributes[name]!r} and {value!r}", context=self
-                    )
-
-        def get_xnet_attributes(self) -> Dict['XNet', Dict[str, Union[str, int]]]:
+        def add_mark(self, junction: Junction, mark: str, arguments: Dict[str, Any]) -> None:
             """
-            Returns the attributes for all the XNets that have any in this module. Different junctions can belong to the same XNet.
+            Records a mark that the back-end turns into attributes in the generated code of this module
+            """
+            try:
+                self._marks[(id(junction), mark, tuple(sorted(arguments.items())))] = junction
+            except TypeError:
+                raise SyntaxErrorException(f"The arguments of {mark} on {junction} must be hashable. They are {arguments}")
+
+        def _report_attribute_conflict(self, junction: Junction, name: str, first_value: Union[str, int], second_value: Union[str, int]) -> None:
+            raise SyntaxErrorException(f"RTL attribute {name} of {junction} has different values: {first_value!r} and {second_value!r}", context=self)
+
+        def get_xnet_attributes(self, back_end: 'BackEnd') -> Dict['XNet', Dict[str, Union[str, int]]]:
+            """
+            Returns the attributes for all the XNets that have any in this module, including the ones that the back-end adds for the marks.
+
+            Different junctions can belong to the same XNet. This is why some conflicts can only be found here.
             """
             ret_val = OrderedDict()
-            for junction, attributes in self._rtl_attributes.values():
-                if len(attributes) == 0:
-                    continue
+
+            def add_attributes(junction: Junction, get_attributes: Callable) -> None:
                 for member in (junction.get_leaf_member_junctions() if junction.is_composite() else (junction, )):
                     if is_wire(member) and not member.has_source() and not member.has_sinks():
                         # Unused wires are not in the generated code
@@ -1698,7 +1710,23 @@ class Module(object):
                     xnet = self.netlist.get_xnet_for_junction(member)
                     if xnet.get_names(self._true_module) is None:
                         raise SyntaxErrorException(f"Can't set RTL attributes on {junction}: it's not a net in this module", context=self)
-                    self._merge_rtl_attributes(ret_val.setdefault(xnet, {}), attributes, member)
+                    for name, value in get_attributes(member).items():
+                        xnet_attributes = ret_val.setdefault(xnet, {})
+                        if name in xnet_attributes:
+                            merged_value = back_end.merge_attribute_values(name, xnet_attributes[name], value)
+                            if merged_value is None:
+                                self._report_attribute_conflict(member, name, xnet_attributes[name], value)
+                            value = merged_value
+                        xnet_attributes[name] = value
+
+            for junction, attributes in self._rtl_attributes.values():
+                add_attributes(junction, lambda member: attributes)
+            for (_, mark, arguments), junction in self._marks.items():
+                back_end_method = getattr(back_end, mark, None)
+                if back_end_method is None:
+                    # This back-end doesn't know the mark
+                    continue
+                add_attributes(junction, lambda member: back_end_method(member, **dict(arguments)))
             return ret_val
 
         def keep_used_inputs(self) -> None:

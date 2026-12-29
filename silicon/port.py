@@ -378,6 +378,40 @@ class JunctionBase(object):
 
         It can be called several times, but an attribute can only have a single value. Returns the net.
         """
+        junction, scope = self._get_junction_for_attributes()
+        for name, value in attributes.items():
+            if not isinstance(value, (str, int)):
+                raise SyntaxErrorException(f"RTL attribute {name} of {junction} must be a string, an integer or a bool. It is {value!r}")
+        scope._impl.add_rtl_attributes(junction, attributes)
+        return self
+
+    def mark(self, mark: str, **arguments: Any) -> 'JunctionBase':
+        """
+        Tells the back-end something about the purpose of this net. This way, a design doesn't have to know which attributes the tools of
+        the different vendors need.
+
+        During RTL generation, the method of the back-end with the name 'mark' is called with the net and the arguments. It returns the
+        attributes for the net, which follow the same rules as the ones from 'set_rtl_attributes'. Back-ends that don't have such a
+        method ignore the mark. The name must start with 'mark_'.
+
+        The marks that Silicon knows have their own methods, such as 'mark_synchronizer'. Returns the net.
+        """
+        if not mark.startswith("mark_"):
+            raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
+        junction, scope = self._get_junction_for_attributes()
+        scope._impl.add_mark(junction, mark, arguments)
+        return self
+
+    def mark_synchronizer(self) -> 'JunctionBase':
+        """
+        This net is the output of a register that's a stage of a synchronizer between clock domains. All stages have to be marked.
+        """
+        return self.mark("mark_synchronizer")
+
+    def _get_junction_for_attributes(self) -> Tuple['Junction', 'Module']:
+        """
+        Returns the junction that gets the attributes or marks, and the module that sets them.
+        """
         junction = self.get_underlying_junction()
         if junction is None:
             raise SyntaxErrorException("Can't set RTL attributes on the name of a 'with' statement after its end")
@@ -385,11 +419,7 @@ class JunctionBase(object):
         scope = Netlist.get_current_scope()
         if scope is None or junction.get_parent_module() is None:
             raise SyntaxErrorException(f"RTL attributes of {junction} can only be set in 'body' or 'construct', after it was added to the module")
-        for name, value in attributes.items():
-            if not isinstance(value, (str, int)):
-                raise SyntaxErrorException(f"RTL attribute {name} of {junction} must be a string, an integer or a bool. It is {value!r}")
-        scope._impl.add_rtl_attributes(junction, attributes)
-        return self
+        return junction, scope
 
     def allow_auto_bind(self) -> bool:
         """

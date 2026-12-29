@@ -29,6 +29,21 @@ class BackEnd(object):
     def indent_block(self, level: int = 1):
         pass
 
+    def merge_attribute_values(self, name: str, first: Union[str, int], second: Union[str, int]) -> Optional[Union[str, int]]:
+        """
+        Returns the value for an attribute that's set more than once on the same net, or None if the two values contradict each other
+        """
+        return first if first == second else None
+
+    # The methods below are called for the marks on a net (see 'JunctionBase.mark'). They return the attributes that the net needs.
+    # There's nothing to do by default. The back-ends for the different synthesis tools override the ones they have attributes for.
+
+    def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
+        """
+        The net is a stage of a synchronizer. It must stay a register: it can't become part of a shift register in a memory or a LUT.
+        """
+        return {}
+
 class File(object):
     """
     A trivial file object with delayed open capability
@@ -472,6 +487,60 @@ class SystemVerilog(BackEnd):
             "xnor",
             "xor",
         )
+
+class YosysSystemVerilog(SystemVerilog):
+    """
+    SystemVerilog with the attributes for Yosys
+    """
+    def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
+        return {"keep": True}
+
+class VivadoSystemVerilog(SystemVerilog):
+    """
+    SystemVerilog with the attributes for AMD (Xilinx) Vivado
+    """
+    def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
+        # This also places the stages close to each other
+        return {"ASYNC_REG": "TRUE"}
+
+class GowinSystemVerilog(SystemVerilog):
+    """
+    SystemVerilog with the attributes for GowinSynthesis
+    """
+    def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
+        return {"syn_preserve": 1}
+
+class QuartusSystemVerilog(SystemVerilog):
+    """
+    SystemVerilog with the attributes for Intel (Altera) Quartus
+    """
+    def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
+        # The same settings as in Altera's own altera_std_synchronizer
+        return {"altera_attribute":
+            "-name ADV_NETLIST_OPT_ALLOWED NEVER_ALLOW; "
+            "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS; "
+            "-name DONT_MERGE_REGISTER ON; "
+            "-name PRESERVE_REGISTER ON"
+        }
+
+    def merge_attribute_values(self, name: str, first: Union[str, int], second: Union[str, int]) -> Optional[Union[str, int]]:
+        """
+        'altera_attribute' can contain any number of settings. Only different values for the same setting are a contradiction.
+        """
+        if name != "altera_attribute" or not isinstance(first, str) or not isinstance(second, str):
+            return super().merge_attribute_values(name, first, second)
+        assignments = []
+        values = {}
+        for assignment in re.findall(r'(?:[^;"]|"[^"]*")+', f"{first};{second}"): # Quoted strings can contain a ';'
+            assignment = " ".join(assignment.split())
+            if assignment == "" or assignment in assignments:
+                continue
+            setting, _, value = assignment.removeprefix("-name ").partition(" ")
+            # There can be any number of timing constraints
+            if setting != "SDC_STATEMENT" and values.setdefault(setting, value) != value:
+                return None
+            assignments.append(assignment)
+        return "; ".join(assignments)
 
 class VHDL(BackEnd):
     @staticmethod
