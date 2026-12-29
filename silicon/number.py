@@ -36,6 +36,18 @@ def has_exact_width(port: Junction, back_end: 'BackEnd', target_namespace: Modul
     source = xnet.get_source()
     return source.get_parent_module().has_exact_width(source, back_end, target_namespace)
 
+def get_back_end_width(port: Junction, back_end: 'BackEnd', target_namespace: Module) -> int:
+    """
+    Returns the number of bits the target language evaluates the RHS expression of 'port' (a Number) at on its own. That can be more than
+    its type has: in Verilog, 'a & 3'h7' is as wide as 'a', even though the result has only 3 bits.
+    """
+    xnet = target_namespace._impl.netlist.get_xnet_for_junction(port)
+    state = back_end.get_net_state(xnet, target_namespace)
+    if state.assigned_name is not None or state.rhs_expression is None:
+        return port.get_num_bits() # It's a name
+    _, _, back_end_width, _ = state.rhs_expression
+    return max(back_end_width, port.get_num_bits()) # Narrower ones get padded
+
 class Number(NetTypeFactory):
     # Guard against accidental enormous bit-vectors (e.g. `1 << Unsigned(32)`) that would freeze or exhaust Python memory.
     # 8192 bits also stays safely below Python's default 4300-digit int->str conversion limit used in type names.
@@ -716,7 +728,8 @@ class Number(NetTypeFactory):
             self.output_port.set_net_type(out_net_type)
             self.input_port.set_net_type(in_net_type)
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
-            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace))
+            back_end_width = max(get_back_end_width(self.input_port, back_end, target_namespace), self.output_port.length)
+            yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), back_end_width)
         def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
             assert back_end.language == "SystemVerilog"
             rhs_name, precedence = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type())
@@ -792,7 +805,10 @@ class Number(NetTypeFactory):
                     precedence = 0
 
             if back_end.support_cast or (not need_int_size_cast and not need_sign_cast):
-                yield InlineExpression(self.output_port, ret_val, precedence)
+                back_end_width = self.output_port.length
+                if not need_int_size_cast:
+                    back_end_width = max(get_back_end_width(self.input_port, back_end, target_namespace), back_end_width)
+                yield InlineExpression(self.output_port, ret_val, precedence, back_end_width)
             else:
                 yield inline_statement_from_expression(back_end, target_namespace, ret_val, self.output_port)
         def simulate(self) -> TSimEvent:

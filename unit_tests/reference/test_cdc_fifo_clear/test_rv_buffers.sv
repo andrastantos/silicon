@@ -163,8 +163,8 @@ module CdcFifo (
 	assign input_data_data = input_port_data;
 	assign u11_output_port = input_reset_port | input_clearing;
 	assign u12_output_port = output_reset_port | acknowledge_seen;
-	assign u33_output_port = $signed({1'b0, next_push_count}) - $signed({1'b0, pop_count_seen}) + 5'sb0;
-	assign u39_output_port = $signed({1'b0, push_count_seen}) - $signed({1'b0, next_pop_count}) + 5'sb0;
+	assign u33_output_port = $signed({1'b0, next_push_count}) - $signed({1'b0, pop_count_seen});
+	assign u39_output_port = $signed({1'b0, push_count_seen}) - $signed({1'b0, next_pop_count});
 	assign output_port_data = output_data_data;
 endmodule
 

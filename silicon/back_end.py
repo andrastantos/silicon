@@ -14,7 +14,7 @@ class NetState(object):
     What's known about a net in one of the modules, while the code of that module is generated
     """
     def __init__(self):
-        self.rhs_expression: Optional[Tuple[str, int, int]] = None # The expression that drives the net, its precedence and width
+        self.rhs_expression: Optional[Tuple[str, int, int, bool]] = None # The expression that drives the net, its precedence, width and signedness
         self.assigned_name: Optional[str] = None # The name that the driver is assigned to
         self.forced_name: Optional[str] = None # A name that gets a declaration, even if the net could be part of an expression
         self.used_names: Set[str] = set()

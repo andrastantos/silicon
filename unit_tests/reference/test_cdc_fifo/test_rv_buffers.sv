@@ -126,8 +126,8 @@ module CdcFifo (
 	);
 
 	assign input_data_data = input_port_data;
-	assign u13_output_port = $signed({1'b0, next_push_count}) - $signed({1'b0, pop_count_seen}) + 6'sb0;
-	assign u18_output_port = $signed({1'b0, push_count_seen}) - $signed({1'b0, next_pop_count}) + 6'sb0;
+	assign u13_output_port = $signed({1'b0, next_push_count}) - $signed({1'b0, pop_count_seen});
+	assign u18_output_port = $signed({1'b0, push_count_seen}) - $signed({1'b0, next_pop_count});
 	assign output_port_data = output_data_data;
 endmodule
 

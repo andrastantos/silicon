@@ -65,7 +65,7 @@ module CdcCounter (
 		.reset_port(output_reset_port)
 	);
 
-	assign u_output_port = $signed({1'b0, count}) - $signed({1'b0, 1'h1}) + 5'sb0;
+	assign u_output_port = $signed({1'b0, count}) - $signed({1'b0, 1'h1});
 	assign u2_output_port = count + 1'h1 + 5'b0;
 	assign next_input_count = next_count;
 	assign input_count = count;

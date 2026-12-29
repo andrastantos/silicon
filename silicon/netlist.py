@@ -77,16 +77,20 @@ class XNet(object):
     def num_junctions(self, *, include_source: bool) -> int:
         return len(self._sinks) + len(self._aliases) + len(self._transitions) + int(self._source is not None and include_source)
 
-    def add_rhs_expression(self, scope: 'Module', expr: str, precedence: int, verilog_bit_width: Optional[int], back_end: 'BackEnd') -> None:
+    def add_rhs_expression(self, scope: 'Module', expr: str, precedence: int, verilog_bit_width: Optional[int], back_end_signed: Optional[bool], back_end: 'BackEnd') -> None:
         if verilog_bit_width is None:
             verilog_bit_width = self.get_num_bits()
+        if back_end_signed is None:
+            back_end_signed = self._is_signed()
         assert scope is None or is_module(scope)
         state = back_end.get_net_state(self, scope)
         if state.rhs_expression is None:
-            state.rhs_expression = (expr, precedence, verilog_bit_width)
+            state.rhs_expression = (expr, precedence, verilog_bit_width, back_end_signed)
         else:
-            current = state.rhs_expression
-            assert current[0] == expr and current[1] == precedence and current[2] == verilog_bit_width
+            assert state.rhs_expression == (expr, precedence, verilog_bit_width, back_end_signed)
+
+    def _is_signed(self) -> bool:
+        return bool(getattr(self.get_net_type(), "signed", False))
 
     def get_rhs_expression(self, scope: 'Module', back_end: 'BackEnd', allow_expression: bool = True) -> Tuple[str, int]:
         assert scope is None or is_module(scope)
@@ -106,18 +110,23 @@ class XNet(object):
             # 1. Add the right-sized 0 to the expression (i.e. a*b + 16'b0)
             # 2. Break the sub-expression out into it's own (i.e. logic [15:0] something; something = a*b;)
             # We will do #2 if a name exists, and #1 otherwise
-            expr, precedence, verilog_bit_count = state.rhs_expression
-            if verilog_bit_count >= self.get_num_bits():
+            expr, precedence, verilog_bit_count, back_end_signed = state.rhs_expression
+            def match_sign(expr: str, precedence: int) -> Tuple[str, int]:
+                # An operation with signed operands is signed in Verilog, even if its result can't be negative. If the expression around
+                # it is unsigned, its operands would become unsigned as well, and so zero-extended.
+                if back_end_signed and not self._is_signed():
+                    return back_end.unsigned_cast(expr), 0
                 return expr, precedence
+            if verilog_bit_count >= self.get_num_bits():
+                return match_sign(expr, precedence)
             name = self.get_lhs_name(scope, back_end, allow_implicit=False, mark_assigned=True)
             if name is not None:
                 return name, 0
             op_prec = back_end.get_operator_precedence("+", False)
             expr, _ = back_end.wrap_expression(expr, precedence, op_prec)
             # A signed expression must be padded with a signed 0: an unsigned one would make the whole expression unsigned
-            signed = bool(getattr(self.get_net_type(), "signed", False))
-            expr = f"{expr} + {self.get_num_bits()}'{'s' if signed else ''}b0"
-            return expr, op_prec
+            expr = f"{expr} + {self.get_num_bits()}'{'s' if back_end_signed else ''}b0"
+            return match_sign(expr, op_prec)
         else:
             # We are going to return a name. We have to make sure that an eventual assignment to that name is made
             make_name_used = True

@@ -65,6 +65,34 @@ def _(s): s.o <<= -s.a + s.b
 @case("neg_signed_add", {"a": U(4), "b": S(8)})
 def _(s): s.o <<= -s.a + s.b
 
+# Operations with signed inputs, but a result that can't be negative: signed in Verilog, but unsigned for Silicon
+@case("signed_and_unsigned_operand", {"a": S(3), "b": U(6), "c": U(6)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= s.c ^ (s.a & s.b)
+    s.p <<= (s.a & s.b) + s.c
+    s.q <<= (s.a & s.b) >= s.c
+@case("positive_signed_sum_compare", {"a": S(4), "b": U(4)})
+def _(s): s.o <<= s.a + 8 <= s.b
+@case("not_positive_difference", {"a": U(1), "b": S(1)})
+def _(s): s.o <<= ~(s.a - s.b)
+@case("concat_positive_difference", {"a": S(3), "b": S(3)})
+def _(s): s.o <<= concat(s.a, 4 - s.b)
+@case("positive_negation_xor", {"a": S(3), "b": U(4)})
+def _(s): s.o <<= -(s.a - 4) ^ s.b
+@case("positive_signed_product", {"a": S(3), "b": S(2), "c": U(6)})
+def _(s): s.o <<= ((s.a - 4) * (s.b - 2)) ^ s.c
+
+# Operations whose operands are wider than their result
+@case("masked_operand", {"a": U(8), "b": U(3), "c": U(3), "d": U(8)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= ((s.a & 7) | ~s.b) == s.c
+    s.p <<= ((s.a & 7) | ~s.b) + s.d
+    s.q <<= ((s.a & 7) ^ ~s.b) >> 1
+@case("masked_signed_operand", {"a": S(8), "b": U(3), "c": U(3)}, ("o", "p"))
+def _(s):
+    s.o <<= ((s.a & s.c) | ~s.b) == s.c
+    s.p <<= Select(s.a == s.c, s.a & s.c, ~s.b) == s.c
+
 # Selects with narrower values or an expression as selector
 @case("selectone_not_value", {"c": logic, "a": U(4), "b": U(8)})
 def _(s): s.o <<= SelectOne(s.c, ~s.a, ~s.c, s.b)
