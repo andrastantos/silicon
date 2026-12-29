@@ -811,7 +811,8 @@ class Number(NetTypeFactory):
             if back_end.support_cast or (not need_int_size_cast and not need_sign_cast):
                 back_end_width = self.output_port.length
                 if not need_int_size_cast:
-                    back_end_width = max(get_back_end_width(self.input_port, back_end, target_namespace), back_end_width)
+                    added_precision = max(self.output_port.precision - self.input_port.precision, 0)
+                    back_end_width = max(get_back_end_width(self.input_port, back_end, target_namespace) + added_precision, back_end_width)
                 yield InlineExpression(self.output_port, ret_val, precedence, back_end_width)
             else:
                 yield inline_statement_from_expression(back_end, target_namespace, ret_val, self.output_port)
