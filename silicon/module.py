@@ -1595,6 +1595,8 @@ class Module(object):
             3. All wires (names and types)
             4. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
                that is, leaf nodes first, top level last.
+            5. How all of these are connected inside the module. The body can depend on more than what's listed above, for example on
+               methods that were called on the instance before.
             """
             def junction_key(name: str, junction: 'Junction') -> Tuple:
                 kind = type(junction.get_underlying_junction())
@@ -1609,8 +1611,38 @@ class Module(object):
                 type(self._true_module),
                 tuple(junction_key(name, port) + (is_input_port(port) and port.has_driver(), ) for name, port in self.get_ports().items()),
                 tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
-                tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules)
+                tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules),
+                self._get_wiring_key()
             )
+
+        def _get_wiring_key(self) -> Tuple:
+            """
+            Describes the connections inside the module, in a way that's the same for two instances with the same wiring: junctions are
+            identified by their position. The result has the position of the source for each junction that has one within the module.
+            """
+            junctions = []
+            positions = {}
+            def add_with_members(junction: Junction) -> None:
+                for member in junction.get_all_member_junctions(add_self=True):
+                    positions[id(member)] = len(junctions)
+                    junctions.append(member)
+
+            for junction in self.get_junctions():
+                add_with_members(junction)
+            for sub_module in self._sub_modules:
+                for port in sub_module.get_ports().values():
+                    add_with_members(port)
+            connections = []
+            for idx, junction in enumerate(junctions): # This can grow while we're iterating over it
+                for _, source_edge in junction._partial_sources:
+                    # The rest of the connections are either outside of the module or inside one of the sub-modules
+                    if source_edge.scope is self._true_module:
+                        source = source_edge.far_end
+                        if id(source) not in positions:
+                            # Some helper wires (the data members of an interface for example) are not registered in the module
+                            add_with_members(source)
+                        connections.append((idx, positions[id(source)]))
+            return tuple(connections)
 
         def is_equivalent(self, other: 'Module') -> bool:
             """

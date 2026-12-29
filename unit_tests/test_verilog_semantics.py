@@ -13,6 +13,7 @@ Needs 'iverilog' and 'vvp' on the PATH; skipped otherwise.
 import enum
 import os
 import random
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1236,6 +1237,98 @@ def test_optional_input_passed_on(connected, module_class):
     verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
     assert [row["o"] for row in silicon_results[1::2]] == expected
     assert [row["o"] for row in verilog_results[1::2]] == expected
+
+class _ConfigurableData(ReadyValid):
+    data = U(4)
+
+class _Configurable(Module):
+    """
+    A module that gets configured by calling a method on it, the same way as FSM does
+    """
+    a = Input(U(4))
+    b = Input(U(4))
+    c = Input(U(4))
+    o = Output(U(4))
+    def construct(self):
+        self._config = []
+    def configure(self, value: str) -> Module:
+        self._config.append(value)
+        return self
+
+class _SelectInput(_Configurable):
+    def body(self):
+        self.o <<= getattr(self, self._config[0]) ^ self.c
+
+class _PassThrough(_Configurable):
+    def body(self):
+        self.o <<= getattr(self, self._config[0])
+
+class _InternalWiring(_Configurable):
+    def body(self):
+        sums = {"a": (self.a + self.b)[3:0], "b": (self.a + self.c)[3:0]}
+        first = sums.pop(self._config[0])
+        self.o <<= first ^ (sums.popitem()[1] & self.b)
+
+class _PartialAssignment(_Configurable):
+    def body(self):
+        value = Wire(U(4))
+        value[1:0] <<= getattr(self, self._config[0])[1:0]
+        value[3:2] <<= self.c[1:0]
+        self.o <<= value
+
+class _Interfaces(_Configurable):
+    def body(self):
+        self.streams = Wire(_ConfigurableData), Wire(_ConfigurableData)
+        for stream, data in zip(self.streams, (self.a, self.b)):
+            stream.valid <<= self.c[0]
+            stream.data <<= data
+        self.pass_on = _PassInterface()
+        self.pass_on.first <<= self.streams[self._config[0] == "b"]
+        self.pass_on.second <<= self.streams[self._config[0] == "a"]
+        self.o <<= self.pass_on.o
+
+class _PassInterface(Module):
+    first = Input(_ConfigurableData)
+    second = Input(_ConfigurableData)
+    o = Output(U(4))
+    def body(self):
+        self.first.ready <<= self.second.valid
+        self.second.ready <<= self.first.valid
+        self.o <<= Select(self.first.valid, self.second.data, self.first.data)
+
+@requires_iverilog
+@pytest.mark.parametrize("module_class", (_SelectInput, _PassThrough, _InternalWiring, _PartialAssignment, _Interfaces))
+def test_different_wiring(module_class):
+    """
+    Instances with the same parts can only share a module if these are connected in the same way
+    """
+    def body(s):
+        s.first = module_class().configure("a")
+        s.second = module_class().configure("b")
+        s.third = module_class().configure("a")
+        for name, output in (("first", "o1"), ("second", "o2"), ("third", "o3")):
+            instance = getattr(s, name)
+            for input in ("a", "b", "c"):
+                port = getattr(instance, input)
+                port <<= getattr(s, input)
+            port = getattr(s, output)
+            port <<= instance.o
+            del instance
+    inputs = {"a": U(4), "b": U(4), "c": U(4)}
+    outputs = ("o1", "o2", "o3")
+    rnd = random.Random(1)
+    vectors = [{name: rnd.randint(0, 15) for name in inputs} for _ in range(50)]
+    name = f"wiring{module_class.__name__}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results == verilog_results
+    assert all(row["o1"] == row["o3"] for row in silicon_results) and any(row["o1"] != row["o2"] for row in silicon_results)
+    # The first and the last one still share theirs
+    rtl = "\n".join(path.read_text() for path in work_dir.glob("*.sv"))
+    assert len(re.findall(rf"^module {module_class.__name__}(_\d+)? \(", rtl, re.MULTILINE)) == 2
 
 class FifoData(ReadyValid):
     data = U(8)
