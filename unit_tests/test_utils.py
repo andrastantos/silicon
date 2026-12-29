@@ -93,7 +93,7 @@ class test(Build):
             iverilog_path = which("iverilog", mode=os.X_OK)
             if iverilog_path is not None:
                 from subprocess import run
-                top = netlist.get_top_level_name()
+                top = logged_system_verilog.get_module_name(netlist.top_level)
                 cmd = (iverilog_path, "-g2005-sv", f"-s{top}") + tuple(f.filename for f in test.file_list)
                 result = run(cmd)
                 if result.returncode != 0:

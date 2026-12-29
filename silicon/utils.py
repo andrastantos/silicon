@@ -1,4 +1,4 @@
-from typing import Union, Sequence, Any, Optional, Iterable, Dict, List, Callable, IO, Sequence, Tuple, Generator, Set, Iterator
+from typing import Container, Union, Sequence, Any, Optional, Iterable, Dict, List, Callable, IO, Sequence, Tuple, Generator, Set, Iterator
 from .exceptions import SyntaxErrorException, AdaptTypeError
 from threading import RLock
 from inspect import Parameter, Signature, signature
@@ -368,6 +368,14 @@ def get_caller_local_junctions(frame_cnt: int = 1) -> Dict[str, 'Junction']:
     del value
     del caller_frame
     return caller_local_junctions
+
+def get_numbered_name(name: str, number: int, used_names: Container[str]) -> str:
+    """
+    Returns 'name' with the first number that makes it different from all the used names, starting from 'number'
+    """
+    while f"{name}_{number}" in used_names:
+        number += 1
+    return f"{name}_{number}"
 
 _method_signatures: 'WeakKeyDictionary[Callable, Signature]' = WeakKeyDictionary()
 

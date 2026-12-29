@@ -48,8 +48,8 @@ class InlineExpression(InlineBlock):
         inline_port = first(self.target_ports)
         assert not inline_port.is_composite()
         xnet = netlist.get_xnet_for_junction(inline_port)
-        xnet.add_rhs_expression(scope, self.expression, self.precedence, self.verilog_bit_width)
-        inline_port_name = xnet.get_lhs_name(scope, allow_implicit=False)
+        xnet.add_rhs_expression(scope, self.expression, self.precedence, self.verilog_bit_width, back_end)
+        inline_port_name = xnet.get_lhs_name(scope, back_end, allow_implicit=False)
         if inline_port_name is not None:
             return f"{xnet.generate_assign(inline_port_name, self.expression, back_end)}\n"
         else:
@@ -383,7 +383,7 @@ class Module(object):
         if not all(input.is_specialized() and is_number(input.get_net_type()) for input in inputs):
             return False
         xnet = target_namespace._impl.netlist.get_xnet_for_junction(output_port)
-        _, _, verilog_bit_width = xnet.rhs_expressions[target_namespace]
+        _, _, verilog_bit_width = back_end.get_net_state(xnet, target_namespace).rhs_expression
         is_padded = verilog_bit_width < output_port.length
         if not is_padded and max(input.length for input in inputs) != output_port.length:
             return False
@@ -459,7 +459,7 @@ class Module(object):
         if not self_inline_support:
             xnet_attributes = self._impl.get_xnet_attributes(back_end)
             for xnet in xnet_attributes.keys():
-                xnet.make_name_explicit(self)
+                xnet.force_declaration(self, back_end)
 
             # Mark all inputs assigned and all outputs used in this scope.
             interface_port_names = set()
@@ -467,9 +467,9 @@ class Module(object):
                 xnets = self._impl.netlist.get_xnets_for_junction(port, port_name)
                 for name, (xnet, junction) in xnets.items():
                     if is_output_port(junction):
-                        xnet.use_name(self, name)
+                        xnet.use_name(self, name, back_end)
                     elif is_input_port(junction):
-                        xnet.assign_name(self, name)
+                        xnet.assign_name(self, name, back_end)
                     else:
                         assert False
                     interface_port_names.add(name) # This used to be port.interface_name. There's no direct equivalent for it in this new world though...
@@ -486,8 +486,7 @@ class Module(object):
                             inline_str += "\n"
                         rtl_inline_assignments += inline_str
                 if not has_inline_support:
-                    module_class_name = self._impl.netlist.get_module_class_name(sub_module)
-                    assert module_class_name is not None
+                    module_class_name = back_end.get_module_name(sub_module)
 
                     if rtl_instantiations != "":
                         rtl_instantiations += "\n"
@@ -560,28 +559,28 @@ class Module(object):
                     while rtl_instantiations[-1] in "\n,":
                         rtl_instantiations = rtl_instantiations[:-1]
                     rtl_instantiations += "\n);\n"
-                if not has_inline_support and not self._impl._body_generated:
-                    sub_module._impl._generate_needed = True
+                if not has_inline_support and self not in back_end.generated_modules:
+                    back_end.modules_to_generate.add(sub_module)
 
             # By now, it's known which name of the nets has the driver
             for xnet, attributes in xnet_attributes.items():
-                rtl_attributes[xnet.get_best_name(self)] = attributes
+                rtl_attributes[xnet.get_best_name(self, back_end)] = attributes
 
             # Next, generate all the required wire definitions.
             for xnet in self._impl.netlist.get_xnets_for_module(self):
                 if xnet.get_net_type() is not None:
-                    is_driven = xnet.is_driven_in(self)
-                    if not is_driven and xnet.get_explicit_names(self, add_used=True, add_assigned=True, exclude_assigned=False) is None:
+                    is_driven = xnet.is_driven_in(self, back_end)
+                    if not is_driven and xnet.get_explicit_names(self, back_end, add_used=True, add_assigned=True, exclude_assigned=False) is None:
                         # An unconnected input that's not in the generated code either. Asking for its expression would mark its name as used.
                         continue
                     xnet_rhs_expression, _ = xnet.get_rhs_expression(self, back_end)
-                    names = xnet.get_explicit_names(self, add_used=True, add_assigned=True, exclude_assigned=False)
+                    names = xnet.get_explicit_names(self, back_end, add_used=True, add_assigned=True, exclude_assigned=False)
                     if names is not None:
                         for name in names:
                             if name not in interface_port_names:
                                 attributes = back_end.generate_attributes(rtl_attributes.get(name, {}))
                                 rtl_wire_definitions += f"{attributes}{xnet.get_net_type().generate_type_ref(back_end)} {name};\n"
-                    names = xnet.get_explicit_names(self, add_used=True, add_assigned=False, exclude_assigned=True)
+                    names = xnet.get_explicit_names(self, back_end, add_used=True, add_assigned=False, exclude_assigned=True)
                     if names is not None:
                         for name in names:
                             # Without a driver, the expression is one of the names. That one stays unconnected.
@@ -671,8 +670,6 @@ class Module(object):
                 # During XNet creation these wires promoted to the _wire map.
                 # This map is indexed by id(wire) to work around the elaboration context __eq__ override problem.
                 self._local_wires: Dict[int, Junction] = dict()
-                self._generate_needed = False # Set to True if body generation is needed, False if not (that is if module got inlined)
-                self._body_generated = False # Set to true if a body was already generated. This prevents body generation, even if _generate_needed is set
                 #self._sub_modules = OrderedSet()
                 self._sub_modules: Sequence['Module'] = []
                 self._unordered_sub_modules = [] # Sub-modules first get inserted into this list. Once an output of a sub-module is accessed, it is moved into _sub_modules. Finally, when all is done, the rest of the sub-modules are moved over as well.
@@ -1777,8 +1774,7 @@ class Module(object):
         def generate_module_header(self, back_end: 'BackEnd', rtl_attributes: Dict[str, Dict[str, Union[str, int]]] = {}) -> str:
             ret_val = ""
             assert back_end.language == "SystemVerilog"
-            module_name = self.netlist.get_module_class_name(self._true_module)
-            assert module_name is not None
+            module_name = back_end.get_module_name(self._true_module)
             ret_val += "/" * 80 + "\n"
             ret_val += f"// {module_name}\n"
             ret_val += "/" * 80 + "\n"
@@ -1918,7 +1914,7 @@ class Module(object):
 
 
         def _generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> Optional[str]:
-            if not self._generate_needed:
+            if self._true_module not in back_end.modules_to_generate:
                 return None
             with ScopedAttr(self, "setattr__impl", self._setattr__generation):
                 return self._true_module.generate(netlist, back_end)

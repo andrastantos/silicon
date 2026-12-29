@@ -30,7 +30,8 @@ def has_exact_width(port: Junction, back_end: 'BackEnd', target_namespace: Modul
     different. There 'a' must not stand for a 4-bit 'a' that was adapted to 8 bits, nor 'a >> 2' for its 2-bit result.
     """
     xnet = target_namespace._impl.netlist.get_xnet_for_junction(port)
-    if target_namespace in xnet.assigned_names or target_namespace not in xnet.rhs_expressions:
+    state = back_end.get_net_state(xnet, target_namespace)
+    if state.assigned_name is not None or state.rhs_expression is None:
         return True # It's a name
     source = xnet.get_source()
     return source.get_parent_module().has_exact_width(source, back_end, target_namespace)
@@ -1077,7 +1078,7 @@ class Number(NetTypeFactory):
         def get_lhs_name(cls, for_junction: Junction, back_end: 'BackEnd', target_namespace: Module, allow_implicit: bool=True) -> Optional[str]:
             assert back_end.language == "SystemVerilog"
             xnet = target_namespace._impl.netlist.get_xnet_for_junction(for_junction)
-            name = xnet.get_lhs_name(target_namespace, allow_implicit=allow_implicit)
+            name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=allow_implicit)
             if name is None:
                 return None
             return name

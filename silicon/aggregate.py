@@ -405,7 +405,7 @@ class Struct(Composite, support_reverse=False):
         ret_val += "{"
         xnets = for_junction._impl.netlist.get_xnets_for_junction(for_junction)
         for idx, (xnet, _) in enumerate(xnets.values()):
-            name = xnet.get_lhs_name(target_namespace, allow_implicit=allow_implicit)
+            name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=allow_implicit)
             if name is None:
                 return None
             if idx != 0:
@@ -481,7 +481,7 @@ class Struct(Composite, support_reverse=False):
             ret_val += "{"
             xnets = self._impl.netlist.get_xnets_for_junction(self.output_port)
             for idx, (xnet, _) in enumerate(xnets.values()):
-                name = xnet.get_lhs_name(target_namespace, allow_implicit=True)
+                name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=True)
                 assert name is not None
                 if idx != 0:
                     ret_val += ", "

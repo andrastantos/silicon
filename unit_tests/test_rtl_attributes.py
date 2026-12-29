@@ -209,14 +209,6 @@ def test_same_value_twice():
 
     assert _declarations(_generate(_elaborate(top)))["stage"] == 'keep, style = "x"'
 
-def test_generate_twice():
-    class top(_Top):
-        def body(self):
-            self.y <<= (self.a & self.b).set_rtl_attributes(keep=True) | self.b
-
-    netlist = _elaborate(top)
-    assert _generate(netlist) == _generate(netlist)
-
 def test_unused_net():
     class top(_Top):
         def body(self):
@@ -328,6 +320,22 @@ def test_synchronizer(back_end, attributes):
     for name, value in declarations.items():
         assert value == (attributes if name.startswith("stage_") else None), name
     assert not any(_declarations(rtl, "_SyncTop").values())
+
+def test_same_netlist_for_different_back_ends():
+    """
+    The declarations that one back-end needs for its attributes are not left behind for the next one
+    """
+    class top(_Top):
+        def body(self):
+            self.y <<= (self.a & self.b).mark("mark_custom", value=1) | self.b
+
+    netlist = _elaborate(top)
+    plain = _generate(netlist)
+    marked = _generate(netlist, _MarkingBackEnd)
+    assert "custom" not in plain
+    assert "(* custom = 1, other = 0 *)" in marked
+    assert _generate(netlist) == plain
+    assert _generate(netlist, _MarkingBackEnd) == marked
 
 def test_unknown_mark_changes_nothing():
     def create(mark):

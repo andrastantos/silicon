@@ -1142,3 +1142,90 @@ def test_replaced_instance():
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+def test_generate_several_times():
+    """
+    The RTL is the same each time, including the sub-modules
+    """
+    class wire(Module): # The name is a keyword, so the generated module needs another one
+        data_in = Input(Unsigned(8))
+        data_out = Output(Unsigned(8))
+        def body(self):
+            self.data_out <<= (self.data_in + 1)[7:0]
+
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        data_in = Input(Unsigned(8))
+        data_out = Output(Unsigned(8))
+        def body(self):
+            self.first = wire()
+            self.first.data_in <<= self.data_in
+            self.second = wire()
+            self.second.data_in <<= Reg(self.first.data_out)
+            self.data_out <<= self.second.data_out ^ self.data_in
+
+    def generate(**kwargs):
+        rtl = StrStream()
+        netlist.generate(SystemVerilog(rtl), **kwargs)
+        return str(rtl)
+
+    netlist, _ = _elaborate(top)
+    first = generate()
+    assert first.count("\nmodule ") == 2
+    assert generate() == first
+    assert "module other_top (" in generate(top_level_prefix="other")
+    assert generate() == first
+
+def test_module_names_of_back_ends():
+    """
+    A back-end only renames the modules that are keywords in its own language, and nothing of that is left for the next one
+    """
+    class _OtherLanguage(SystemVerilog):
+        @staticmethod
+        def get_reserved_names():
+            return ("leaf", "leaf_1")
+
+    class leaf(Module):
+        data_in = Input(logic)
+        data_out = Output(logic)
+        def body(self):
+            self.data_out <<= ~self.data_in
+
+    class top(Module):
+        data_in = Input(logic)
+        data_out = Output(logic)
+        def body(self):
+            self.inner = leaf()
+            self.data_out <<= self.inner(self.data_in)
+
+    def generate(back_end_class, **kwargs):
+        rtl = StrStream()
+        back_end = back_end_class(rtl)
+        netlist.generate(back_end, **kwargs)
+        name = back_end.get_module_name(inst.inner)
+        assert f"\nmodule {name} (" in str(rtl) and f"\t{name} inner (" in str(rtl)
+        assert f"\nmodule {back_end.get_module_name(inst)} (" in str(rtl)
+        return back_end.get_module_name(inst), name
+
+    netlist, inst = _elaborate(top)
+    assert generate(SystemVerilog) == ("top", "leaf")
+    assert generate(_OtherLanguage) == ("top", "leaf_2")
+    assert generate(SystemVerilog, name_prefix="a", top_level_prefix="b") == ("b_top", "a_leaf")
+    assert generate(_OtherLanguage, name_prefix="a") == ("top", "a_leaf_2")
+    assert generate(SystemVerilog) == ("top", "leaf")
+    assert netlist.get_module_class_name(inst.inner) == "leaf"
+
+def test_build_with_prefixes(tmp_path):
+    """
+    Icarus gets the name that the top level has in the generated code
+    """
+    class top(Module):
+        data_in = Input(logic)
+        data_out = Output(logic)
+        def body(self):
+            self.data_out <<= ~self.data_in
+
+    with ScopedAttr(Build, "_skip_iverilog", False):
+        Build.generate_rtl(top, tmp_path / "top.sv", top_level_prefix="other")
+    assert "module other_top (" in (tmp_path / "top.sv").read_text()

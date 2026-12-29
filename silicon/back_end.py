@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, IO, Tuple, Optional, Sequence, Union
+from typing import List, Dict, Any, IO, Tuple, Optional, Sequence, Set, Union
 from .module import Module
 from collections import OrderedDict
 from textwrap import indent
@@ -6,10 +6,67 @@ from pathlib import Path
 from abc import abstractmethod
 import re
 from .exceptions import SyntaxErrorException
+from .utils import get_numbered_name
+
+class NetState(object):
+    """
+    What's known about a net in one of the modules, while the code of that module is generated
+    """
+    def __init__(self):
+        self.rhs_expression: Optional[Tuple[str, int, int]] = None # The expression that drives the net, its precedence and width
+        self.assigned_name: Optional[str] = None # The name that the driver is assigned to
+        self.forced_name: Optional[str] = None # A name that gets a declaration, even if the net could be part of an expression
+        self.used_names: Set[str] = set()
 
 class BackEnd(object):
     def __init__(self):
         self.language = ""
+
+    def start_generation(self, netlist: 'Netlist', name_prefix: Optional[str] = None, top_level_prefix: Optional[str] = None) -> None:
+        """
+        Called before the code of a netlist is generated. Everything that's only known during generation is here, not in the netlist.
+
+        It stays here until the next generation starts.
+        """
+        self._module_names = self._create_module_names(netlist, name_prefix, top_level_prefix)
+        self._net_states: Dict[Tuple['XNet', Module], NetState] = {}
+        self.modules_to_generate: Set[Module] = set() # Instances that are not inlined
+        self.generated_modules: Set[Module] = set() # Instances that already have a module: their own or that of an equivalent one
+
+    def _create_module_names(self, netlist: 'Netlist', name_prefix: Optional[str], top_level_prefix: Optional[str]) -> Dict[Module, str]:
+        """
+        Returns the names of the modules in the generated code for all instances. These have the prefixes, and are not keywords:
+        elaboration doesn't know the generated language, so it can't take care of that.
+        """
+        reserved_names = frozenset(self.get_reserved_names())
+        used_names = reserved_names.union(netlist.module_to_class_map.values())
+        ret_val = {}
+        for variants in netlist.module_variants.values():
+            for name, instances in variants.items():
+                if name in reserved_names:
+                    name = get_numbered_name(name, 1, used_names)
+                    used_names |= {name}
+                for instance in instances:
+                    prefix = top_level_prefix if instance is netlist.top_level else name_prefix
+                    ret_val[instance] = name if prefix is None else f"{prefix}_{name}"
+        return ret_val
+
+    def get_module_name(self, instance: Module) -> str:
+        """
+        Returns the name of the module in the generated code that the instance uses
+        """
+        return self._module_names[instance]
+
+    def get_net_state(self, xnet: 'XNet', scope: Module) -> NetState:
+        """
+        Returns what's known about the net in the module 'scope'. It can be changed.
+        """
+        key = (xnet, scope)
+        state = self._net_states.get(key)
+        if state is None:
+            state = self._net_states[key] = NetState()
+        return state
+
     def generate_order(self, netlist: 'Netlist', file_names: Optional[Union[str, Dict[type, str]]] = None) -> Dict[Any, Tuple[Sequence['Module'], Sequence['NetType']]]:
         """
         Returns a list of modules and types per output file name. Modules are going to be generated into their corresponding files in order

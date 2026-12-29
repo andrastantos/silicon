@@ -1,11 +1,11 @@
-from typing import Container, Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
+from typing import Union, Set, Tuple, Dict, Any, Optional, List, Iterable, NamedTuple, Sequence, Callable, Generator, Literal
 import typing
 from .ordered_set import OrderedSet
 from collections import OrderedDict
 from .port import is_port
 from .port import Junction
 from .utils import is_input_port, is_output_port, is_wire, is_module, MEMBER_DELIMITER, ContextMarker, Context
-from .utils import vprint, verbose_enough, VerbosityLevels, profile
+from .utils import get_numbered_name, vprint, verbose_enough, VerbosityLevels, profile
 from itertools import chain
 from .exceptions import SyntaxErrorException
 from .stack import Stack
@@ -33,9 +33,8 @@ def fully_qualified_name(thing: Any, mangle: bool=True) -> str:
     return fqn
 class XNet(object):
     class NameStatus(object):
-        def __init__(self, *, is_explicit: bool = True, is_used: bool = False, is_input: bool = False, distance: int = 0):
+        def __init__(self, *, is_explicit: bool = True, is_input: bool = False, distance: int = 0):
             self.is_explicit = is_explicit
-            self.is_used = is_used
             self.is_input = is_input
             self.distance = distance # The number of assignments between the driver of the XNet and the junction with this name
 
@@ -46,8 +45,6 @@ class XNet(object):
         self._transitions: Set[Port] = OrderedSet()
         self._aliases: Set[Wire] = OrderedSet()
         self.scoped_names: Dict['Module', Dict[str, 'XNet.NameStatus']] = OrderedDict()
-        self.rhs_expressions: Dict['Module', Tuple[str, int]] = OrderedDict()
-        self.assigned_names: Dict['Module', str] = OrderedDict()
 
     def add_source(self, junction: 'Junction') -> None:
         assert self._source is None
@@ -80,14 +77,15 @@ class XNet(object):
     def num_junctions(self, *, include_source: bool) -> int:
         return len(self._sinks) + len(self._aliases) + len(self._transitions) + int(self._source is not None and include_source)
 
-    def add_rhs_expression(self, scope: 'Module', expr: str, precedence: int, verilog_bit_width: Optional[int]) -> None:
+    def add_rhs_expression(self, scope: 'Module', expr: str, precedence: int, verilog_bit_width: Optional[int], back_end: 'BackEnd') -> None:
         if verilog_bit_width is None:
             verilog_bit_width = self.get_num_bits()
         assert scope is None or is_module(scope)
-        if scope not in self.rhs_expressions:
-            self.rhs_expressions[scope] = (expr, precedence, verilog_bit_width)
+        state = back_end.get_net_state(self, scope)
+        if state.rhs_expression is None:
+            state.rhs_expression = (expr, precedence, verilog_bit_width)
         else:
-            current = self.rhs_expressions[scope]
+            current = state.rhs_expression
             assert current[0] == expr and current[1] == precedence and current[2] == verilog_bit_width
 
     def get_rhs_expression(self, scope: 'Module', back_end: 'BackEnd', allow_expression: bool = True) -> Tuple[str, int]:
@@ -98,19 +96,20 @@ class XNet(object):
             if net_type is None:
                 raise SyntaxErrorException(f"Can't determine unconnected value for unconnected XNet")
             return net_type.get_unconnected_value(back_end), 0
-        if scope in self.assigned_names:
-            return self.assigned_names[scope], 0
+        state = back_end.get_net_state(self, scope)
+        if state.assigned_name is not None:
+            return state.assigned_name, 0
         make_name_used = False
-        if scope in self.rhs_expressions and allow_expression:
+        if state.rhs_expression is not None and allow_expression:
             # If the Verilog width is not the same as our width, that means that (depending on the context)
             # Verilog might not evaluate the expression at the right width. There are two ways to fix that.
             # 1. Add the right-sized 0 to the expression (i.e. a*b + 16'b0)
             # 2. Break the sub-expression out into it's own (i.e. logic [15:0] something; something = a*b;)
             # We will do #2 if a name exists, and #1 otherwise
-            expr, precedence, verilog_bit_count = self.rhs_expressions[scope]
+            expr, precedence, verilog_bit_count = state.rhs_expression
             if verilog_bit_count >= self.get_num_bits():
                 return expr, precedence
-            name = self.get_lhs_name(scope, allow_implicit=False, mark_assigned=True)
+            name = self.get_lhs_name(scope, back_end, allow_implicit=False, mark_assigned=True)
             if name is not None:
                 return name, 0
             op_prec = back_end.get_operator_precedence("+", False)
@@ -128,7 +127,7 @@ class XNet(object):
         if scope == self._source.get_parent_module():
             name = None
         else:
-            name = self.get_lhs_name(scope, allow_implicit=True, mark_assigned=False)
+            name = self.get_lhs_name(scope, back_end, allow_implicit=True, mark_assigned=False)
         if name is None:
             # We end up here with an unconnected input in the instantiation scope, if that input feeds other sub-module inputs within the instance.
             port = self._source
@@ -137,15 +136,15 @@ class XNet(object):
             return port.get_net_type().get_unconnected_value(back_end), 0
         else:
             if make_name_used:
-                self.use_name(scope, name)
-            return name, 0 # This will put the returned value into self.assigned_names
+                self.use_name(scope, name, back_end)
+            return name, 0 # This will put the returned value into the assigned name
 
-    def get_lhs_name(self, scope: 'Module', *, allow_implicit: bool = True, mark_assigned: bool = True) -> Optional[str]:
+    def get_lhs_name(self, scope: 'Module', back_end: 'BackEnd', *, allow_implicit: bool = True, mark_assigned: bool = True) -> Optional[str]:
         assert scope is None or is_module(scope)
         # If we are going to mark the name assigned, get a name that's not already is so.
-        name = self.get_best_name(scope, allow_implicit=allow_implicit, exclude_assigned=mark_assigned)
+        name = self.get_best_name(scope, back_end, allow_implicit=allow_implicit, exclude_assigned=mark_assigned)
         if name is not None and mark_assigned:
-            self.assign_name(scope, name)
+            self.assign_name(scope, name, back_end)
         return name
     def generate_assign(self, sink_name: str, source_expression: str, back_end: 'BackEnd') -> str:
         return self.get_net_type().generate_assign(sink_name, source_expression, self, back_end)
@@ -166,32 +165,40 @@ class XNet(object):
         if len(self.scoped_names[scope]) == 0 or is_explicit:
             distance = self._get_distance_from_source(junction)
             self.scoped_names[scope][name] = XNet.NameStatus(is_explicit = is_explicit, is_input = is_input, distance = distance)
-    def use_name(self, scope: 'Module', name: str) -> None:
+    def use_name(self, scope: 'Module', name: str, back_end: 'BackEnd') -> None:
         assert is_module(scope)
-        self.scoped_names[scope][name].is_used = True
-    def assign_name(self, scope: 'Module', name: str) -> None:
+        assert name in self.scoped_names[scope]
+        back_end.get_net_state(self, scope).used_names.add(name)
+    def assign_name(self, scope: 'Module', name: str, back_end: 'BackEnd') -> None:
         assert is_module(scope)
         # It's actually possible that we have multiple names assigned in a scope.
         # This happens if multiple inputs to the Module are driven by the same source.
         # While it could be filtered for outside (in Moudle.Impl.generate), it's easier
         # to simply not check for it here and keep the first assigned name if multiple
         # exist.
-        #assert scope not in self.assigned_names or self.assigned_names[scope] == name
-        if scope not in self.assigned_names:
-            self.assigned_names[scope] = name
+        state = back_end.get_net_state(self, scope)
+        if state.assigned_name is None:
+            state.assigned_name = name
 
-    def make_name_explicit(self, scope: 'Module') -> None:
+    def force_declaration(self, scope: 'Module', back_end: 'BackEnd') -> None:
         """
         Makes sure that the XNet gets a declaration in the module, instead of being part of an expression
         """
-        self.scoped_names[scope][self.get_best_name(scope)].is_explicit = True
+        back_end.get_net_state(self, scope).forced_name = self.get_best_name(scope, back_end)
 
-    def is_driven_in(self, scope: 'Module') -> bool:
+    def _is_explicit(self, scope: 'Module', name: str, state: 'NetState') -> bool:
+        """
+        Returns True if the name gets a declaration, even if the net could be part of an expression
+        """
+        return self.scoped_names[scope][name].is_explicit or name == state.forced_name
+
+    def is_driven_in(self, scope: 'Module', back_end: 'BackEnd') -> bool:
         """
         Returns False if there's no driver in the generated code of the module, but the XNet still has a source. This is the case for
         the unconnected inputs of sub-modules: these are the source of their own XNet.
         """
-        return self._source is None or scope is self._source.get_parent_module() or scope in self.assigned_names or scope in self.rhs_expressions
+        state = back_end.get_net_state(self, scope)
+        return self._source is None or scope is self._source.get_parent_module() or state.assigned_name is not None or state.rhs_expression is not None
 
     def get_names(self, scope: 'Module') -> Optional[Sequence[str]]:
         assert scope is None or is_module(scope)
@@ -211,33 +218,37 @@ class XNet(object):
             return None
         return names
 
-    def get_explicit_names(self, scope: 'Module', *, add_used: bool, add_assigned: bool, exclude_assigned: bool) -> Optional[Sequence[str]]:
+    def get_explicit_names(self, scope: 'Module', back_end: 'BackEnd', *, add_used: bool, add_assigned: bool, exclude_assigned: bool) -> Optional[Sequence[str]]:
         assert scope is None or is_module(scope)
+        state = back_end.get_net_state(self, scope)
         def do_filter(entry) -> bool:
             return (
                 not entry[1].is_input and (
-                    ((entry[1].is_explicit or (add_used and entry[1].is_used)) and (not exclude_assigned or entry[0] != self.assigned_names.get(scope, None))) or
-                    ((add_assigned and not exclude_assigned) and (entry[0] == self.assigned_names.get(scope, None)))
+                    ((self._is_explicit(scope, entry[0], state) or (add_used and entry[0] in state.used_names)) and (not exclude_assigned or entry[0] != state.assigned_name)) or
+                    ((add_assigned and not exclude_assigned) and (entry[0] == state.assigned_name))
                 )
             )
         return self._get_filtered_names(scope, do_filter)
 
-    def get_used_names(self, scope: 'Module', *, add_implicit: bool = True) -> Optional[Sequence[str]]:
+    def get_used_names(self, scope: 'Module', back_end: 'BackEnd', *, add_implicit: bool = True) -> Optional[Sequence[str]]:
         assert scope is None or is_module(scope)
+        state = back_end.get_net_state(self, scope)
         def do_filter(entry) -> bool:
-            return entry[1].is_used and (entry[1].is_explicit or add_implicit)
+            return entry[0] in state.used_names and (self._is_explicit(scope, entry[0], state) or add_implicit)
         return self._get_filtered_names(scope, do_filter)
 
-    def get_used_or_assigned_names(self, scope: 'Module', *, add_implicit: bool = True) -> Optional[Sequence[str]]:
+    def get_used_or_assigned_names(self, scope: 'Module', back_end: 'BackEnd', *, add_implicit: bool = True) -> Optional[Sequence[str]]:
         assert scope is None or is_module(scope)
+        state = back_end.get_net_state(self, scope)
         def do_filter(entry) -> bool:
-            return ((entry[0] == self.assigned_names.get(scope, None)) or entry[1].is_used) and (entry[1].is_explicit or add_implicit)
+            return ((entry[0] == state.assigned_name) or entry[0] in state.used_names) and (self._is_explicit(scope, entry[0], state) or add_implicit)
         return self._get_filtered_names(scope, do_filter)
 
-    def get_best_name(self, scope: 'Module', *, allow_implicit: bool = True, exclude_assigned: bool = False) -> Optional[str]:
+    def get_best_name(self, scope: 'Module', back_end: 'BackEnd', *, allow_implicit: bool = True, exclude_assigned: bool = False) -> Optional[str]:
         assert scope is None or is_module(scope)
-        if scope in self.assigned_names and not exclude_assigned:
-            return self.assigned_names[scope]
+        state = back_end.get_net_state(self, scope)
+        if state.assigned_name is not None and not exclude_assigned:
+            return state.assigned_name
         names = self.scoped_names.get(scope)
         if not names:
             # Imagine an input port in the instantiation scope that is left unconnected. This XNet actually 'lives' in the
@@ -245,8 +256,8 @@ class XNet(object):
             return None
         # Use the name that's the closest to the driver: for 'x <<= a & b; y <<= x', that's x. If there are several of those, prefer
         # one that's needed anyway, such as an output port. If that doesn't decide it either, it's the one that was added first.
-        best_name, best_status = min(names.items(), key=lambda item: (not item[1].is_explicit, item[1].distance, not item[1].is_used))
-        if not allow_implicit and not best_status.is_explicit:
+        best_name = min(names, key=lambda name: (not self._is_explicit(scope, name, state), names[name].distance, name not in state.used_names))
+        if not allow_implicit and not self._is_explicit(scope, best_name, state):
             return None
         return best_name
 
@@ -569,23 +580,13 @@ class Netlist(object):
             return set()
         return self.module_to_xnet_map[module]
 
-    def get_module_class_name(self, module_instance: 'Module', add_prefix: bool = True) -> Optional[str]:
+    def get_module_class_name(self, module_instance: 'Module') -> Optional[str]:
+        """
+        Returns the name of the module that the instance uses, as decided by elaboration. Its name in the generated code can be
+        different: see 'BackEnd.get_module_name'.
+        """
         assert is_module(module_instance)
-
-        prefix = ""
-        if add_prefix:
-            if module_instance is self.top_level:
-                try:
-                    prefix = self.top_level_prefix
-                except AttributeError: pass
-            else:
-                try:
-                    prefix = self.name_prefix
-                except AttributeError: pass
-
-        if module_instance not in self.module_to_class_map:
-            return None
-        return prefix + self.module_to_class_map[module_instance]
+        return self.module_to_class_map.get(module_instance, None)
 
     def register_module(self, module: 'Module'):
         assert is_module(module)
@@ -595,6 +596,9 @@ class Netlist(object):
         self.symbol_table[self.get_current_scope()].add_auto_symbol(module)
 
     def get_top_level_name(self) -> str:
+        """
+        Returns the name of the top level module, as decided by elaboration (see 'get_module_class_name')
+        """
         return self.get_module_class_name(self.top_level)
 
     class Elaborator(object):
@@ -694,7 +698,7 @@ class Netlist(object):
                         if self.module_class_short_name_map[module_class_short_name] != module_class_base_name:
                             module_class_name = module_class_base_name
                     if variant_cnt != 0:
-                        module_class_name = self._get_numbered_name(module_class_name, variant_cnt+1, used_names)
+                        module_class_name = get_numbered_name(module_class_name, variant_cnt+1, used_names)
                     used_names.add(module_class_name)
                     variant_instances = [module]
                     self.module_variants[module_class_base_name][module_class_name] = variant_instances
@@ -747,37 +751,6 @@ class Netlist(object):
         vprint(VerbosityLevels.instantiation, "Module hierarchy:")
         print_submodules(self.top_level)
 
-    @staticmethod
-    def _get_numbered_name(name: str, number: int, used_names: Container[str]) -> str:
-        """
-        Returns 'name' with the first number that makes it different from all the used names, starting from 'number'
-        """
-        while f"{name}_{number}" in used_names:
-            number += 1
-        return f"{name}_{number}"
-
-    def _rename_reserved_module_classes(self, back_end: 'BackEnd') -> None:
-        """
-        Changes the names of module classes that are keywords in the generated language.
-
-        Elaboration doesn't know what that language is, so it can't take care of this.
-        """
-        reserved_names = frozenset(back_end.get_reserved_names())
-        used_names = set(self.module_to_class_map.values())
-        for module_class_base_name, variants in self.module_variants.items():
-            if reserved_names.isdisjoint(variants.keys()):
-                continue
-            renamed_variants = OrderedDict()
-            for module_class_name, variant_instances in variants.items():
-                if module_class_name in reserved_names:
-                    # Only the first variant can be a keyword: the rest are numbered already
-                    module_class_name = self._get_numbered_name(module_class_name, 1, used_names)
-                    used_names.add(module_class_name)
-                    for module in variant_instances:
-                        self.module_to_class_map[module] = module_class_name
-                renamed_variants[module_class_name] = variant_instances
-            self.module_variants[module_class_base_name] = renamed_variants
-
     @profile
     def generate(
         self,
@@ -788,23 +761,15 @@ class Netlist(object):
         name_prefix: Optional[str] = None,
         top_level_prefix: Optional[str] = None,
     ) -> None:
+        """
+        Generates the RTL with the given back-end. This can be done several times, for different back-ends for example.
+        """
         from .utils import str_block
 
-        self._rename_reserved_module_classes(back_end)
+        back_end.start_generation(self, name_prefix, top_level_prefix)
         streams = back_end.generate_order(self, file_names, out_dir)
 
-        #if name_prefix is not None:
-        #    def filter_symbol(_, obj) -> bool:
-        #        return is_module(obj)
-        #    self.symbol_table.prefix_symbols(name_prefix, filter_symbol)
-        #if top_level_prefix is not None:
-        #    def filter_top(_, obj) -> bool:
-        #        return obj is self.top_level
-        #    self.symbol_table.top.prefix_symbols(top_level_prefix, filter_top)
-        self.top_level_prefix = top_level_prefix + "_" if top_level_prefix is not None else ""
-        self.name_prefix = name_prefix + "_" if name_prefix is not None else ""
-
-        self.top_level._impl._generate_needed = True
+        back_end.modules_to_generate.add(self.top_level)
         for stream, (modules, types) in streams.items():
             with stream as strm:
                 type_impls = ""
@@ -820,13 +785,10 @@ class Netlist(object):
                         strm.write(str_block(module_impl, "", "\n\n\n"))
                     # Mark all instances of the same variant as no body needed
                     module_class_base_name = fully_qualified_name(module)
-                    module_class_name = self.get_module_class_name(module, add_prefix=False)
+                    module_class_name = self.get_module_class_name(module)
                     for module_inst in self.module_variants[module_class_base_name][module_class_name]:
-                        module_inst._impl._generate_needed = False
-                        module_inst._impl._body_generated = True
-
-        delattr(self, "top_level_prefix")
-        delattr(self, "name_prefix")
+                        back_end.modules_to_generate.discard(module_inst)
+                        back_end.generated_modules.add(module_inst)
 
     def simulate(
         self,
