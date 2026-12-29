@@ -104,13 +104,13 @@ from .auto_input import ClkPort
 from .net_type import NetType
 from collections import OrderedDict
 from dataclasses import dataclass
-from .back_end import MemoryStyle
+from .memory_style import MemoryStyle
 from .composite import Struct
 from .utils import str_block, is_power_of_two, first
 from .sym_table import SymbolTable
 from .netlist import Netlist
 from .exceptions import SyntaxErrorException, InvalidPortError
-from typing import Optional, Sequence, Generator, Union, List, Dict, BinaryIO, TextIO, Callable
+from typing import Any, Optional, Sequence, Generator, Union, List, Dict, BinaryIO, TextIO, Callable
 from .number import logic, Unsigned
 from .utils import TSimEvent, EdgeTrigger, explicit_adapt
 from textwrap import indent
@@ -991,18 +991,6 @@ class Memory(GenericModule):
     def get_port_count(self) -> int:
         return len(self.config.port_configs)
 
-    def mark_memory_style(self, style: MemoryStyle) -> 'Memory':
-        """
-        Tells the synthesis tool what kind of memory to use:
-
-            self.ram = Memory(config).mark_memory_style(MemoryStyle.block)
-
-        The back-end for the tool turns this into an attribute (see 'mark'). Returns the memory.
-        """
-        if not isinstance(style, MemoryStyle):
-            raise SyntaxErrorException(f"The style of {self} must be a MemoryStyle. It is {style!r}")
-        return self.mark("mark_memory_style", style=style)
-
     def has_instance_attributes(self) -> bool:
         return False # They are for the array in the body
 
@@ -1021,14 +1009,23 @@ class Memory(GenericModule):
         """
         return all(port_config.registered_output for port_config in self._get_read_port_configs())
 
+    def _can_be_block_memory(self) -> bool:
+        """
+        Memory blocks have a register on the input or the output of all ports
+        """
+        return all(port_config.registered_input or port_config.registered_output for port_config in self._get_read_port_configs())
+
+    def accepts_default_mark(self, mark: str, **arguments: Any) -> bool:
+        # A default is for all the memories in a module, so it doesn't have to be possible for each one of them
+        return mark == "mark_memory_style" and (arguments["style"] != MemoryStyle.block or self._can_be_block_memory())
+
     def _check_memory_style(self) -> None:
-        styles = tuple(dict(arguments)["style"] for mark, arguments in self._impl._instance_marks if mark == "mark_memory_style")
-        if len(styles) > 1:
-            raise SyntaxErrorException(f"{self} is marked with different memory styles: {', '.join(style.name for style in styles)}")
-        if MemoryStyle.block in styles:
-            for port_config in self._get_read_port_configs():
-                if not port_config.registered_input and not port_config.registered_output:
-                    raise SyntaxErrorException(f"{self} can't be a block RAM: port {port_config.real_prefix}data_out has no register on its input or output")
+        """
+        Checks the style that's set on the memory itself. That's not a default, so it has to be possible.
+        """
+        for arguments in self._impl.get_own_marks("mark_memory_style"):
+            if arguments["style"] == MemoryStyle.block and not self._can_be_block_memory():
+                raise SyntaxErrorException(f"{self} can't be a block RAM: it has a port that can read without a register on its input or output")
 
     def body(self):
         from copy import deepcopy

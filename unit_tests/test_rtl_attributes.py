@@ -629,5 +629,212 @@ def test_bad_memory_style():
     _elaborate(_memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.distributed), registered=False))
     _expect_error(
         _memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.block).mark_memory_style(MemoryStyle.registers)),
-        "marked with different memory styles: block, registers"
+        "different values on Memory instance"
     )
+
+class _Stream(ReadyValid):
+    data = Unsigned(8)
+
+def _fifo_top(*fifos):
+    """
+    Creates a class with a chain of FIFOs. Each function in 'fifos' creates one.
+    """
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        input_port = Input(_Stream)
+        output_port = Output(_Stream)
+        def body(self):
+            stream = self.input_port
+            self.fifos = tuple(function() for function in fifos)
+            for fifo in self.fifos:
+                fifo.input_port <<= stream
+                stream = fifo.output_port
+                if isinstance(fifo, CdcFifo):
+                    fifo.input_clock_port <<= self.clk
+                    fifo.input_reset_port <<= self.rst
+                    fifo.output_clock_port <<= self.clk
+                    fifo.output_reset_port <<= self.rst
+            self.output_port <<= stream
+            del fifo, stream
+    return top
+
+@pytest.mark.parametrize("fifo_class", (Fifo, ZeroDelayFifo, CdcFifo))
+def test_fifo_memory_style(fifo_class):
+    netlist = _elaborate(_fifo_top(lambda: fifo_class(16).mark_memory_style(MemoryStyle.block)))
+    for back_end, attributes in ((YosysSystemVerilog, 'ram_style = "block"'), (_quartus, 'ramstyle = "M10K"'), (SystemVerilog, None)):
+        rtl = _generate(netlist, back_end)
+        assert _array_attributes(rtl) == [attributes]
+        assert set(_instance_attributes(rtl).values()) == {None}
+
+def test_fifos_with_different_memory_styles():
+    rtl = _generate(_elaborate(_fifo_top(
+        lambda: Fifo(16),
+        lambda: Fifo(16).mark_memory_style(MemoryStyle.block),
+        lambda: Fifo(16).mark_memory_style(MemoryStyle.distributed),
+        lambda: Fifo(16).mark_memory_style(MemoryStyle.block).mark_memory_style(MemoryStyle.block),
+    )), YosysSystemVerilog)
+    assert sorted(_array_attributes(rtl), key=str) == [None, 'ram_style = "block"', 'ram_style = "distributed"']
+
+@pytest.mark.parametrize("depth", (0, 1))
+def test_fifo_without_memory_ignores_style(depth):
+    """
+    A design can mark all of its FIFOs, whatever their depth is
+    """
+    def generate(mark):
+        return _generate(_elaborate(_fifo_top(lambda: mark(Fifo(depth)))), YosysSystemVerilog)
+    assert generate(lambda fifo: fifo.mark_memory_style(MemoryStyle.block)) == generate(lambda fifo: fifo)
+
+def test_bad_fifo_memory_style():
+    _expect_error(_fifo_top(lambda: Fifo(16).mark_memory_style("block")), "must be a MemoryStyle")
+    _expect_error(
+        _fifo_top(lambda: Fifo(16).mark_memory_style(MemoryStyle.block).mark_memory_style(MemoryStyle.registers)),
+        "different values on Fifo instance"
+    )
+
+class _Rams(GenericModule):
+    """
+    Three memories: one that can be anything, one that can't be a block RAM, and one that's two levels down
+    """
+    addr = Input(Unsigned(4))
+    data_in = Input(Unsigned(8))
+    data_out = Output(Unsigned(8))
+    clk = ClkPort()
+    def construct(self, own_style=None, inner_style=None):
+        self.own_style = own_style
+        self.inner_style = inner_style
+    def body(self):
+        def create(registered):
+            return Memory(MemoryConfig((MemoryPortConfig(Unsigned(4), Unsigned(8), registered_input=registered), )))
+        self.ram = create(True)
+        self.asynchronous = create(False)
+        self.inner = _InnerRam()
+        if self.own_style is not None:
+            self.ram.mark_memory_style(self.own_style)
+        if self.inner_style is not None:
+            self.inner.mark_memory_style(self.inner_style)
+        for memory in (self.ram, self.asynchronous, self.inner):
+            memory.addr <<= self.addr
+            memory.data_in <<= self.data_in
+        del memory
+        self.data_out <<= self.ram.data_out ^ self.asynchronous.data_out ^ self.inner.data_out
+
+class _InnerRam(Module):
+    addr = Input(Unsigned(5))
+    data_in = Input(Unsigned(8))
+    data_out = Output(Unsigned(8))
+    clk = ClkPort()
+    def body(self):
+        # The size tells it apart from the other ones
+        self.ram = Memory(MemoryConfig((MemoryPortConfig(Unsigned(5), Unsigned(8)), )))
+        self.ram.addr <<= self.addr
+        self.ram.data_in <<= self.data_in
+        self.data_out <<= self.ram.data_out
+
+def _rams_top(*cores):
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(4))
+        data_in = Input(Unsigned(8))
+        data_out = Output(Unsigned(8))
+        def body(self):
+            self.cores = tuple(function() for function in cores)
+            for core in self.cores:
+                core.addr <<= self.addr
+                core.data_in <<= self.data_in
+            del core
+            outputs = tuple(core.data_out for core in self.cores)
+            self.data_out <<= xor_gate(*outputs) if len(outputs) > 1 else outputs[0]
+    return top
+
+def _get_styles(core, netlist) -> tuple:
+    """
+    Returns the styles of the three memories
+    """
+    back_end = YosysSystemVerilog(StrStream())
+    netlist.generate(back_end)
+    rtl = str(back_end.stream_class)
+    def get_style(memory):
+        text = re.search(rf"^module {back_end.get_module_name(memory)} \(.*?^endmodule", rtl, re.DOTALL | re.MULTILINE).group(0)
+        attributes, = _array_attributes(text)
+        return attributes and re.fullmatch('ram_style = "(.*)"', attributes).group(1)
+    return tuple(get_style(memory) for memory in (core.ram, core.asynchronous, core.inner.ram))
+
+BLOCK, DISTRIBUTED, REGISTERS, AUTO = MemoryStyle.block, MemoryStyle.distributed, MemoryStyle.registers, MemoryStyle.auto
+
+@pytest.mark.parametrize("top_style, core_style, own_style, inner_style, expected", (
+    (None, None, None, None, (None, None, None)),
+    (None, DISTRIBUTED, None, None, ("distributed", "distributed", "distributed")),
+    (REGISTERS, None, None, None, ("registers", "registers", "registers")),
+    (REGISTERS, DISTRIBUTED, None, None, ("distributed", "distributed", "distributed")), # The closest one counts
+    (None, DISTRIBUTED, BLOCK, None, ("block", "distributed", "distributed")),
+    (None, DISTRIBUTED, None, REGISTERS, ("distributed", "distributed", "registers")),
+    (None, DISTRIBUTED, AUTO, AUTO, (None, "distributed", None)), # Back to what the tool decides
+    (None, BLOCK, None, None, ("block", None, "block")), # Ignored where it's impossible
+    (REGISTERS, BLOCK, None, None, ("block", None, "block")), # Not even the one from further out
+))
+def test_inherited_memory_style(top_style, core_style, own_style, inner_style, expected):
+    def create_core():
+        core = _Rams(own_style, inner_style)
+        return core if core_style is None else core.mark_memory_style(core_style)
+    with Netlist().elaborate() as netlist:
+        inst = _rams_top(create_core)()
+        if top_style is not None:
+            inst.mark_memory_style(top_style)
+    assert _get_styles(inst.cores[0], netlist) == expected
+
+def test_module_sharing_with_inherited_marks():
+    styles = (BLOCK, REGISTERS, None, BLOCK)
+    def create(style):
+        return lambda: _Rams() if style is None else _Rams().mark_memory_style(style)
+    with Netlist().elaborate() as netlist:
+        inst = _rams_top(*(create(style) for style in styles))()
+    assert [_get_styles(core, netlist) for core in inst.cores] == [
+        ("block", None, "block"), ("registers", "registers", "registers"), (None, None, None), ("block", None, "block")
+    ]
+    names = [netlist.get_module_class_name(core) for core in inst.cores]
+    assert names[0] == names[3] and len(set(names)) == 3
+
+def test_default_marks():
+    """
+    Only modules that accept a default get it. 'mark' is only for the module itself.
+    """
+    class _Marked(_AddOne):
+        def accepts_default_mark(self, mark, **arguments):
+            return mark == "mark_custom" and arguments["value"] != 0
+
+    class _Middle(Module):
+        data_in = Input(Unsigned(4))
+        data_out = Output(Unsigned(4))
+        def body(self):
+            self.plain = _AddOne()
+            self.inherits = _Marked()
+            self.has_own = _Marked().mark("mark_custom", value=3)
+            self.refuses = _Marked().mark_default("mark_custom", value=0)
+            self.data_out <<= self.refuses(self.has_own(self.inherits(self.plain(self.data_in))))
+
+    class top(_Top):
+        def body(self):
+            self.middle = _Middle().mark_default("mark_custom", value=1, other=2).mark("mark_custom", value=4)
+            self.y <<= self.middle(self.a)
+
+    assert _instance_attributes(_generate(_elaborate(top), _MarkingBackEnd)) == {
+        "middle": "custom = 4, other = 0",
+        "plain": None,
+        "inherits": "custom = 1, other = 2",
+        "has_own": "custom = 3, other = 0",
+        "refuses": None
+    }
+
+def test_bad_default_marks():
+    def create(function):
+        class top(_Top):
+            def body(self):
+                self.inner = _AddOne()
+                self.y <<= self.inner(self.a)
+                function(self.inner)
+        return top
+
+    _expect_error(create(lambda inner: inner.mark_default("custom")), "must start with 'mark_'")
+    _expect_error(create(lambda inner: inner.mark_default("mark_custom", value=[1])), "must be hashable")
+    _expect_error(create(lambda inner: inner.mark_default("mark_custom", value=1).mark_default("mark_custom", value=2)), "value=1 and value=2")

@@ -10,6 +10,7 @@ from .tracer import Tracer
 from .netlist import Netlist
 from enum import Enum
 from .ordered_set import OrderedSet
+from .memory_style import MemoryStyle
 from .exceptions import SimulationException, SyntaxErrorException, InvalidPortError
 from threading import RLock
 from functools import lru_cache
@@ -205,6 +206,36 @@ class Module(object):
             raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
         self._impl.add_instance_mark(mark, arguments)
         return self
+
+    def mark_default(self, mark: str, **arguments: Any) -> 'Module':
+        """
+        Sets a mark for all the modules inside of this one that accept it (see 'accepts_default_mark'), including this one.
+
+        It's only a default: the same mark on a module that's closer, or on the module itself, replaces it. Returns the module.
+        """
+        if not mark.startswith("mark_"):
+            raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
+        self._impl.add_default_mark(mark, arguments)
+        return self
+
+    def accepts_default_mark(self, mark: str, **arguments: Any) -> bool:
+        """
+        Returns True if this module uses the mark if it's set by 'mark_default' on a module around it, or on the module itself
+        """
+        return False
+
+    def mark_memory_style(self, style: MemoryStyle) -> 'Module':
+        """
+        Tells the synthesis tool what kind of memory to use for all the memories inside of this module, or for this one, if it's a memory:
+
+            self.ram = Memory(config).mark_memory_style(MemoryStyle.block)
+            self.core = Core().mark_memory_style(MemoryStyle.distributed)
+
+        The style that's closest to the memory counts. The back-end for the tool turns this into an attribute (see 'mark'). Returns the module.
+        """
+        if not isinstance(style, MemoryStyle):
+            raise SyntaxErrorException(f"The memory style of {self} must be a MemoryStyle. It is {style!r}")
+        return self.mark_default("mark_memory_style", style=style)
 
     def has_instance_attributes(self) -> bool:
         """
@@ -676,6 +707,7 @@ class Module(object):
             self._marks: Dict[Tuple[int, str, Tuple], Junction] = OrderedDict() # By the id of the junction, the name of the mark and its arguments
             self._instance_attributes: Dict[str, Union[str, int]] = OrderedDict() # The attributes of this instance, and not of a net in it
             self._instance_marks: Dict[Tuple[str, Tuple], None] = OrderedDict() # By the name of the mark and its arguments
+            self._default_marks: Dict[str, Tuple] = OrderedDict() # The arguments by the name of the mark, for all modules inside of this one
             self._true_module = true_module
             self.supersetattr = supersetattr
             try:
@@ -1658,7 +1690,8 @@ class Module(object):
                that is, leaf nodes first, top level last.
             5. How all of these are connected inside the module. The body can depend on more than what's listed above, for example on
                methods that were called on the instance before.
-            6. The attributes and marks of the instance itself, if its body uses them, and the ones of the sub-modules, if theirs don't
+            6. The attributes and marks of the instance itself, if its body uses them, and the ones of the sub-modules, if theirs don't. This
+               includes the marks that they inherit from the modules around them (see 'mark_default').
             """
             def junction_key(name: str, junction: 'Junction') -> Tuple:
                 kind = type(junction.get_underlying_junction())
@@ -1680,7 +1713,7 @@ class Module(object):
             )
 
         def _get_instance_attributes_key(self) -> Tuple:
-            return (tuple(sorted(self._instance_attributes.items())), frozenset(self._instance_marks))
+            return (tuple(sorted(self._instance_attributes.items())), frozenset(self._get_own_and_inherited_marks()))
 
         def _get_wiring_key(self) -> Tuple:
             """
@@ -1750,6 +1783,41 @@ class Module(object):
             """
             self._instance_marks[(mark, self._get_mark_arguments(self._true_module, mark, arguments))] = None
 
+        def add_default_mark(self, mark: str, arguments: Dict[str, Any]) -> None:
+            """
+            Records a mark for all the modules inside of this one that accept it
+            """
+            mark_arguments = self._get_mark_arguments(self._true_module, mark, arguments)
+            if self._default_marks.setdefault(mark, mark_arguments) != mark_arguments:
+                first, second = (", ".join(f"{name}={value}" for name, value in args) for args in (self._default_marks[mark], mark_arguments))
+                raise SyntaxErrorException(f"{mark} is set to different values on {self._true_module}: {first} and {second}")
+
+        def get_own_marks(self, mark: str) -> Sequence[Dict[str, Any]]:
+            """
+            Returns the arguments of all the marks with this name that are set on the module itself
+            """
+            ret_val = [dict(arguments) for name, arguments in self._instance_marks if name == mark]
+            if mark in self._default_marks:
+                ret_val.append(dict(self._default_marks[mark]))
+            return ret_val
+
+        def _get_own_and_inherited_marks(self) -> Sequence[Tuple[str, Tuple]]:
+            """
+            Returns the names and arguments of all marks for this instance, including the defaults that it accepts
+            """
+            ret_val = list(self._instance_marks)
+            seen = set(mark for mark, _ in ret_val)
+            module = self._true_module
+            while module is not None:
+                for mark, arguments in module._impl._default_marks.items():
+                    if mark not in seen:
+                        # The closest one counts, even if it's not accepted
+                        seen.add(mark)
+                        if self._true_module.accepts_default_mark(mark, **dict(arguments)):
+                            ret_val.append((mark, arguments))
+                module = module._impl.parent
+            return ret_val
+
         def _get_mark_arguments(self, target: Union[Junction, 'Module'], mark: str, arguments: Dict[str, Any]) -> Tuple:
             ret_val = tuple(sorted(arguments.items()))
             try:
@@ -1763,7 +1831,7 @@ class Module(object):
             Returns the attributes for this instance, including the ones that the back-end adds for the marks
             """
             ret_val = OrderedDict(self._instance_attributes)
-            for mark, arguments in self._instance_marks:
+            for mark, arguments in self._get_own_and_inherited_marks():
                 back_end_method = getattr(back_end, mark, None)
                 if back_end_method is not None:
                     self._merge_attributes(self._true_module, ret_val, back_end_method(self._true_module, **dict(arguments)), back_end)

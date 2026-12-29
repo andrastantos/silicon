@@ -4,19 +4,10 @@ from collections import OrderedDict
 from textwrap import indent
 from pathlib import Path
 from abc import abstractmethod
-from enum import Enum
 import re
 from .exceptions import SyntaxErrorException
+from .memory_style import MemoryStyle
 from .utils import get_numbered_name
-
-class MemoryStyle(Enum):
-    """
-    The kinds of memories in an FPGA (see 'Memory.mark_memory_style')
-    """
-    auto = 0        # The tool decides
-    block = 1       # Dedicated memory blocks
-    distributed = 2 # Memory in the logic cells: LUT RAM, MLAB or SSRAM
-    registers = 3   # Registers. For ROMs, it's logic
 
 class NetState(object):
     """
