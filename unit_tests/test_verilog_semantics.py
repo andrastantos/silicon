@@ -819,6 +819,11 @@ def assert_quartus_compatible(sv_file: Path) -> None:
     assert not bad, f"a cast right after a unary operator, which Quartus rejects, in {sv_file}: {bad[:3]}"
 
 
+def assert_no_self_assignment(sv_file: Path) -> None:
+    bad = re.findall(r"^\s*assign (\S+) = \1;", sv_file.read_text(), re.MULTILINE)
+    assert not bad, f"nets assigned to themselves in {sv_file}: {bad[:3]}"
+
+
 def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path):
     name = dut.__name__
     sv_file = work_dir / f"{name}.sv"
@@ -826,6 +831,7 @@ def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path
         dut()
     netlist.generate(SystemVerilog(), file_names=str(sv_file))
     assert_quartus_compatible(sv_file)
+    assert_no_self_assignment(sv_file)
 
     lines = ["module tb;"]
     lines += [f"  logic [{t.length - 1}:0] {k};" for k, t in inputs.items()]
@@ -1388,6 +1394,61 @@ def test_unconnected_input_used(connected: bool):
     for output in ("o1", "o2", "o3"):
         assert (silicon_results[5][output] is None) == (not connected)
     assert [row["o4"] for row in verilog_results] == list(range(16))
+
+class _OpenInputs(Module):
+    clk = ClkPort()
+    rst = RstPort()
+    a = Input(U(4))
+    b = Input(U(4))
+    pair = Input(_OptionalPair)
+    o1 = Output(U(4))
+    o2 = Output(U(4))
+    def body(self):
+        self.o1 <<= Reg(self.a)
+        self.o2 <<= self.b ^ self.pair.x
+
+class _OpenInputsOuter(Module):
+    clk = ClkPort()
+    a = Input(U(4))
+    b = Input(U(4))
+    o1 = Output(U(4))
+    o2 = Output(U(4))
+    def body(self):
+        self.inner = _OpenInputs()
+        self.inner.a <<= self.a
+        self.inner.b <<= self.b
+        self.o1 <<= self.inner.o1
+        self.o2 <<= self.inner.o2
+
+@requires_iverilog
+def test_open_inputs():
+    """
+    Nets without a driver don't get any assignments, and those of inputs that aren't in the generated code don't exist
+    """
+    def body(s):
+        s.first = _OpenInputs()
+        s.first.a <<= s.a
+        s.open_net = s.first.b # Gives another name to it
+        s.second = _OpenInputsOuter()
+        s.second.a <<= s.a
+        s.o1 <<= s.first.o1
+        s.o2 <<= s.first.o2
+        s.o3 <<= s.second.o1
+        s.o4 <<= s.second.o2
+        s.o5 <<= s.open_net
+    inputs = {"clk": logic, "a": U(4)}
+    outputs = ("o1", "o2", "o3", "o4", "o5")
+    vectors = [{"clk": idx % 2, "a": idx // 2} for idx in range(32)]
+    work_dir = OUTPUT_DIR / "open_inputs"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut("open_inputs", inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results[1:] == verilog_results[1:]
+    for idx, row in enumerate(silicon_results[1:], 1):
+        assert row == {"o1": (idx - 1) // 2, "o2": None, "o3": (idx - 1) // 2, "o4": None, "o5": None}
+    rtl = (work_dir / "open_inputs.sv").read_text()
+    assert "first_rst" not in rtl
 
 class FifoData(ReadyValid):
     data = U(8)

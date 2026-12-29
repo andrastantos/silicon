@@ -180,6 +180,13 @@ class XNet(object):
         if scope not in self.assigned_names:
             self.assigned_names[scope] = name
 
+    def is_driven_in(self, scope: 'Module') -> bool:
+        """
+        Returns False if there's no driver in the generated code of the module, but the XNet still has a source. This is the case for
+        the unconnected inputs of sub-modules: these are the source of their own XNet.
+        """
+        return self._source is None or scope is self._source.get_parent_module() or scope in self.assigned_names or scope in self.rhs_expressions
+
     def get_names(self, scope: 'Module') -> Optional[Sequence[str]]:
         assert scope is None or is_module(scope)
         if scope not in self.scoped_names:

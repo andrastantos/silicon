@@ -11,7 +11,6 @@ module top (
 	output logic [3:0] gray_out
 );
 
-	logic u_reset_port;
 	logic u1_output_port;
 	logic [3:0] u2_output_port;
 
@@ -32,7 +31,6 @@ module top (
 		.reset_value_port(4'h8)
 	);
 
-	assign u_reset_port = u_reset_port;
 endmodule
 
 

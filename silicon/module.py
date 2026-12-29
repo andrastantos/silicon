@@ -561,6 +561,10 @@ class Module(object):
             # Next, generate all the required wire definitions.
             for xnet in self._impl.netlist.get_xnets_for_module(self):
                 if xnet.get_net_type() is not None:
+                    is_driven = xnet.is_driven_in(self)
+                    if not is_driven and xnet.get_explicit_names(self, add_used=True, add_assigned=True, exclude_assigned=False) is None:
+                        # An unconnected input that's not in the generated code either. Asking for its expression would mark its name as used.
+                        continue
                     xnet_rhs_expression, _ = xnet.get_rhs_expression(self, back_end)
                     names = xnet.get_explicit_names(self, add_used=True, add_assigned=True, exclude_assigned=False)
                     if names is not None:
@@ -570,7 +574,9 @@ class Module(object):
                     names = xnet.get_explicit_names(self, add_used=True, add_assigned=False, exclude_assigned=True)
                     if names is not None:
                         for name in names:
-                            rtl_wire_assignments += f"{xnet.generate_assign(name, xnet_rhs_expression, back_end)}\n"
+                            # Without a driver, the expression is one of the names. That one stays unconnected.
+                            if is_driven or name != xnet_rhs_expression:
+                                rtl_wire_assignments += f"{xnet.generate_assign(name, xnet_rhs_expression, back_end)}\n"
 
         with back_end.indent_block():
             ret_val = (
