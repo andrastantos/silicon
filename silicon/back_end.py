@@ -31,9 +31,34 @@ class BackEnd(object):
         It stays here until the next generation starts.
         """
         self._module_names = self._create_module_names(netlist, name_prefix, top_level_prefix)
+        self._enum_names = self._create_enum_names(netlist)
         self._net_states: Dict[Tuple['XNet', Module], NetState] = {}
         self.modules_to_generate: Set[Module] = set() # Instances that are not inlined
         self.generated_modules: Set[Module] = set() # Instances that already have a module: their own or that of an equivalent one
+
+    def _create_enum_names(self, netlist: 'Netlist') -> Dict['NetType', str]:
+        """
+        Returns the names of the enums in the generated code. Different Python enums can have the same name, if they are local to a class
+        or a function, but the generated definitions are global.
+        """
+        # A numbered name must not be the same as the original name of another type
+        used_names = set(netlist.net_types)
+        ret_val = {}
+        for name, net_types in netlist.net_types.items():
+            for net_type in filter(is_enum, dict.fromkeys(net_types)):
+                if net_type is net_types[0]:
+                    ret_val[net_type] = name
+                else:
+                    ret_val[net_type] = get_numbered_name(name, 1, used_names)
+                    used_names.add(ret_val[net_type])
+        return ret_val
+
+    def get_enum_name(self, net_type: 'NetType') -> str:
+        """
+        Returns the name of an enum in the generated code
+        """
+        # The netlist doesn't know the types of struct members that are never used on their own
+        return self._enum_names.get(net_type, net_type.get_type_name())
 
     def _create_module_names(self, netlist: 'Netlist', name_prefix: Optional[str], top_level_prefix: Optional[str]) -> Dict[Module, str]:
         """
@@ -149,7 +174,6 @@ class SystemVerilog(BackEnd):
     def __init__(self, stream_class = File):
         self.language = "SystemVerilog"
         self.stream_class = stream_class
-        self._enum_names: Dict[type, str] = {}
         self.support_enum = False
         self.support_always_comb = False
         self.support_always_ff = True
@@ -176,9 +200,6 @@ class SystemVerilog(BackEnd):
     def get_unconnected_value(self) -> str:
         return f"'X"
 
-    def get_enum_name(self, net_type: 'NetType') -> str:
-        return self._enum_names.get(net_type, net_type.get_type_name())
-
     def generate_order(self, netlist: 'Netlist', file_names: Optional[Union[Union[str, Path], Dict[type, Union[str, Path]]]] = None, out_dir: Optional[Union[str, Path]] = None) -> Dict[Any, Tuple[Sequence['Module'], Sequence['NetType']]]:
         """
         Returns a list of modules and types per output file name. Modules are going to be generated into their corresponding files in order
@@ -201,19 +222,9 @@ class SystemVerilog(BackEnd):
             for variant_instances in variant.values():
                 variant_instance = variant_instances[0]
                 ret_val[top_file][0].append(variant_instance)
-        # Local Python enums can share a name, but their definitions and constants share one RTL namespace.
-        # Reserve the original names first so a numbered variant can't take the name of a later type.
-        self._enum_names.clear()
-        used_names = set(netlist.net_types)
-        for name, type_instances in netlist.net_types.items():
-            for index, net_type in enumerate(dict.fromkeys(type_instances)):
-                if index > 0:
-                    if not is_enum(net_type):
-                        continue
-                    enum_name = get_numbered_name(name, index, used_names)
-                    self._enum_names[net_type] = enum_name
-                    used_names.add(enum_name)
-                ret_val[top_file][1].append(net_type)
+        for net_types in netlist.net_types.values():
+            # Enums with the same name can be different ones (see get_enum_name)
+            ret_val[top_file][1].extend(net_type for net_type in dict.fromkeys(net_types) if net_type is net_types[0] or is_enum(net_type))
         return ret_val
 
     UNARY = True

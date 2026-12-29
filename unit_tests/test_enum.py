@@ -122,6 +122,34 @@ def test_local_enum_cast():
     assert "output States_2 b" in str(rtl)
     assert "assign b = States_2'(a);" in str(rtl)
 
+def test_local_enum_names_custom_order():
+    """
+    The names don't depend on 'generate_order', which back-ends can override
+    """
+    class CustomOrder(SystemVerilog):
+        def generate_order(self, netlist, file_names=None, out_dir=None):
+            modules = [instances[0] for variants in netlist.module_variants.values() for instances in variants.values()]
+            net_types = [net_type for net_types in netlist.net_types.values() for net_type in dict.fromkeys(net_types)]
+            return {self.stream_class("all.sv", "w"): (modules, net_types)}
+
+    first = EnumNet(Enum("States", "idle busy", start=0))
+    second = EnumNet(Enum("States", "idle done", start=0))
+    class top(Module):
+        a = Input(first)
+        b = Input(second)
+        o = Output(logic)
+        def body(self):
+            self.o <<= (self.a == first.base_type.busy) & (self.b == second.base_type.done)
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(CustomOrder(rtl))
+    assert "`define States__busy 1'h1" in str(rtl)
+    assert "`define States_1__done 1'h1" in str(rtl)
+    assert "`States__busy" in str(rtl).split("module top")[1]
+    assert "`States_1__done" in str(rtl).split("module top")[1]
+
 def test_enum_add(mode = "rtl"):
     class E1(Enum):
         first=1
