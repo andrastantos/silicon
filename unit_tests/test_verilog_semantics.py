@@ -1183,6 +1183,82 @@ class RandomFractionalExpressions(object):
         operator = self.rnd.choice("+-*")
         return f"({first} {operator} {second})", precision + second_precision if operator == "*" else max(precision, second_precision)
 
+class RandomInner(Struct):
+    i = S(3)
+    f = Number(length=4, signed=False, precision=2)
+
+class RandomOuter(Struct):
+    u = U(4)
+    inner = RandomInner
+    f = Number(length=5, signed=True, precision=1)
+    b = logic
+
+RandomNumbers = Array(S(4), 3)
+RandomStructs = Array(RandomInner, 2)
+
+def make_composite(net_type: type, **members):
+    """
+    Returns a Wire of a composite type. The values of the members are cast to their types.
+    """
+    composite = Wire(net_type)
+    for name, value in members.items():
+        member = getattr(composite, name)
+        member <<= value if member.is_composite() else cast(value, member.get_net_type())
+    return composite
+
+def to_wire(net_type: type, value):
+    wire = Wire(net_type)
+    wire <<= value
+    return wire
+
+class RandomCompositeExpressions(RandomFractionalExpressions):
+    """
+    The same with values that go through members of a Struct or elements of an Array
+    """
+    # The members of the composite types: their names, and their type if that's a composite, or their precision
+    MEMBERS = {
+        "RandomInner": {"i": 0, "f": 2},
+        "RandomOuter": {"u": 0, "inner": "RandomInner", "f": 1, "b": 0},
+        "RandomNumbers": {"element_0": 0, "element_1": 0, "element_2": 0},
+        "RandomStructs": {"element_0": "RandomInner", "element_1": "RandomInner"}
+    }
+
+    @staticmethod
+    def is_struct(net_type: str) -> bool:
+        return issubclass(globals()[net_type], Struct)
+
+    def get_composite(self, net_type: str, depth: int) -> str:
+        """
+        Returns a value of a composite type
+        """
+        if not self.is_struct(net_type):
+            kind = "members" # Whole arrays can't be cast or selected
+        else:
+            kind = self.rnd.choice(("members", "cast", "select")) if depth > 0 else "cast"
+        depth = max(depth - 1, 0)
+        if kind == "cast":
+            return f"explicit_adapt(U({net_type}.get_num_bits())({self.get_expression(depth)[0]}), {net_type})"
+        if kind == "select":
+            return get_random_select(self.rnd, f"{self.get_input()[0]} > 1", self.get_composite(net_type, depth), self.get_composite(net_type, depth))
+        members = ", ".join(
+            f"{name}={self.get_composite(member, depth) if isinstance(member, str) else self.get_expression(depth)[0]}"
+            for name, member in self.MEMBERS[net_type].items()
+        )
+        return f"make_composite({net_type}, {members})"
+
+    def get_expression(self, depth: int) -> Tuple[str, int]:
+        if depth == 0 or self.rnd.random() < 0.6:
+            return super().get_expression(depth)
+        net_type = self.rnd.choice(tuple(self.MEMBERS))
+        composite = self.get_composite(net_type, depth - 1)
+        if self.is_struct(net_type) and self.rnd.random() < 0.3:
+            return f"explicit_adapt({composite}, U({net_type}.get_num_bits()))", 0
+        composite = f"to_wire({net_type}, {composite})"
+        while isinstance(net_type, str):
+            name, net_type = self.rnd.choice(tuple(self.MEMBERS[net_type].items()))
+            composite += f"[{name[-1]}]" if name.startswith("element_") else f".{name}"
+        return composite, net_type
+
 def compare_expressions(name: str, inputs: Dict[str, type], expressions: Dict[str, str]) -> None:
     """
     Compares the values of expressions (as Python code, by the name of an output). Their inputs are the attributes of 's'.
@@ -1226,6 +1302,13 @@ def test_random_fractional_expressions(seed: int):
     generator = RandomFractionalExpressions(seed)
     expressions = {f"o{idx}": generator.get_expression(1 + idx % 3)[0] for idx in range(30)}
     compare_expressions(f"random_fractional_expressions_{seed}", generator.inputs, expressions)
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_composite_expressions(seed: int):
+    generator = RandomCompositeExpressions(seed)
+    expressions = {f"o{idx}": generator.get_expression(2 + idx % 2)[0] for idx in range(20)}
+    compare_expressions(f"random_composite_expressions_{seed}", generator.inputs, expressions)
 
 
 @requires_iverilog
