@@ -87,7 +87,7 @@ module DelayLine (
 		.clear(u6_output_port)
 	);
 
-	ForwardBuf_2 u1 (
+	ForwardBuf u1 (
 		.input_port_ready(u_output_port_ready),
 		.input_port_valid(u_output_port_valid),
 		.input_port_data(u_output_port_data),
@@ -102,7 +102,7 @@ module DelayLine (
 		.clear(u8_output_port)
 	);
 
-	ForwardBuf_3 u2 (
+	ForwardBuf u2 (
 		.input_port_ready(u1_output_port_ready),
 		.input_port_valid(u1_output_port_valid),
 		.input_port_data(u1_output_port_data),
@@ -117,7 +117,7 @@ module DelayLine (
 		.clear(u10_output_port)
 	);
 
-	ForwardBuf_4 u3 (
+	ForwardBuf u3 (
 		.input_port_ready(u2_output_port_ready),
 		.input_port_valid(u2_output_port_valid),
 		.input_port_data(u2_output_port_data),
@@ -132,7 +132,7 @@ module DelayLine (
 		.clear(u12_output_port)
 	);
 
-	ForwardBuf_5 u4 (
+	ForwardBuf u4 (
 		.input_port_ready(u3_output_port_ready),
 		.input_port_valid(u3_output_port_valid),
 		.input_port_data(u3_output_port_data),
@@ -155,154 +155,6 @@ module DelayLine (
 	assign output_port_data = intermediate_data;
 	assign u14_output_port = 1'h0;
 	assign output_port_valid = intermediate_valid;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBuf_5
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBuf_5 (
-	output logic input_port_ready,
-	input logic input_port_valid,
-	input logic [7:0] input_port_data,
-
-	input logic output_port_ready,
-	output logic output_port_valid,
-	output logic [7:0] output_port_data,
-
-	input logic clock_port,
-	input logic reset_port,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic [7:0] buf_data_data;
-
-	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
-
-	ForwardBufLogic fsm (
-		.clock_port(clock_port),
-		.reset_port(reset_port),
-		.input_valid(input_port_valid),
-		.input_ready(input_port_ready),
-		.output_valid(output_port_valid),
-		.output_ready(output_port_ready),
-		.out_reg_en(out_reg_en),
-		.clear(clear)
-	);
-
-	assign output_port_data = buf_data_data;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBuf_4
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBuf_4 (
-	output logic input_port_ready,
-	input logic input_port_valid,
-	input logic [7:0] input_port_data,
-
-	input logic output_port_ready,
-	output logic output_port_valid,
-	output logic [7:0] output_port_data,
-
-	input logic clock_port,
-	input logic reset_port,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic [7:0] buf_data_data;
-
-	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
-
-	ForwardBufLogic fsm (
-		.clock_port(clock_port),
-		.reset_port(reset_port),
-		.input_valid(input_port_valid),
-		.input_ready(input_port_ready),
-		.output_valid(output_port_valid),
-		.output_ready(output_port_ready),
-		.out_reg_en(out_reg_en),
-		.clear(clear)
-	);
-
-	assign output_port_data = buf_data_data;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBuf_3
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBuf_3 (
-	output logic input_port_ready,
-	input logic input_port_valid,
-	input logic [7:0] input_port_data,
-
-	input logic output_port_ready,
-	output logic output_port_valid,
-	output logic [7:0] output_port_data,
-
-	input logic clock_port,
-	input logic reset_port,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic [7:0] buf_data_data;
-
-	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
-
-	ForwardBufLogic fsm (
-		.clock_port(clock_port),
-		.reset_port(reset_port),
-		.input_valid(input_port_valid),
-		.input_ready(input_port_ready),
-		.output_valid(output_port_valid),
-		.output_ready(output_port_ready),
-		.out_reg_en(out_reg_en),
-		.clear(clear)
-	);
-
-	assign output_port_data = buf_data_data;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// ForwardBuf_2
-////////////////////////////////////////////////////////////////////////////////
-module ForwardBuf_2 (
-	output logic input_port_ready,
-	input logic input_port_valid,
-	input logic [7:0] input_port_data,
-
-	input logic output_port_ready,
-	output logic output_port_valid,
-	output logic [7:0] output_port_data,
-
-	input logic clock_port,
-	input logic reset_port,
-	output logic out_reg_en,
-	input logic clear
-);
-
-	logic [7:0] buf_data_data;
-
-	always_ff @(posedge clock_port) buf_data_data <= reset_port ? 8'h0 : out_reg_en ? input_port_data : buf_data_data;
-
-	ForwardBufLogic fsm (
-		.clock_port(clock_port),
-		.reset_port(reset_port),
-		.input_valid(input_port_valid),
-		.input_ready(input_port_ready),
-		.output_valid(output_port_valid),
-		.output_ready(output_port_ready),
-		.out_reg_en(out_reg_en),
-		.clear(clear)
-	);
-
-	assign output_port_data = buf_data_data;
 endmodule
 
 

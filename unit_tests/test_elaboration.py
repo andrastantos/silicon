@@ -1229,3 +1229,119 @@ def test_build_with_prefixes(tmp_path):
     with ScopedAttr(Build, "_skip_iverilog", False):
         Build.generate_rtl(top, tmp_path / "top.sv", top_level_prefix="other")
     assert "module other_top (" in (tmp_path / "top.sv").read_text()
+
+class _SharedPair(Struct):
+    x = Unsigned(4)
+    y = Unsigned(4)
+
+class _GenericPair(Struct):
+    x = GenericMember()
+    y = Unsigned(4)
+
+class _SharedStream(ReadyValid):
+    data = Unsigned(4)
+
+def _create_look_alike():
+    class _SharedPair(Struct):
+        x = Unsigned(4)
+        y = Unsigned(4)
+    return _SharedPair
+
+@pytest.mark.parametrize("types, members, shared", (
+    ((_SharedPair, _SharedPair), "xx", True),
+    ((_SharedPair, _SharedPair), "xy", False), # Only the connections inside are different
+    ((_SharedPair, _create_look_alike()), "xx", False),
+    ((_GenericPair, _GenericPair), "xx", True),
+    ((_GenericPair, _GenericPair), "yy", False), # The body is the same, but not the width of the port
+))
+def test_shared_module_body_composite_ports(types, members, shared):
+    """
+    Modules with composite ports can share their body as well
+    """
+    class Leaf(GenericModule):
+        pair = Input()
+        copy_of_pair = Output()
+        y = Output()
+        def construct(self):
+            self.member = None
+        def body(self):
+            self.copy_of_pair <<= self.pair
+            self.y <<= getattr(self.pair, self.member)
+
+    class top(Module):
+        a = Input(Unsigned(4))
+        outputs = Output(Unsigned(16))
+        def body(self):
+            self.leaves = (Leaf(), Leaf())
+            results = []
+            for idx, (leaf, pair_type, member) in enumerate(zip(self.leaves, types, members)):
+                leaf.member = member
+                pair = Wire(pair_type)
+                if pair_type is _GenericPair:
+                    # Both 'x' are the same in one of the cases, and different in the other one
+                    pair.x.set_net_type(Unsigned(4 if shared else 4 - idx))
+                    pair.x <<= self.a if shared else self.a[3-idx:0]
+                else:
+                    pair.x <<= self.a
+                pair.y <<= self.a
+                leaf.pair <<= pair
+                copy_of_pair = Wire(pair_type)
+                copy_of_pair <<= leaf.copy_of_pair
+                results += [explicit_adapt(leaf.y, Unsigned(4)), copy_of_pair.y]
+            del leaf, pair, copy_of_pair
+            self.outputs <<= concat(*results)
+            del results
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    names = [netlist.get_module_class_name(leaf) for leaf in inst.leaves]
+    assert names == (["Leaf", "Leaf"] if shared else ["Leaf", "Leaf_2"])
+    netlist.generate(SystemVerilog(StrStream()))
+
+def test_shared_module_body_delayed_adaptor():
+    """
+    The type of 'data_in' is not known yet when the parents want to adapt it
+    """
+    class Middle(Module):
+        data_in = Input()
+        data_out = Output(Unsigned(8))
+        def body(self):
+            late = Wire()
+            self.data_out <<= explicit_adapt(late, Unsigned(8))
+            late <<= self.data_in
+
+    class top(Module):
+        a = Input(Unsigned(4))
+        x = Output(Unsigned(8))
+        y = Output(Unsigned(8))
+        z = Output(Unsigned(8))
+        def body(self):
+            self.first, self.second, self.third = Middle(), Middle(), Middle()
+            self.x <<= self.first(self.a)
+            self.y <<= self.second(self.a)
+            self.z <<= self.third(self.a[2:0])
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    names = [netlist.get_module_class_name(module) for module in (inst.first, inst.second, inst.third)]
+    assert names == ["Middle", "Middle", "Middle_2"]
+
+def test_shared_fifos():
+    depths = (4, 8, 4, 8)
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        input_port = Input(_SharedStream)
+        output_port = Output(_SharedStream)
+        def body(self):
+            stream = self.input_port
+            self.fifos = tuple(Fifo(depth) for depth in depths)
+            for fifo in self.fifos:
+                fifo.input_port <<= stream
+                stream = fifo.output_port
+            self.output_port <<= stream
+            del fifo, stream
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    assert [netlist.get_module_class_name(fifo) for fifo in inst.fifos] == ["Fifo", "Fifo_2", "Fifo", "Fifo_2"]
