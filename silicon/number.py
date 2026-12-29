@@ -756,7 +756,7 @@ class Number(NetTypeFactory):
             if need_sign_cast and not need_int_size_cast and adjusted_length != self.output_port.length and back_end.support_cast:
                 ret_val = f"{self.output_port.length}'({ret_val})"
             if need_int_size_cast and back_end.support_cast:
-                precedence = 0
+                precedence = back_end.cast_precedence()
                 ret_val += ")"
             if need_sign_cast and back_end.support_cast:
                 precedence = 0
@@ -1658,7 +1658,7 @@ class Number(NetTypeFactory):
                     # If the request source is of the right length or it covers the whole junction, return it as-is
                     return raw_expr, precedence
                 else:
-                    return f"{section_length}'({raw_expr})", 0
+                    return f"{section_length}'({raw_expr})", back_end.cast_precedence()
 
             # No source: return a X-assignment
             assert back_end.language == "SystemVerilog"

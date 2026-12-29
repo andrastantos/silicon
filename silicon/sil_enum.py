@@ -105,7 +105,7 @@ class EnumNet(Number):
                 if back_end.support_enum:
                     assert back_end.support_cast;
                     ret_val = f"{self.output_port.get_net_type().get_type_name()}'({rhs_name})"
-                    precedence = 0
+                    precedence = back_end.cast_precedence()
                     yield InlineExpression(self.output_port, ret_val, precedence)
 
                 ret_val = ""
@@ -116,7 +116,7 @@ class EnumNet(Number):
                 rhs_name, precedence = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type())
                 ret_val += rhs_name
                 if need_int_size_cast and back_end.support_cast:
-                    precedence = 0
+                    precedence = back_end.cast_precedence()
                     ret_val += ")"
                 if need_sign_cast and back_end.support_cast:
                     precedence = 0

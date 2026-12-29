@@ -123,7 +123,7 @@ def size_inverted_operand(gate: 'Gate', operand: str, precedence: int, back_end:
         return operand, precedence
     if max(input.length for input in inputs) == output_port.length and all(has_exact_width(input, back_end, target_namespace) for input in inputs):
         return operand, precedence
-    return f"{output_port.length}'({operand})", 0
+    return f"{output_port.length}'({operand})", back_end.cast_precedence()
 
 
 class Gate(Module):
@@ -285,8 +285,12 @@ class NInputGate(Gate):
         if final_op is not None:
             assert final_precedence is not None
             # The only final operation we have is the inversion
-            sized_operand, _ = size_inverted_operand(self, ret_val, op_precedence, back_end, target_namespace)
-            ret_val = f"{final_op}({ret_val})" if sized_operand == ret_val else f"{final_op}{sized_operand}"
+            sized_operand, sized_precedence = size_inverted_operand(self, ret_val, op_precedence, back_end, target_namespace)
+            if sized_operand == ret_val:
+                ret_val = f"{final_op}({ret_val})"
+            else:
+                sized_operand, _ = back_end.wrap_expression(sized_operand, sized_precedence, final_precedence - 1)
+                ret_val = f"{final_op}{sized_operand}"
             op_precedence = final_precedence
         return ret_val, op_precedence
 
