@@ -36,15 +36,15 @@ class InlineBlock(object):
         self.target_ports = target_ports
 
 class InlineExpression(InlineBlock):
-    def __init__(self, target_port: Port, expression: str, precedence: int, verilog_bit_width: Optional[int] = None, back_end_signed: Optional[bool] = None):
+    def __init__(self, target_port: Port, expression: str, precedence: int, back_end_width: Optional[int] = None, back_end_signed: Optional[bool] = None):
         """
-        'verilog_bit_width' and 'back_end_signed' are what the target language makes of the expression on its own. None means that they are the same
+        'back_end_width' and 'back_end_signed' are what the target language makes of the expression on its own. None means that they are the same
         as for the type of 'target_port'.
         """
         super().__init__((target_port, ))
         self.expression = expression
         self.precedence = precedence
-        self.verilog_bit_width = verilog_bit_width
+        self.back_end_width = back_end_width
         self.back_end_signed = back_end_signed
     def get_inline_assignments(self, back_end: 'BackEnd') -> str:
         assert len(self.target_ports) == 1
@@ -54,7 +54,7 @@ class InlineExpression(InlineBlock):
         inline_port = first(self.target_ports)
         assert not inline_port.is_composite()
         xnet = netlist.get_xnet_for_junction(inline_port)
-        xnet.add_rhs_expression(scope, self.expression, self.precedence, self.verilog_bit_width, self.back_end_signed, back_end)
+        xnet.add_rhs_expression(scope, self.expression, self.precedence, self.back_end_width, self.back_end_signed, back_end)
         inline_port_name = xnet.get_lhs_name(scope, back_end, allow_implicit=False)
         if inline_port_name is not None:
             return f"{xnet.generate_assign(inline_port_name, self.expression, back_end)}\n"
@@ -457,8 +457,8 @@ class Module(object):
         if not all(input.is_specialized() and is_number(input.get_net_type()) for input in inputs):
             return False
         xnet = target_namespace._impl.netlist.get_xnet_for_junction(output_port)
-        _, _, verilog_bit_width, _ = back_end.get_net_state(xnet, target_namespace).rhs_expression
-        is_padded = verilog_bit_width < output_port.length
+        _, _, back_end_width, _ = back_end.get_net_state(xnet, target_namespace).rhs_expression
+        is_padded = back_end_width < output_port.length
         if not is_padded and max(input.length for input in inputs) != output_port.length:
             return False
         return all(has_exact_width(input, back_end, target_namespace) for input in inputs)

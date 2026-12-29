@@ -173,11 +173,12 @@ class Gate(Module):
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         raise NotImplementedError
 
-    def get_operand_context(self) -> Tuple[Optional[int], bool]:
+    def get_operand_context(self, back_end: 'BackEnd') -> Tuple[Optional[int], bool]:
         """
-        Returns the bit-width and the signedness Verilog evaluates the operands of this gate's operation at
+        Returns the bit-width and the signedness the target language evaluates the operands of this gate's operation at
         (see get_operand_expression). By default that's the widest of the output and the inputs, signed if any of them is.
         """
+        assert back_end.language == "SystemVerilog"
         ports = list(self.get_inputs().values())
         if self.output_port.is_specialized():
             ports.append(self.output_port)
@@ -185,11 +186,11 @@ class Gate(Module):
         signed = any(_is_signed(p) for p in ports)
         return bits, signed
 
-    def get_widest_operand_bits(self) -> int:
+    def get_widest_operand_bits(self, back_end: 'BackEnd') -> int:
         """
         Returns the width of the widest operand in the generated expression. Unsigned operands of signed operations have an extra bit.
         """
-        _, context_signed = self.get_operand_context()
+        _, context_signed = self.get_operand_context(back_end)
         return max(input.get_num_bits() + (1 if context_signed and not _is_signed(input) else 0) for input in self.get_inputs().values())
 
     def is_back_end_signed(self, back_end: 'BackEnd') -> bool:
@@ -200,10 +201,10 @@ class Gate(Module):
         All operands are made signed if any of the inputs or the output is (see get_operand_context), and that makes the expression signed.
         """
         assert back_end.language == "SystemVerilog"
-        return self.get_operand_context()[1]
+        return self.get_operand_context(back_end)[1]
 
     def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
-        _, context_signed = self.get_operand_context()
+        _, context_signed = self.get_operand_context(back_end)
         if context_signed and any(not _is_signed(input) and input.get_num_bits() >= output_port.length for input in self.get_inputs().values()):
             return False # Unsigned operands of signed operations get an extra bit
         return super().has_exact_width(output_port, back_end, target_namespace)
@@ -296,15 +297,15 @@ class NInputGate(Gate):
         return None, None
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
-        verilog_bit_width = self.get_widest_operand_bits()
-        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), verilog_bit_width, self.is_back_end_signed(back_end))
+        back_end_width = self.get_widest_operand_bits(back_end)
+        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), back_end_width, self.is_back_end_signed(back_end))
 
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         first = True
         op, op_precedence = self.generate_op(back_end)
-        context_bits, context_signed = self.get_operand_context()
+        context_bits, context_signed = self.get_operand_context(back_end)
         for input in self.get_inputs().values():
             if not first:
                 ret_val += f" {op} "
@@ -462,11 +463,11 @@ class UnaryGate(Gate):
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
-        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), self.get_verilog_bit_width(), self.is_back_end_signed(back_end))
+        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), self.get_back_end_width(back_end), self.is_back_end_signed(back_end))
 
-    def get_verilog_bit_width(self) -> Optional[int]:
+    def get_back_end_width(self, back_end: 'BackEnd') -> Optional[int]:
         """
-        Returns the width Verilog evaluates the expression at on its own, or None if that's the width of the output.
+        Returns the width the target language evaluates the expression at on its own, or None if that's the width of the output.
         """
         return None
 
@@ -476,7 +477,7 @@ class UnaryGate(Gate):
         op, op_precedence = self.generate_op(back_end)
         ret_val += f" {op} "
         # The operation happens at the output's width and signedness: '-a' of an unsigned 'a' is a signed negation
-        context_bits, context_signed = self.get_operand_context()
+        context_bits, context_signed = self.get_operand_context(back_end)
         input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
         input_expression, input_precedence = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
         input_expression, input_precedence = self.size_operand(input_expression, input_precedence, back_end, target_namespace)
@@ -525,7 +526,8 @@ class neg_gate(UnaryGate):
         return -input
     def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
         return {self.output_port: f"-{value_of(self.input_port_0)}"}
-    def get_verilog_bit_width(self) -> Optional[int]:
+    def get_back_end_width(self, back_end: 'BackEnd') -> Optional[int]:
+        assert back_end.language == "SystemVerilog"
         # The most negative value needs an extra bit when negated. Unsigned inputs got one already, when they were made signed.
         return self.input_port_0.get_num_bits() + (0 if _is_signed(self.input_port_0) else 1)
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
@@ -548,7 +550,7 @@ class abs_gate(UnaryGate):
         assert back_end.language == "SystemVerilog"
         q_op_precedence = back_end.get_operator_precedence("?:", None)
         op_precedence = max(q_op_precedence, back_end.get_operator_precedence(">", True))
-        context_bits, context_signed = self.get_operand_context()
+        context_bits, context_signed = self.get_operand_context(back_end)
         input_expression, input_precedence = get_operand_expression(self.input_port_0, back_end, target_namespace, self.output_port.get_net_type(), op_precedence, context_bits, context_signed)
         input_expression, _ = self.adjust_fractional(self.input_port_0, input_expression, input_precedence, back_end)
         # The zero must be signed: comparing with an unsigned 1'b0 makes the comparison unsigned, and a negative input 'greater'
@@ -602,7 +604,7 @@ class BinaryGate(Gate):
 
     def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
         assert len(self.get_outputs()) == 1
-        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), self.get_verilog_bit_width(), self.is_back_end_signed(back_end))
+        yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace), self.get_back_end_width(back_end), self.is_back_end_signed(back_end))
 
     def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
@@ -613,14 +615,14 @@ class BinaryGate(Gate):
             if not first:
                 ret_val += f" {op} "
             first = False
-            context_bits, context_signed = self.get_input_operand_context(idx)
+            context_bits, context_signed = self.get_input_operand_context(idx, back_end)
             # Operators of the same precedence are evaluated from left to right, so on the right side they need parentheses: a - (b - c)
             outer_precedence = op_precedence if idx == 0 else op_precedence - 1
             input_expression, _ = self.get_adjusted_operand_expression(input, back_end, target_namespace, outer_precedence, context_bits, context_signed)
             ret_val += input_expression
         return ret_val, op_precedence
-    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
-        return self.get_operand_context()
+    def get_input_operand_context(self, idx: int, back_end: 'BackEnd') -> Tuple[Optional[int], bool]:
+        return self.get_operand_context(back_end)
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
         raise NotImplementedError
     def simulate(self) -> TSimEvent:
@@ -628,7 +630,7 @@ class BinaryGate(Gate):
         while True:
             yield inputs
             self.output_port <<= self.sim_op(self.input_port_0, self.input_port_1)
-    def get_verilog_bit_width(self) -> int:
+    def get_back_end_width(self, back_end: 'BackEnd') -> int:
         raise NotImplementedError()
 
 class sub_gate(BinaryGate):
@@ -647,8 +649,8 @@ class sub_gate(BinaryGate):
         return "SUB"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         return adjust_precision(input, input_expression, input_precedence, self.output_port.precision, back_end)
-    def get_verilog_bit_width(self) -> int:
-        return self.get_widest_operand_bits()
+    def get_back_end_width(self, back_end: 'BackEnd') -> int:
+        return self.get_widest_operand_bits(back_end)
 
 class lshift_gate(BinaryGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
@@ -667,7 +669,8 @@ class lshift_gate(BinaryGate):
             return "<<", back_end.get_operator_precedence("<<", back_end.BINARY)
     def get_operation_str(self) -> str:
         return "SHL"
-    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
+    def get_input_operand_context(self, idx: int, back_end: 'BackEnd') -> Tuple[Optional[int], bool]:
+        assert back_end.language == "SystemVerilog"
         # Only the shifted operand is sized by the context (and keeps its own signedness); the shift amount is self-determined
         if idx == 0:
             return max(self.output_port.get_num_bits(), self.input_port_0.get_num_bits()), False
@@ -677,7 +680,8 @@ class lshift_gate(BinaryGate):
         return _is_signed(self.input_port_0)
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         return input_expression, input_precedence
-    def get_verilog_bit_width(self) -> int:
+    def get_back_end_width(self, back_end: 'BackEnd') -> int:
+        assert back_end.language == "SystemVerilog"
         return self.input_port_0.get_num_bits()
 
 class rshift_gate(BinaryGate):
@@ -703,7 +707,8 @@ class rshift_gate(BinaryGate):
         return ret_val, op_precedence
     def get_operation_str(self) -> str:
         return "SHR"
-    def get_input_operand_context(self, idx: int) -> Tuple[Optional[int], bool]:
+    def get_input_operand_context(self, idx: int, back_end: 'BackEnd') -> Tuple[Optional[int], bool]:
+        assert back_end.language == "SystemVerilog"
         # Only the shifted operand is sized by the context (and keeps its own signedness); the shift amount is self-determined
         if idx == 0:
             return max(self.output_port.get_num_bits(), self.input_port_0.get_num_bits()), False
@@ -713,7 +718,8 @@ class rshift_gate(BinaryGate):
         return _is_signed(self.input_port_0)
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
         return input_expression, input_precedence
-    def get_verilog_bit_width(self) -> int:
+    def get_back_end_width(self, back_end: 'BackEnd') -> int:
+        assert back_end.language == "SystemVerilog"
         return self.input_port_0.get_num_bits()
 
 
@@ -724,7 +730,8 @@ class ComparisonGate(BinaryGate):
         self.output_port.set_net_type(logic)
     def generate_output_type(self) -> Optional['NumberMeta']:
         return None
-    def get_verilog_bit_width(self) -> int:
+    def get_back_end_width(self, back_end: 'BackEnd') -> int:
+        assert back_end.language == "SystemVerilog"
         return 1
     def is_back_end_signed(self, back_end: 'BackEnd') -> bool:
         assert back_end.language == "SystemVerilog"
