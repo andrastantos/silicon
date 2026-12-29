@@ -582,6 +582,92 @@ def test_auto_bind_to_local_variable():
     inst, source = _get_reset_source(top)
     assert source is inst.other
 
+@pytest.mark.parametrize("local_value", (5, None, "rst", logic))
+def test_auto_bind_ignores_other_local_variables(local_value):
+    """
+    A local variable that's not a net doesn't hide the port with the same name
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        def body(self):
+            rst = local_value
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.rst
+
+def test_auto_bind_to_scoped_port():
+    """
+    The name in a 'with' statement still exists after it, but it's not used any more
+    """
+    class top(_AutoBindTop):
+        rst = Input(logic)
+        scoped_q = Output(logic)
+        def body(self):
+            with self.other as rst:
+                self.scoped = _Register()
+            self.scoped.d <<= self.d
+            self.scoped_q <<= self.scoped.q
+            self.stage = _Register()
+            self.stage.d <<= self.d
+            self.q <<= self.stage.q
+
+    inst, source = _get_reset_source(top)
+    assert source is inst.rst
+    assert inst.scoped.rst.get_source() is inst.other
+
+def test_auto_bind_to_reassigned_local_variable():
+    """
+    Each instance uses what the local variable was when it got created, no matter what happens to the variable later
+    """
+    class top(Module):
+        clk = Input(logic)
+        a = Input(logic)
+        b = Input(logic)
+        c = Input(logic)
+        d = Input(logic)
+
+        def create(self, name, expected):
+            # A function has its own local variables
+            clk = self.c
+            self.add(name, _Register(), expected)
+
+        def add(self, name, register, expected):
+            register.d <<= self.d
+            setattr(self, name, register)
+            checks.append((name, expected))
+
+        def body(self):
+            self.add("r_port", _Register(), "clk")
+            for idx, clk in enumerate((self.a, self.c)):
+                self.add(f"r_loop_{idx}", _Register(), "ac"[idx])
+            self.create("r_function", "c")
+            clk = self.a
+            self.add("r_first", _Register(), "a")
+            clk = self.b
+            self.add("r_second", _Register(), "b")
+            with self.c as clk:
+                self.add("r_with", _Register(), "c")
+                with self.a as clk:
+                    self.add("r_nested", _Register(), "a")
+                self.add("r_after_nested", _Register(), "c")
+            self.add("r_after_with", _Register(), "b")
+            clk = None
+            self.add("r_none", _Register(), "clk")
+            clk = self.a
+            del clk
+            self.add("r_deleted", _Register(), "clk")
+            clk = self.b # Too late for all of them
+
+    checks = []
+    _, inst = _elaborate(top)
+    sources = {name: getattr(inst, name).clk.get_source() for name, _ in checks}
+    assert len(sources) == 12
+    for name, expected in checks:
+        assert sources[name] is getattr(inst, expected), name
+
 def test_auto_bind_name_order():
     """
     'rst' is before 'reset' in the list of names, so it's used, even if only 'reset' is a local variable

@@ -618,7 +618,7 @@ class Module(object):
             current_frame = inspect.currentframe()
             current_code = current_frame.f_code
             caller_frame = current_frame.f_back
-            self._parent_local_junctions = {}
+            self._parent_locals = {}
             self._true_module = true_module
             self.supersetattr = supersetattr
             try:
@@ -630,9 +630,8 @@ class Module(object):
                     self._lineno = caller_frame.f_lineno
                     self._function = caller_code.co_name
                     if self._function not in Module.ignore_callers and filename not in Module.ignore_caller_filenames and lib not in Module.ignore_caller_libs:
-                        for name, value in caller_frame.f_locals.items():
-                            if (is_junction_base(value)) and value.allow_auto_bind():
-                                self._parent_local_junctions[name] = value
+                        # There can be a lot of these, and most modules need none of them. So don't look at them until a port asks for one.
+                        self._parent_locals = caller_frame.f_locals
                         break
                     new_caller_frame = caller_frame.f_back
                     del caller_frame
@@ -741,7 +740,7 @@ class Module(object):
                 # Get rid of references to parent locals: that's really a cheezy way to extend the lifetime of those objects.
                 # This class member is only used during the 'construct' call above, if at all. The only function using this
                 # member is 'get_auto_port_to_bind', which is protected against being called from anywhere else but 'construct'.
-                del self._parent_local_junctions
+                del self._parent_locals
                 #show_callers_locals()
 
         def get_sub_modules(self) -> Sequence['Module']:
@@ -1060,8 +1059,9 @@ class Module(object):
             Returns a port to bind an auto-port to, if a candidate exists or None if it doesn't
             """
             for name in port_name_list:
-                if name in self._parent_local_junctions:
-                    return convert_to_junction(self._parent_local_junctions[name])
+                value = self._parent_locals.get(name)
+                if is_junction_base(value) and value.allow_auto_bind():
+                    return convert_to_junction(value)
                 # Look at the attributes of the parent too. Only read the ones that exist: reading others could create a port.
                 if self.parent is not None and (name in vars(self.parent) or hasattr(type(self.parent), name)):
                     value = getattr(self.parent, name)
