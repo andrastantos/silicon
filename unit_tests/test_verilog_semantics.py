@@ -1043,22 +1043,72 @@ class RandomExpressions(object):
         operators = {"bitwise": ("&", "|", "^"), "arithmetic": ("+", "-", "*"), "compare": ("<", "<=", ">", ">=", "==", "!=")}
         return f"({first} {self.rnd.choice(operators[kind])} {second})"
 
-@requires_iverilog
-@pytest.mark.parametrize("seed", range(30))
-def test_random_expressions(seed: int):
+class RandomFractionalExpressions(object):
     """
-    Compares random expressions. This is for the combinations that nobody thinks of. If it finds a difference, add the expression as a
-    case above, so that it stays covered if these ones change.
+    The same for numbers with fractional bits. The precision of the expressions is needed as well: bitwise operations only accept operands
+    with the same one.
     """
-    generator = RandomExpressions(seed)
-    inputs = generator.inputs
-    expressions = {f"o{idx}": generator.get_expression(1 + idx % 3) for idx in range(30)}
+    def __init__(self, seed: int):
+        self.rnd = random.Random(seed)
+        self.inputs = {name: self.get_type(self.rnd.randint(0, 3)) for name in "abc"}
+        self.inputs["n"] = U(2)
+
+    def get_type(self, precision: int) -> type:
+        signed = self.rnd.random() < 0.5
+        int_length = self.rnd.randint(1 if signed else 0, 4)
+        return Number(length=max(int_length + precision, 1), signed=signed, precision=precision)
+
+    def get_input(self) -> Tuple[str, int]:
+        name = self.rnd.choice("abc")
+        return f"s.{name}", self.inputs[name].precision
+
+    def get_cast(self, expression: str, precision: int) -> Tuple[str, int]:
+        net_type = self.get_type(precision)
+        return f"Number(length={net_type.length}, signed={net_type.signed}, precision={precision})({expression})", precision
+
+    def get_expression(self, depth: int) -> Tuple[str, int]:
+        """
+        Returns an expression and its precision
+        """
+        if depth == 0:
+            return self.get_input()
+        depth -= 1
+        kind = self.rnd.choices(("bitwise", "invert", "arithmetic", "compare", "shift", "cast", "concat", "select"), (6, 2, 8, 3, 2, 4, 1, 2))[0]
+        first, precision = self.get_expression(depth)
+        if kind == "invert":
+            return f"{self.rnd.choice('~~-')}({first})", precision
+        if kind == "shift":
+            return f"({first} {self.rnd.choice(('>>', '<<'))} {self.rnd.choice(('s.n', '1'))})", precision
+        if kind == "cast":
+            return self.get_cast(first, self.rnd.randint(0, 3))
+
+        second, second_precision = self.get_expression(depth)
+        if kind == "concat":
+            return f"concat({first}, {second})", 0 # It works on the bits
+        if kind == "bitwise":
+            if second_precision != precision:
+                second, _ = self.get_cast(second, precision)
+            return f"({first} {self.rnd.choice('&|^')} {second})", precision
+        if self.rnd.random() < 0.3:
+            second, second_precision = str(self.rnd.randint(-9, 20)), 0 # Expressions can't have float constants
+        if self.rnd.random() < 0.5:
+            first, second, precision, second_precision = second, first, second_precision, precision
+        if kind == "compare":
+            return f"({first} {self.rnd.choice(('<', '<=', '>', '>=', '==', '!='))} {second})", 0
+        if kind == "select":
+            return f"Select({self.get_input()[0]} > 1, {first}, {second})", max(precision, second_precision)
+        operator = self.rnd.choice("+-*")
+        return f"({first} {operator} {second})", precision + second_precision if operator == "*" else max(precision, second_precision)
+
+def compare_expressions(name: str, inputs: Dict[str, type], expressions: Dict[str, str]) -> None:
+    """
+    Compares the values of expressions (as Python code, by the name of an output). Their inputs are the attributes of 's'.
+    """
     def body(self):
         for output, expression in expressions.items():
             port = getattr(self, output)
             port <<= eval(expression, globals(), {"s": self})
 
-    name = f"random_expressions_{seed}"
     work_dir = OUTPUT_DIR / name
     work_dir.mkdir(parents=True, exist_ok=True)
     dut = make_dut(name, inputs, tuple(expressions), body)
@@ -1077,6 +1127,22 @@ def test_random_expressions(seed: int):
                 break
     types = ", ".join(f"{name}: {net_type.__name__}" for name, net_type in inputs.items())
     assert not differences, f"{len(differences)} expressions differ (see {sv_file}) with {types}:\n" + "\n".join(differences)
+
+# These are for the combinations that nobody thinks of. If they find a difference, add the expression as a case above, so that it stays
+# covered if these ones change.
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_expressions(seed: int):
+    generator = RandomExpressions(seed)
+    expressions = {f"o{idx}": generator.get_expression(1 + idx % 3) for idx in range(30)}
+    compare_expressions(f"random_expressions_{seed}", generator.inputs, expressions)
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_fractional_expressions(seed: int):
+    generator = RandomFractionalExpressions(seed)
+    expressions = {f"o{idx}": generator.get_expression(1 + idx % 3)[0] for idx in range(30)}
+    compare_expressions(f"random_fractional_expressions_{seed}", generator.inputs, expressions)
 
 
 @requires_iverilog
