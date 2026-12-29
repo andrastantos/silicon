@@ -4,9 +4,6 @@
 # a[3:1]
 # a[1:3]
 # a[3:3]
-# a[3:1:-1]
-# a[1:3:-1]
-# a[3:3:-1]
 # a[3:1:1]
 # a[1:3:1]
 # a[3:3:1]
@@ -665,6 +662,36 @@ def test_too_much_precision():
         assert "can't have more fractional bits than their length" in message
         assert f"length is {length}, precision is {precision}" in message
 
+@pytest.mark.parametrize("key, shift, width", [
+    (slice(3, 1, -1), 1, 3),
+    (slice(1, 3, -1), 1, 3),
+    (slice(3, 3, -1), 3, 1),
+    (slice(None, None, -1), 0, 4),
+])
+def test_negative_slice_step(key, shift, width):
+    """A step of -1 includes both endpoints in either order and preserves bit order."""
+    class Top(Module):
+        in_a = Input(Unsigned(4))
+        out_a = Output()
+
+        def body(self):
+            self.out_a <<= self.in_a[key]
+
+        def simulate(self):
+            for value in range(16):
+                self.in_a <<= value
+                yield 1
+                expected = (value >> shift) & ((1 << width) - 1)
+                assert self.in_a[key] == expected
+                assert self.out_a.sim_value == expected
+            self.checked = True
+
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    assert top.out_a.get_num_bits() == width
+    netlist.simulate(os.devnull)
+    assert top.checked
+
 def test_slice_bounds():
     """
     Slices must not reach outside of the bits of a number, neither in hardware nor in testbenches. Index 0 is the lowest integer bit.
@@ -773,6 +800,8 @@ def test_bad_slice_assignments(net_type, keys, message, mode):
 
 @pytest.mark.parametrize("net_type, keys, width, error", [
     (Unsigned(4), (slice(3, 2), slice(1, 0)), 2, None),
+    (Unsigned(4), (slice(2, 3, -1), slice(1, 0, -1)), 2, None),
+    (Unsigned(4), (slice(2, 3, -1), slice(1, 0, -1)), 3, "3-bit value to a 2-bit slice"),
     (Unsigned(4), (slice(3, 2), slice(1, 0)), 1, None), # Narrower values are extended
     (Unsigned(4), (slice(3, 2), slice(1, 0)), 3, "3-bit value to a 2-bit slice"),
     (Unsigned(4), (3, slice(2, 0)), 3, "3-bit value to a 1-bit slice"),
