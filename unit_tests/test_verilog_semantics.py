@@ -88,6 +88,11 @@ def _(s):
     s.o <<= ((s.a & 7) | ~s.b) == s.c
     s.p <<= ((s.a & 7) | ~s.b) + s.d
     s.q <<= ((s.a & 7) ^ ~s.b) >> 1
+@case("cast_unary_operand", {"a": U(6), "b": U(3)}, ("o", "p"))
+def _(s):
+    # The operands get cast, but Quartus doesn't accept a cast right after a unary operator
+    s.o <<= ~(s.a | -4)
+    s.p <<= -((s.b | 8) ^ 8)
 @case("masked_signed_operand", {"a": S(8), "b": U(3), "c": U(3)}, ("o", "p"))
 def _(s):
     s.o <<= ((s.a & s.c) | ~s.b) == s.c

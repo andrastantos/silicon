@@ -91,7 +91,7 @@ def get_operand_expression(
     if context_bits is not None:
         back_end_width = get_back_end_width(port, back_end, target_namespace)
         if back_end_width > port.get_num_bits() and back_end_width + (1 if needs_sign_bit else 0) > context_bits:
-            expression, precedence = f"{port.get_num_bits()}'({expression})", 0
+            expression, precedence = f"{port.get_num_bits()}'({expression})", back_end.cast_precedence()
     if needs_sign_bit:
         return back_end.signed_cast(f"{{1'b0, {expression}}}"), 0
     if context_bits is not None and port.get_num_bits() < context_bits and precedence > back_end.get_operator_precedence("()"):
