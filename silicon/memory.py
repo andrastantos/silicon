@@ -772,7 +772,7 @@ class _Memory(GenericModule):
                 rtl_body += f"logic [{addr_bits-1}:0] {addr_name};\n"
             else:
                 addr_name = addr
-        if data_in_port is not None or (data_out_port is not None and port_config.registered_input):
+        if data_in_port is not None or (data_out_port is not None and (port_config.registered_input or port_config.registered_output)):
             rtl_body += f"always @(posedge {clk}) begin\n"
             with back_end.indent_block():
                 if clk_en_port is not None:

@@ -1716,6 +1716,57 @@ def test_memory(a_settings, b_settings, variant: str):
 
 
 @requires_iverilog
+@pytest.mark.parametrize("has_clk_en", (False, True))
+@pytest.mark.parametrize("kind", ("single_port_ram", "single_port_rom", "dual_port_rom"))
+@pytest.mark.parametrize("settings", MEMORY_SETTINGS)
+def test_single_port_memory_and_rom(settings, kind: str, has_clk_en: bool):
+    """
+    Compares the memories that 'test_memory' doesn't have before and after each clock edge
+    """
+    is_rom = kind != "single_port_ram"
+    prefixes = ("a", "b") if kind == "dual_port_rom" else ("a", )
+    inputs = {"clk": logic}
+    for prefix in prefixes:
+        inputs[f"{prefix}_addr"] = U(3)
+        if has_clk_en:
+            inputs[f"{prefix}_clk_en"] = logic
+    if not is_rom:
+        inputs.update({"a_data_in": U(8), "a_write_en": logic})
+    outputs = tuple(f"{prefix}_data_out" for prefix in prefixes)
+
+    def body(s):
+        s.mem = Memory(MemoryConfig(
+            tuple(MemoryPortConfig(U(3), U(8), *settings, prefix=prefix) for prefix in prefixes),
+            init_content=lambda width, depth: (value for value in range(10, 18))
+        ))
+        for name in inputs:
+            for port_name in (f"{prefix}_clk" for prefix in prefixes) if name == "clk" else (name, ):
+                port = getattr(s.mem, port_name)
+                port <<= getattr(s, name)
+        for name in outputs:
+            port = getattr(s, name)
+            port <<= getattr(s.mem, name)
+
+    rnd = random.Random(1)
+    vectors = []
+    for idx in range(60):
+        values = {name: rnd.randrange(1 << net_type.length) for name, net_type in inputs.items()}
+        if idx < 3:
+            # Fill all registers, so that nothing is X afterwards
+            values.update({name: 1 for name in inputs if name.endswith("clk_en")})
+        vectors += [{**values, "clk": 0}, {**values, "clk": 1}]
+
+    name = f"{kind}_{'_'.join(str(setting) for setting in settings)}_{has_clk_en}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert all(row[name] is not None for row in silicon_results[6:] for name in outputs)
+    assert silicon_results[6:] == verilog_results[6:]
+
+
+@requires_iverilog
 @pytest.mark.parametrize("registered_input", (False, True))
 @pytest.mark.parametrize("unknown", ("write_en", "clk_en"))
 def test_memory_unknown_enable(unknown: str, registered_input: bool):
