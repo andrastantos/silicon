@@ -630,7 +630,8 @@ class Junction(JunctionBase):
             if junction.has_source():
                 for _, source_edge in junction._partial_sources:
                     source = source_edge.far_end
-                    if is_input_port(source) and (allow_non_auto_inputs or source._auto):
+                    # An optional input of an enclosing module might not be connected either
+                    if is_input_port(source) and (allow_non_auto_inputs or source._auto or source.can_be_deleted()):
                         src_has_driver = _has_driver(source, allow_non_auto_inputs)
                         if src_has_driver:
                             return True
@@ -1247,6 +1248,14 @@ class Port(Junction):
         if self._has_default_value:
             self._default_value = kwargs["default_value"]
 
+
+    def can_be_deleted(self) -> bool:
+        """
+        Returns True if the port (or the one that it's a member of) is left out of the interface if it has no driver
+        """
+        if self._parent_junction is not None:
+            return is_input_port(self._parent_junction) and self._parent_junction.can_be_deleted()
+        return self._can_be_deleted
 
     def is_deleted(self) -> bool:
         """

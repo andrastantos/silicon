@@ -1143,6 +1143,100 @@ def test_optional_reset(with_reset_first: bool):
     zeros = {output: any(row[output] == 0 for row in silicon_results[2:]) for output in outputs}
     assert zeros == {"o1": with_reset_first, "o2": not with_reset_first}
 
+class _OptionalPair(Struct):
+    x = U(4)
+    y = logic
+
+class _OptionalLeaf(Module):
+    i = Input(U(4))
+    en = Input(logic, can_be_deleted=True)
+    pair = Input(_OptionalPair, can_be_deleted=True)
+    offset = Input(U(4), default_value=3)
+    o = Output(U(4))
+    def body(self):
+        value = (self.i + self.offset)[3:0]
+        if self.en.has_driver():
+            value = Select(self.en, 0, value)
+        if self.pair.has_driver():
+            value = value ^ self.pair.x
+        self.o <<= value
+
+class _OptionalMiddle(Module):
+    """
+    Passes its optional inputs on to others, without looking if they are connected
+    """
+    clk = ClkPort()
+    i = Input(U(4))
+    reset = Input(logic, can_be_deleted=True) # The register finds this one by its name
+    en = Input(logic, can_be_deleted=True)
+    pair = Input(_OptionalPair, can_be_deleted=True)
+    offset = Input(U(4), can_be_deleted=True) # This one goes to an input with a default value
+    o = Output(U(4))
+    def body(self):
+        self.leaf = _OptionalLeaf()
+        self.leaf.offset <<= self.offset
+        self.leaf.i <<= self.i
+        self.leaf.en <<= self.en
+        self.leaf.pair <<= self.pair
+        self.o <<= Reg(self.leaf.o)
+
+class _OptionalOuter(Module):
+    clk = ClkPort()
+    i = Input(U(4))
+    reset = Input(logic, can_be_deleted=True)
+    en = Input(logic, can_be_deleted=True)
+    pair = Input(_OptionalPair, can_be_deleted=True)
+    offset = Input(U(4), can_be_deleted=True)
+    o = Output(U(4))
+    def body(self):
+        self.middle = _OptionalMiddle()
+        self.middle.offset <<= self.offset
+        self.middle.i <<= self.i
+        self.middle.reset <<= self.reset
+        self.middle.en <<= self.en
+        self.middle.pair <<= self.pair
+        self.o <<= self.middle.o
+
+@requires_iverilog
+@pytest.mark.parametrize("module_class", (_OptionalMiddle, _OptionalOuter))
+@pytest.mark.parametrize("connected", ((), ("reset", ), ("en", ), ("pair", ), ("offset", ), ("reset", "en", "pair", "offset")))
+def test_optional_input_passed_on(connected, module_class):
+    """
+    An optional input that's connected to an unconnected optional input of the enclosing module isn't connected either
+    """
+    def body(s):
+        s.dut = module_class()
+        s.dut.i <<= s.a
+        if "reset" in connected:
+            s.dut.reset <<= s.clear
+        if "en" in connected:
+            s.dut.en <<= s.en
+        if "pair" in connected:
+            s.dut.pair.x <<= s.x
+            s.dut.pair.y <<= s.en
+        if "offset" in connected:
+            s.dut.offset <<= s.x
+        s.o <<= s.dut.o
+    inputs = {"clk": logic, "clear": logic, "en": logic, "a": U(4), "x": U(4)}
+    rnd = random.Random(1)
+    vectors = []
+    expected = []
+    for cycle in range(60):
+        values = {"clear": rnd.randint(0, 1), "en": rnd.randint(0, 1), "a": rnd.randint(0, 15), "x": rnd.randint(0, 15)}
+        vectors += [{"clk": 0, **values}, {"clk": 1, **values}]
+        value = (values["a"] + (values["x"] if "offset" in connected else 3)) % 16
+        value = 0 if "en" in connected and not values["en"] else value
+        value ^= values["x"] if "pair" in connected else 0
+        expected.append(0 if "reset" in connected and values["clear"] else value)
+    name = f"optional_{module_class.__name__}_{'_'.join(connected)}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    assert [row["o"] for row in silicon_results[1::2]] == expected
+    assert [row["o"] for row in verilog_results[1::2]] == expected
+
 class FifoData(ReadyValid):
     data = U(8)
 
