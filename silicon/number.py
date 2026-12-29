@@ -1,10 +1,11 @@
 from typing import Optional, Any, Tuple, Generator, Union, Dict, Set, Sequence, Union, Callable
 import enum
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, AdaptTypeError, InvalidPortError
+from .bitwise_range import get_bitwise_range
 from .net_type import NetType, KeyKind, NetTypeFactory, NetTypeMeta
 from .module import GenericModule, Module, InlineBlock, InlineExpression, inline_statement_from_expression
 from .port import Input, Output, Junction, Port, is_junction_base
-from .utils import first, TSimEvent, get_common_net_type, min_none, max_none, adjust_precision, adjust_precision_sim, first_bit_set, Context, NetValue, is_power_of_two, get_sim_bits
+from .utils import first, TSimEvent, get_common_net_type, min_none, max_none, adjust_precision, adjust_precision_sim, first_bit_set, Context, NetValue, is_power_of_two, get_sim_bits, int_to_str
 from collections import OrderedDict
 import re
 
@@ -50,8 +51,8 @@ def get_back_end_width(port: Junction, back_end: 'BackEnd', target_namespace: Mo
 
 class Number(NetTypeFactory):
     # Guard against accidental enormous bit-vectors (e.g. `1 << Unsigned(32)`) that would freeze or exhaust Python memory.
-    # 8192 bits also stays safely below Python's default 4300-digit int->str conversion limit used in type names.
-    max_length = 8192
+    # Tools don't have to support longer vectors than this either (IEEE 1800-2017 6.9.1).
+    max_length = 65536
 
     @classmethod
     def construct(cls, net_type, length: Optional[int] = None, signed: Optional[bool] = None, min_val: Optional[int] = None, max_val: Optional[int] = None, precision: Optional[int] = None):
@@ -148,9 +149,9 @@ class Number(NetTypeFactory):
         elif min_val == -(max_val+1) and is_power_of_two(max_val+1) and precision == 0:
             type_name = f"Signed({(max_val+1).bit_length()})"
         elif precision != 0:
-            type_name = f"Number({min_val}...{max_val}:{precision})"
+            type_name = f"Number({int_to_str(min_val)}...{int_to_str(max_val)}:{precision})"
         else:
-            type_name = f"Number({min_val}...{max_val})"
+            type_name = f"Number({int_to_str(min_val)}...{int_to_str(max_val)})"
         # Types are identified by their range, but their length and signedness can be specified as well. If those are not what
         # we would use for the range, it's a different type.
         length = kwargs["length"]
@@ -692,7 +693,7 @@ class Number(NetTypeFactory):
             mask = (1 << self.key.length) - 1
             input_type = self.input_port.get_net_type()
             if input_type.min_val < 0 or input_type.max_val >> self.key.end > mask:
-                expression = f"({expression}) & {mask}"
+                expression = f"({expression}) & {int_to_str(mask)}"
             return {self.output_port: expression}
         def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
             assert False
@@ -1283,8 +1284,8 @@ class Number(NetTypeFactory):
             if min_val >= -sign_bit and max_val <= mask - sign_bit:
                 return bits
             if not cls.signed:
-                return f"({bits}) & {mask}"
-            return f"((({bits}) & {mask}) ^ {sign_bit}) - {sign_bit}"
+                return f"({bits}) & {int_to_str(mask)}"
+            return f"((({bits}) & {int_to_str(mask)}) ^ {int_to_str(sign_bit)}) - {int_to_str(sign_bit)}"
 
         @classmethod
         def sim_constant_to_net_value(cls, value: 'Constant') -> Union[int, 'Number.NetValue']:
@@ -1412,26 +1413,20 @@ class Number(NetTypeFactory):
                     min_val = min_none(min_val, net_type.min_val)
                     precision = max_none(precision, net_type.precision)
                 return Number(max_val=max_val, min_val=min_val, precision=precision)
-            elif operation == "AND":
-                valid_types = tuple(nt for nt in net_types if nt is not None)
-                assert len(valid_types) > 0
+            elif operation in ("AND", "OR", "XOR"):
+                valid_types = tuple(net_type for net_type in net_types if net_type is not None)
                 precision = valid_types[0].precision
-                for net_type in valid_types[1:]:
-                    if net_type.precision != precision:
-                        raise SyntaxErrorException("Can't determine union type unless all constituents have the same precision")
-                # Any non-negative operand has 0s in all bit positions above its top-most settable bit, so the result of AND
-                # is non-negative and can be no wider than the narrowest such operand. Only if every operand can be negative
-                # can the result be negative (sign-extending 1s up to the widest operand).
-                non_neg_lengths = tuple(
-                    max(net_type.max_sim_val.bit_length(), precision, 1)
-                    for net_type in valid_types
-                    if net_type.min_val >= 0
-                )
-                if non_neg_lengths:
-                    return Number(length=min(non_neg_lengths), signed=False, precision=precision)
-                max_len = max(net_type.length for net_type in valid_types)
-                return Number(length=max_len, signed=True, precision=precision)
-            elif operation in ("OR", "NOR", "NAND", "XOR"):
+                if any(net_type.precision != precision for net_type in valid_types):
+                    raise SyntaxErrorException("Can't determine union type unless all constituents have the same precision")
+                sim_range, *other_sim_ranges = ((net_type.min_sim_val, net_type.max_sim_val) for net_type in valid_types)
+                for other_sim_range in other_sim_ranges:
+                    sim_range = get_bitwise_range(operation, sim_range, other_sim_range)
+                if precision > 0 and 0 <= sim_range[0] and sim_range[1] < 1 << precision:
+                    # Specified by its range (0...0), the type would have an integer bit
+                    return Number(length=precision, signed=False, precision=precision)
+                return Number(min_val=sim_range[0] >> precision, max_val=sim_range[1] >> precision, precision=precision)
+            elif operation in ("NOR", "NAND"):
+                # The inversion depends on the number of bits, so the result has as many as the inputs have
                 all_signed = True
                 all_unsigned = True
                 final_signed = False
@@ -1497,7 +1492,7 @@ class Number(NetTypeFactory):
                 if net_types[1].precision != 0:
                     raise SyntaxErrorException("Shift amount must be integer")
                 if net_types[1].min_val < 0:
-                    raise SyntaxErrorException("Shift amount must be non-negative")
+                    raise SyntaxErrorException("Shift amount must be non-negative. If a signed one never is negative, leave out its sign bit")
 
                 # The binary point doesn't move, just as for right-shifts. The lowest net_types[1].min_val fractional bits of the
                 # result are always 0, but removing them from the type would need a different shift amount in the RTL.
@@ -1523,7 +1518,7 @@ class Number(NetTypeFactory):
                 if net_types[1].precision != 0:
                     raise SyntaxErrorException("Shift amount must be integer")
                 if net_types[1].min_val < 0:
-                    raise SyntaxErrorException("Shift amount must be non-negative")
+                    raise SyntaxErrorException("Shift amount must be non-negative. If a signed one never is negative, leave out its sign bit")
 
                 # Cap the shift count to the operand width to avoid OverflowError on huge shift types (e.g. Unsigned(64)).
                 cap = net_types[0].length
@@ -1771,7 +1766,7 @@ class Number(NetTypeFactory):
             for sub_port, bottom, mask in cls.prep_simulate_concatenated_expression(input_map):
                 part = value_of(sub_port)
                 if sub_port.get_net_type().signed:
-                    part = f"({part} & {mask})"
+                    part = f"({part} & {int_to_str(mask)})"
                 parts.append(f"({part} << {bottom})" if bottom > 0 else part)
             return cls.bits_to_sim_expression(" | ".join(parts), 0, (1 << cls.length) - 1)
 

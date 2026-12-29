@@ -48,6 +48,7 @@ import re
 from .module import Module
 from .port import is_junction_base
 from .exceptions import SimulationException, SyntaxErrorException
+from .utils import int_to_str
 
 class _NotCompilable(Exception):
     pass
@@ -153,7 +154,7 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
             raise SyntaxErrorException(f"get_sim_expressions can only use the value of inputs. {port} is an output", module)
         state = netlist.get_xnet_for_junction(port).sim_state
         if state in constants:
-            return f"({constants[state]})"
+            return f"({int_to_str(constants[state])})"
         if state not in inputs:
             net_type = port.get_net_type()
             if not state.has_int_values and not (is_number(net_type) and net_type.precision == 0): # The second one is for enums
@@ -206,7 +207,7 @@ def compile_module(module: Module, netlist: 'Netlist', constants: Dict['SimXNetS
             lines.append(f"    out = {expression}")
         lines.append(f"    if out != s_out{idx}.value:")
         # This converts other types (such as bool) as well, and reports values that don't fit
-        lines.append(f"        if out is not None and not (type(out) is int and {state.min_val} <= out <= {state.max_val}): out = validate{idx}(out, port{idx})")
+        lines.append(f"        if out is not None and not (type(out) is int and {int_to_str(state.min_val)} <= out <= {int_to_str(state.max_val)}): out = validate{idx}(out, port{idx})")
         lines.append(f"        s_out{idx}.change_value(out, now, delta)")
     source = f"def create({', '.join(namespace.keys())}):\n  def run(now, delta):\n" + "\n".join(lines) + "\n  return run"
     try:
@@ -241,13 +242,13 @@ def compile_clocked_module(module: Module, netlist: 'Netlist', constants: Dict['
     def value_of(source: Any) -> str:
         if not is_junction_base(source):
             if type(source) is int:
-                return f"({source})"
+                return f"({int_to_str(source)})"
             name = f"c{len(namespace)}"
             namespace[name] = source
             return name
         state = netlist.get_xnet_for_junction(source).sim_state
         if state in constants:
-            return f"({constants[state]})"
+            return f"({int_to_str(constants[state])})"
         if state not in input_names:
             input_names[state] = f"v{len(input_names)}"
         return input_names[state]

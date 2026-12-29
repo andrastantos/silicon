@@ -634,7 +634,7 @@ def test_shared_code(monkeypatch):
     class Top(Module):
         def body(self):
             self.a, self.b, self.c = (Wire(U2) for _ in range(3))
-            self.outs = [Wire(U2) for _ in range(3)]
+            self.outs = [Wire(U2), Wire(U2), Wire(Number(min_val=0, max_val=2))]
             self.outs[0] <<= self.a & self.b
             self.outs[1] <<= self.b & self.c
             self.outs[2] <<= self.a & self.c & 2

@@ -390,6 +390,12 @@ def fill_arg_names(function: Callable, args: List[Any], kwargs: Dict[str, Any]) 
 
     return (tuple(my_args), my_kwargs)
 
+def int_to_str(value: int) -> str:
+    """
+    Converts an integer to a string that Python can parse. Python refuses to convert huge integers to (and from) decimal numbers.
+    """
+    return str(value) if value.bit_length() <= 1024 else hex(value)
+
 def is_power_of_two(n: int) -> bool:
     return (n & (n-1) == 0) and n != 0
 

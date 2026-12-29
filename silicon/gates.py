@@ -3,7 +3,7 @@ from typing import Dict, Optional, Tuple, Any, Generator, Union, Callable, Itera
 from .port import Input, Output, Port
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits
+from .utils import get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits, int_to_str
 
 def _is_sim_none(arg: Any) -> bool:
     return arg is None or get_sim_bits(arg.sim_value) is None
@@ -47,7 +47,7 @@ def _get_invert_expression(value: str, output: 'Junction') -> str:
     # The inverse of a signed number is always representable
     if output.signed:
         return f"~({value})"
-    return f"~({value}) & {(1 << output.get_num_bits()) - 1}"
+    return f"~({value}) & {int_to_str((1 << output.get_num_bits()) - 1)}"
 
 def _is_signed(port: 'Junction') -> bool:
     if not port.is_specialized():

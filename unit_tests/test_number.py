@@ -19,7 +19,9 @@ from silicon import *
 from test_utils import *
 import inspect
 import itertools
+import operator
 import os
+import random
 import pytest
 
 class and_gate(Module):
@@ -329,10 +331,10 @@ def test_shift_result_range(operation):
             assert (result_type.min_val, result_type.max_val) == (min(values) >> precision, max(values) >> precision), names
 
 def test_and_result_type():
-    """AND narrows to the narrowest non-negative operand's bit width, staying signed only if all operands can be negative."""
+    """AND narrows to the range of possible results, staying signed only if all operands can be negative."""
     assert Number.Instance.result_type((Unsigned(32), Number(min_val=7, max_val=7)), "AND") is Unsigned(3)
     assert Number.Instance.result_type((Signed(32), Number(min_val=7, max_val=7)), "AND") is Unsigned(3)
-    assert Number.Instance.result_type((Unsigned(32), Number(min_val=5, max_val=5)), "AND") is Unsigned(3)
+    assert Number.Instance.result_type((Unsigned(32), Number(min_val=5, max_val=5)), "AND") is Number(min_val=0, max_val=5)
     assert Number.Instance.result_type((Unsigned(32), Unsigned(4)), "AND") is Unsigned(4)
     assert Number.Instance.result_type((Signed(4), Unsigned(4)), "AND") is Unsigned(4)
     assert Number.Instance.result_type((Signed(8), Signed(4)), "AND") is Signed(8)
@@ -358,6 +360,85 @@ def test_and_result_type():
             for v2 in range(t2.min_sim_val, t2.max_sim_val + 1):
                 res = v1 & v2
                 assert result_type.min_sim_val <= res <= result_type.max_sim_val, f"{t1} & {t2}: {v1} & {v2} = {res}"
+
+def test_bitwise_result_range():
+    """
+    The result type of bitwise operations has the exact range of the possible results. It depends on the types of the inputs only.
+    """
+    result_type = Number.Instance.result_type
+    operations = {"AND": operator.and_, "OR": operator.or_, "XOR": operator.xor}
+    ranges = [(low, high) for low in range(-5, 7) for high in range(low, 7)]
+    rnd = random.Random(1)
+    pairs = list(itertools.product(ranges, repeat=2))
+    for _ in range(200):
+        lows = rnd.randint(-200, 200), rnd.randint(-200, 200)
+        pairs.append(tuple((low, low + rnd.randint(0, 40)) for low in lows))
+    for name, operation in operations.items():
+        for (min_a, max_a), (min_b, max_b) in pairs:
+            values = [operation(a, b) for a in range(min_a, max_a + 1) for b in range(min_b, max_b + 1)]
+            net_type = result_type((Number(min_val=min_a, max_val=max_a), Number(min_val=min_b, max_val=max_b)), name)
+            assert net_type is Number(min_val=min(values), max_val=max(values)), f"{min_a}...{max_a} {name} {min_b}...{max_b}"
+
+    def constant(value):
+        return Number(min_val=value, max_val=value)
+    U8, U32 = Unsigned(8), Unsigned(32)
+    assert result_type((U32, constant(0xabcd)), "AND") is Number(min_val=0, max_val=0xabcd)
+    assert result_type((U8, constant(0x80)), "OR") is Number(min_val=0x80, max_val=0xff)
+    assert result_type((U32, U8, constant(6)), "AND") is Number(min_val=0, max_val=6)
+    # A more precise range needs fewer bits in the operations that follow
+    assert result_type((result_type((U8, constant(0xfe)), "AND"), constant(1)), "SUM").length == 8
+    assert result_type((result_type((U8, constant(0x80)), "OR"), constant(0x80)), "SUB") is Unsigned(7)
+    # The limits of fractional types are integers, so the range can't be more precise than that
+    fraction = Number(length=5, signed=False, precision=2)
+    for name, operation in operations.items():
+        net_type = result_type((fraction, Number(min_val=1, max_val=2, precision=2)), name)
+        values = [operation(a, b) for a in range(32) for b in range(4, 12)]
+        assert (net_type.min_val, net_type.max_val, net_type.precision) == (min(values) >> 2, max(values) >> 2, 2)
+    # Types without integer bits don't get any
+    fraction_only = Number(length=2, signed=False, precision=2)
+    for name in operations:
+        assert result_type((fraction_only, fraction_only), name) is fraction_only
+
+def test_very_wide_numbers():
+    """
+    Python doesn't convert integers with more than 4300 digits to decimal numbers
+    """
+    width = Number.max_length
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Unsigned(width))
+        b = Input(Signed(width))
+        def body(self):
+            self.masked = Wire()
+            self.inverted = Wire()
+            self.slice = Wire()
+            self.limited = Wire(Number(min_val=3, max_val=(1 << width) - 3))
+            self.masked <<= self.a & ((1 << width) - 2)
+            self.inverted <<= ~self.a
+            self.slice <<= self.b[width - 1:1]
+            self.limited <<= Select(self.a[0], 3, (1 << width) - 3)
+            self.stored = Wire(Unsigned(width))
+            self.stored <<= Reg((1 << width) - 5)
+        def simulate(self):
+            self.a <<= (1 << width) - 1
+            self.b <<= -1
+            yield 1
+            assert self.masked.sim_value == (1 << width) - 2
+            assert self.inverted.sim_value == 0
+            assert self.slice.sim_value == (1 << (width - 1)) - 1
+            assert self.limited.sim_value == (1 << width) - 3
+            self.clk <<= 0
+            yield 1
+            self.clk <<= 1
+            yield 1
+            assert self.stored.sim_value == (1 << width) - 5
+            Top.checked = True
+    Top.checked = False
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(StrStream()))
+    netlist.simulate(os.devnull)
+    assert Top.checked
 
 def test_lshift_with_and_mask():
     """Expressions like 1 << (op_a & 7) must infer a tight shift range instead of expanding to 2^32 bits."""

@@ -93,6 +93,22 @@ def _(s):
     s.o <<= ((s.a & s.c) | ~s.b) == s.c
     s.p <<= Select(s.a == s.c, s.a & s.c, ~s.b) == s.c
 
+@case("masked_xor", {"a": U(3), "b": U(3), "c": U(3), "d": S(6)}, ("o", "p", "q", "r"))
+def _(s):
+    # The top bits are the same, so the result has only 3 bits
+    s.o <<= ~((s.a | 8) ^ (s.b | 8)) == s.c
+    s.p <<= concat(s.c, (s.a | 8) ^ (s.b | 8))
+    s.q <<= ((s.a | 8) ^ (s.b | 8)) + s.d
+    # Both are negative, so the result isn't
+    s.r <<= ((s.a - 8) ^ (s.b - 8)) | ~s.c
+
+FRACTION_ONLY = Number(length=2, signed=False, precision=2)
+@case("bitwise_fraction_only", {"a": FRACTION_ONLY, "b": FRACTION_ONLY, "c": Number(length=4, signed=False, precision=2)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= ~(s.a | s.b)
+    s.p <<= ~(s.a ^ s.b) + s.c
+    s.q <<= ~(s.a & s.c)
+
 # Operations on the right side of others with the same precedence
 @case("nested_shift_amount", {"a": U(8), "b": U(3), "c": U(2)}, ("o", "p", "q", "r"))
 def _(s):
