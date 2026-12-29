@@ -114,6 +114,19 @@ def _(s):
     s.p <<= ~(s.a ^ s.b) + s.c
     s.q <<= ~(s.a & s.c)
 
+# The operand of a cast isn't as wide as its type in the generated code
+@case("signed_cast_size", {"a": U(3), "b": S(3), "c": U(4)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= S(8)(U(8)(s.a))
+    s.p <<= S(4)(s.b + 12) + s.b
+    s.q <<= S(6)(23 | U(6)(s.c))
+    s.r <<= concat(s.a, S(4)(s.b + 12))
+@case("unsigned_cast_size", {"a": S(3), "b": U(3)}, ("o", "p", "q"))
+def _(s):
+    s.o <<= U(8)(S(8)(s.a))
+    s.p <<= U(5)(S(5)(s.a)) + s.b
+    s.q <<= concat(s.b, U(5)(S(5)(s.a)))
+
 # Operations on the right side of others with the same precedence
 @case("nested_shift_amount", {"a": U(8), "b": U(3), "c": U(2)}, ("o", "p", "q", "r"))
 def _(s):

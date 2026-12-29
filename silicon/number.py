@@ -776,7 +776,10 @@ class Number(NetTypeFactory):
             # Signed to unsigned: the sign must be extended (or the bits left over from the shift to a lower precision removed) before
             # the value becomes unsigned.
             adjusted_length = self.input_port.length + max(self.output_port.precision - self.input_port.precision, 0)
-            if need_sign_cast and not need_int_size_cast and adjusted_length != self.output_port.length and back_end.support_cast:
+            # A cast to signed or unsigned doesn't change the size of the expression. It must have the one of its type, or the wrong bit is
+            # the sign: 'a' can also stand for a 3-bit 'a' that was adapted to 8 bits.
+            is_exact = adjusted_length == self.output_port.length and has_exact_width(self.input_port, back_end, target_namespace)
+            if need_sign_cast and not need_int_size_cast and not is_exact and back_end.support_cast:
                 ret_val = f"{self.output_port.length}'({ret_val})"
             if need_int_size_cast and back_end.support_cast:
                 precedence = back_end.cast_precedence()
@@ -794,11 +797,11 @@ class Number(NetTypeFactory):
                     if back_end.support_cast:
                         ret_val = back_end.signed_cast(ret_val)
                 else:
-                    if adjusted_length == self.output_port.length:
+                    if is_exact:
                         # The top bit becomes the sign
                         ret_val = back_end.signed_cast(ret_val)
-                    elif adjusted_length > self.output_port.length and back_end.support_cast:
-                        # Remove the bits left over from the shift to a lower precision
+                    elif adjusted_length >= self.output_port.length and back_end.support_cast:
+                        # Remove the bits left over from the shift to a lower precision, or give the expression the size of its type
                         ret_val = back_end.signed_cast(f"{self.output_port.length}'({ret_val})")
                     else:
                         # The value must stay positive
