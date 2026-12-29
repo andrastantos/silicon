@@ -158,6 +158,12 @@ def _(s):
 def _(s):
     s.o <<= ~s.b < Number(length=5, signed=False, precision=2)(s.a & 7)
     s.p <<= ~s.b < Select(s.c, s.b, s.a & 7)
+# The values have no integer bits, but the type of the result has one
+@case("select_fractions", {"a": Number(length=3, signed=False, precision=3), "b": Number(length=2, signed=False, precision=2), "c": logic}, ("o", "p", "q"))
+def _(s):
+    s.o <<= (Select(s.c, s.a, s.b) << 1) + s.a
+    s.p <<= (SelectFirst(s.c, s.a, default_port=s.b) << 1) + s.a
+    s.q <<= concat(s.c, Select(s.c, s.a, s.b))
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):

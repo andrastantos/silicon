@@ -1,5 +1,5 @@
 from .module import Module, ClockedSimExpressions, InlineBlock, InlineExpression, InlineStatement, InlineComposite, has_port, GenericModule
-from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence, Callable
+from typing import Dict, Optional, Tuple, Any, Generator, Union, Sequence, Callable, Iterable
 from .port import Junction, Input, Output, Port, EdgeType, Wire
 from .auto_input import ClkPort, ClkEnPort, RstPort, RstValPort
 from .exceptions import FixmeException, SyntaxErrorException, SimulationException, InvalidPortError
@@ -70,6 +70,21 @@ def _get_value_expression(
         return operand, precedence
     expression, precedence = adjust_precision(port, operand, precedence, output_port.precision, back_end)
     return restore_operand_sign(port, operand, expression, precedence, back_end, context_signed)
+
+
+def _get_values_width(value_ports: Iterable[Junction], output_port: Junction) -> Optional[int]:
+    """
+    Returns the width of the widest value from _get_value_expression, or None if that's the width of 'output_port'.
+
+    That can be less than the width of the type: a number with nothing but fractional bits has none for the integer part, but the common type
+    of several of them has one.
+    """
+    if not is_number(output_port.get_net_type()):
+        return None
+    return max((
+        port.get_num_bits() + max(output_port.precision - port.precision, 0) + (1 if _is_signed(output_port) and not _is_signed(port) else 0)
+        for port in value_ports if port.is_specialized() and is_number(port.get_net_type())
+    ), default=None)
 
 
 def _zero(output_port: Junction) -> str:
@@ -194,8 +209,7 @@ class Select(Module):
                     sub_block = InlineStatement(output_port, statement)
                     inline_block.add_member_inlines((sub_block, ))
                 else:
-                    expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port_members[idx], value_port_members[idx])
-                    sub_block = InlineExpression(output_port, expression, precedence)
+                    sub_block = InlineExpression(output_port, *self.generate_inline_expression(back_end, target_namespace, output_port_members[idx], value_port_members[idx]))
                     inline_block.add_member_inlines((sub_block, ))
             yield inline_block
         else:
@@ -238,7 +252,10 @@ class Select(Module):
 
         return ret_val
 
-    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction]) -> Tuple[str, int]:
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[Any, Junction]) -> Tuple[str, int, Optional[int]]:
+        """
+        Returns the expression, its precedence and its width (None, if that's the one of 'output_port')
+        """
         assert back_end.language == "SystemVerilog"
         output_type = output_port.get_net_type()
 
@@ -247,6 +264,7 @@ class Select(Module):
         final_precedence = back_end.get_operator_precedence("?:",None)
         op_precedence = back_end.get_operator_precedence("?:",None)
         eq_precedence = back_end.get_operator_precedence("==",None)
+        back_end_width = None
 
         first = True
         if len(value_ports) == 2 and self.selector_port.get_net_type().length == 1:
@@ -255,6 +273,7 @@ class Select(Module):
             false_expression, _ = _get_value_expression(value_ports[0], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             true_expression,  _ = _get_value_expression(value_ports[1], back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
             ret_val += f"{selector_expression} ? {true_expression} : {false_expression}"
+            back_end_width = _get_values_width(value_ports.values(), output_port)
         else:
             # The selector is compared against an unsized (32-bit) index
             selector_expression, _ = get_operand_expression(self.selector_port, back_end, target_namespace, self.output_port.get_net_type(), eq_precedence, 32)
@@ -270,7 +289,7 @@ class Select(Module):
             #default_expression, _ = self.default_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type(), op_precedence)
             #ret_val += default_expression
 
-        return ret_val, final_precedence
+        return ret_val, final_precedence, back_end_width
 
     def is_combinational(self) -> bool:
         """
@@ -555,14 +574,16 @@ class SelectFirst(_SelectOneHot):
             default_members = _get_leaf_members(self.default_port, len(output_port_members))
 
             for idx, output_port in enumerate(output_port_members):
-                expression, precedence = self.generate_inline_expression(back_end, target_namespace, output_port, value_member_map[idx], default_members[idx])
-                sub_block = InlineExpression(output_port, expression, precedence)
+                sub_block = InlineExpression(output_port, *self.generate_inline_expression(back_end, target_namespace, output_port, value_member_map[idx], default_members[idx]))
                 inline_block.add_member_inlines((sub_block, ))
             yield inline_block
         else:
             yield InlineExpression(self.output_port, *self.generate_inline_expression(back_end, target_namespace, self.output_port, self.value_ports, self.default_port))
 
-    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[int, Junction], default_port: Junction) -> Tuple[str, int]:
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module, output_port: Junction, value_ports: Dict[int, Junction], default_port: Junction) -> Tuple[str, int, Optional[int]]:
+        """
+        Returns the expression, its precedence and its width (None, if that's the one of 'output_port')
+        """
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         op_precedence = back_end.get_operator_precedence("?:",None)
@@ -581,7 +602,7 @@ class SelectFirst(_SelectOneHot):
             ret_val += f"{selector_expression} ? {value_expression} : "
         default_expression, _ = _get_value_expression(default_port, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
         ret_val += default_expression
-        return ret_val, op_precedence
+        return ret_val, op_precedence, _get_values_width((*value_ports.values(), default_port), output_port)
 
 
 """
