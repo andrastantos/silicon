@@ -37,6 +37,10 @@ def has_exact_width(port: Junction, back_end: 'BackEnd', target_namespace: Modul
     return source.get_parent_module().has_exact_width(source, back_end, target_namespace)
 
 class Number(NetTypeFactory):
+    # Guard against accidental enormous bit-vectors (e.g. `1 << Unsigned(32)`) that would freeze or exhaust Python memory.
+    # 8192 bits also stays safely below Python's default 4300-digit int->str conversion limit used in type names.
+    max_length = 8192
+
     @classmethod
     def construct(cls, net_type, length: Optional[int] = None, signed: Optional[bool] = None, min_val: Optional[int] = None, max_val: Optional[int] = None, precision: Optional[int] = None):
         def _default_representation(min_val: int, max_val: int, precision: int) -> Tuple[int, bool]:
@@ -81,10 +85,14 @@ class Number(NetTypeFactory):
                 if kwargs["min_val"] > kwargs["max_val"]:
                     raise SyntaxErrorException("The min_val value of a Number object must not be greater than max_val")
                 kwargs["length"], kwargs["signed"] = _default_representation(kwargs["min_val"], kwargs["max_val"], kwargs["precision"])
+                if kwargs["length"] > cls.max_length:
+                    raise SyntaxErrorException(f"Number length {kwargs['length']} exceeds maximum supported length of {cls.max_length} bits")
                 kwargs["int_length"] = kwargs["length"] - kwargs["precision"]
             else:
                 if kwargs["length"] <= 0:
                     raise SyntaxErrorException("Number types must have a positive length")
+                if kwargs["length"] > cls.max_length:
+                    raise SyntaxErrorException(f"Number length {kwargs['length']} exceeds maximum supported length of {cls.max_length} bits")
                 kwargs["int_length"] = kwargs["length"] - kwargs["precision"]
                 if kwargs["signed"] is None:
                     raise SyntaxErrorException("For Number objects if length is specified, signed must be specified as well")
@@ -1388,7 +1396,26 @@ class Number(NetTypeFactory):
                     min_val = min_none(min_val, net_type.min_val)
                     precision = max_none(precision, net_type.precision)
                 return Number(max_val=max_val, min_val=min_val, precision=precision)
-            elif operation in ("OR", "NOR", "AND", "NAND", "XOR"):
+            elif operation == "AND":
+                valid_types = tuple(nt for nt in net_types if nt is not None)
+                assert len(valid_types) > 0
+                precision = valid_types[0].precision
+                for net_type in valid_types[1:]:
+                    if net_type.precision != precision:
+                        raise SyntaxErrorException("Can't determine union type unless all constituents have the same precision")
+                # Any non-negative operand has 0s in all bit positions above its top-most settable bit, so the result of AND
+                # is non-negative and can be no wider than the narrowest such operand. Only if every operand can be negative
+                # can the result be negative (sign-extending 1s up to the widest operand).
+                non_neg_lengths = tuple(
+                    max(net_type.max_sim_val.bit_length(), precision, 1)
+                    for net_type in valid_types
+                    if net_type.min_val >= 0
+                )
+                if non_neg_lengths:
+                    return Number(length=min(non_neg_lengths), signed=False, precision=precision)
+                max_len = max(net_type.length for net_type in valid_types)
+                return Number(length=max_len, signed=True, precision=precision)
+            elif operation in ("OR", "NOR", "NAND", "XOR"):
                 all_signed = True
                 all_unsigned = True
                 final_signed = False
@@ -1453,13 +1480,25 @@ class Number(NetTypeFactory):
                 check_all_types_valid()
                 if net_types[1].precision != 0:
                     raise SyntaxErrorException("Shift amount must be integer")
+                if net_types[1].min_val < 0:
+                    raise SyntaxErrorException("Shift amount must be non-negative")
 
                 # The binary point doesn't move, just as for right-shifts. The lowest net_types[1].min_val fractional bits of the
                 # result are always 0, but removing them from the type would need a different shift amount in the RTL.
                 precision = net_types[0].precision
                 net_min, net_max = scaled_range(net_types[0], precision)
-                min_sim_val = net_min << (net_types[1].min_val if net_min > 0 else net_types[1].max_val)
-                max_sim_val = net_max << (net_types[1].max_val if net_max > 0 else net_types[1].min_val)
+                min_shift = net_types[1].min_val if net_min > 0 else net_types[1].max_val
+                max_shift = net_types[1].max_val if net_max > 0 else net_types[1].min_val
+
+                # Guard before executing Python's '<<', which would freeze or OOM on huge shift amounts
+                # (e.g. shifting a non-zero value by a 32-bit wire). Exact result width is checked in Number.construct.
+                if (net_min != 0 and min_shift > Number.max_length) or (net_max != 0 and max_shift > Number.max_length):
+                    raise SyntaxErrorException(
+                        f"Shift amount exceeds maximum supported Number length ({Number.max_length} bits)"
+                    )
+
+                min_sim_val = (net_min << min_shift) if net_min != 0 else 0
+                max_sim_val = (net_max << max_shift) if net_max != 0 else 0
 
                 return Number(max_val=max_sim_val >> precision, min_val=min_sim_val >> precision, precision=precision)
             elif operation == "SHR":
@@ -1467,16 +1506,23 @@ class Number(NetTypeFactory):
                 check_all_types_valid()
                 if net_types[1].precision != 0:
                     raise SyntaxErrorException("Shift amount must be integer")
+                if net_types[1].min_val < 0:
+                    raise SyntaxErrorException("Shift amount must be non-negative")
+
+                # Cap the shift count to the operand width to avoid OverflowError on huge shift types (e.g. Unsigned(64)).
+                cap = net_types[0].length
+                min_shift = min(net_types[1].min_val, cap)
+                max_shift = min(net_types[1].max_val, cap)
 
                 if net_types[0].min_val > 0:
-                    min_val = net_types[0].min_val >> net_types[1].max_val
+                    min_val = net_types[0].min_val >> max_shift
                 else:
-                    min_val = net_types[0].min_val >> net_types[1].min_val
+                    min_val = net_types[0].min_val >> min_shift
 
                 if net_types[0].max_val > 0:
-                    max_val = net_types[0].max_val >> net_types[1].min_val
+                    max_val = net_types[0].max_val >> min_shift
                 else:
-                    max_val = net_types[0].max_val >> net_types[1].max_val
+                    max_val = net_types[0].max_val >> max_shift
 
                 #precision = max(net_types[0].precision + net_types[1].max_val, 0)
                 # This is a bit asymmetrical, but the idea is that right-shift always truncates the bits it shifts out, even for fractional types.

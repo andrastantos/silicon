@@ -304,6 +304,15 @@ class and_gate(NInputGate):
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
         return "&", back_end.get_operator_precedence("&", back_end.BINARY)
+    def has_exact_width(self, output_port: 'Junction', back_end: 'BackEnd', target_namespace: Module) -> bool:
+        _, context_signed = self.get_operand_context()
+        verilog_width = max(
+            port.get_num_bits() + (1 if context_signed and not _is_signed(port) else 0)
+            for port in self.get_inputs().values()
+        )
+        if verilog_width != output_port.length:
+            return False
+        return super().has_exact_width(output_port, back_end, target_namespace)
     def get_operation_str(self) -> str:
         return "AND"
     def adjust_fractional(self, input: 'Junction', input_expression: str, input_precedence: int, back_end: 'BackEnd') -> Tuple[str, int]:
