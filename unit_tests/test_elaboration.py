@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import *
 
 sys.path.append(str(Path(__file__).parent))
 sys.path.append(str(Path(__file__).parent / ".."))
@@ -354,6 +355,144 @@ def test_constant_equality():
     assert hash(constant) == hash(Constant(Unsigned(2), 1))
     for other in (Constant(Unsigned(2), 2), Constant(Unsigned(3), 1), Constant(Unsigned(2), True), Constant(Unsigned(2), None), 1, None):
         assert constant != other
+
+class _OptionalStruct(Struct):
+    x = Unsigned(4)
+    y = logic
+
+class _OptionalStream(ReadyValid):
+    data = Unsigned(4)
+
+class _OptionalLeaf(Module):
+    word = Input(Unsigned(4), can_be_deleted=True)
+    stream = Input(_OptionalStream, can_be_deleted=True)
+    mandatory = Input(Unsigned(4), default_value=0)
+    y = Output(Unsigned(4))
+    def body(self):
+        value = self.mandatory
+        if self.word.has_driver():
+            value = value ^ self.word
+        if self.stream.has_driver():
+            self.stream.ready <<= 1
+            value = value ^ self.stream.data
+        self.y <<= value
+
+class _MandatoryLeaf(Module):
+    a = Input(Unsigned(4))
+    y = Output(Unsigned(4))
+    def body(self):
+        self.y <<= self.a
+
+def _elaborate_unconnected_inputs(use, is_top_level: bool = False) -> Tuple[List[str], str]:
+    """
+    Elaborates a module that has none of its optional inputs connected, where the body calls 'use'
+
+    Returns the optional inputs that are still on its interface, and the generated code.
+    """
+    class Middle(Module):
+        clk = ClkPort()
+        a = Input(Unsigned(4))
+        word = Input(Unsigned(4), can_be_deleted=True)
+        flag = Input(logic, can_be_deleted=True)
+        pair = Input(_OptionalStruct, can_be_deleted=True)
+        stream = Input(_OptionalStream, can_be_deleted=True)
+        rst = RstPort()
+        y = Output(Unsigned(4))
+        def body(self):
+            self.y <<= use(self)
+
+    class Outer(Module):
+        """ Passes everything on """
+        clk = ClkPort()
+        a = Input(Unsigned(4))
+        word = Input(Unsigned(4), can_be_deleted=True)
+        flag = Input(logic, can_be_deleted=True)
+        pair = Input(_OptionalStruct, can_be_deleted=True)
+        stream = Input(_OptionalStream, can_be_deleted=True)
+        rst = RstPort()
+        y = Output(Unsigned(4))
+        def body(self):
+            self.middle = Middle()
+            self.middle.a <<= self.a
+            self.middle.word <<= self.word
+            self.middle.flag <<= self.flag
+            self.middle.pair <<= self.pair
+            self.middle.stream <<= self.stream
+            self.middle.rst <<= self.rst
+            self.y <<= self.middle.y
+
+    class top(Module):
+        clk = ClkPort()
+        a = Input(Unsigned(4))
+        y = Output(Unsigned(4))
+        def body(self):
+            self.outer = Outer()
+            self.outer.a <<= self.a
+            self.y <<= self.outer.y
+
+    with Netlist().elaborate() as netlist:
+        inst = Middle() if is_top_level else top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    def get_kept_inputs(module):
+        return [name for name in ("word", "flag", "pair", "stream", "rst") if not getattr(module, name).is_deleted()]
+    if is_top_level:
+        return get_kept_inputs(inst), str(rtl)
+    kept_inputs = get_kept_inputs(inst.outer.middle)
+    assert get_kept_inputs(inst.outer) == kept_inputs
+    return kept_inputs, str(rtl)
+
+def _use_in_wire(module):
+    module.copy_of_word = Wire(Unsigned(4))
+    module.copy_of_word <<= module.word
+    return module.a
+
+def _pass_to(leaf_class, **connections):
+    def use(module):
+        module.leaf = leaf_class()
+        for leaf_port, port in connections.items():
+            leaf_input = getattr(module.leaf, leaf_port)
+            leaf_input <<= getattr(module, port)
+            del leaf_input
+        return module.leaf.y
+    return use
+
+@pytest.mark.parametrize("name, use", (
+    ("word", lambda module: module.a ^ module.word),
+    ("word", lambda module: module.word),
+    ("word", lambda module: module.a ^ module.word[0]),
+    ("word", _use_in_wire),
+    ("word", _pass_to(_MandatoryLeaf, a="word")),
+    ("pair", lambda module: module.pair.x),
+    ("stream", lambda module: module.stream.data),
+    ("rst", lambda module: Select(module.rst, module.a, 0)),
+))
+def test_unconnected_input_used(name: str, use, capfd):
+    """
+    An optional input without a driver stays on the interface if it's used
+    """
+    kept_inputs, rtl = _elaborate_unconnected_inputs(use)
+    assert kept_inputs == [name]
+    assert len(re.findall(rf"^\tinput logic (\[3:0\] )?{name}\w*,?$", rtl, re.MULTILINE)) == {"pair": 4, "stream": 4}.get(name, 2)
+    warnings = [line for line in capfd.readouterr().out.splitlines() if line.startswith("WARNING: optional input")]
+    assert len(warnings) == 2
+    assert f" top.outer.middle.{name} " in warnings[0] and f" top.outer.{name} " in warnings[1]
+    # All inputs of the top level are connected
+    _elaborate_unconnected_inputs(use, is_top_level=True)
+    assert "WARNING: optional input" not in capfd.readouterr().out
+
+@pytest.mark.parametrize("use", (
+    lambda module: module.a,
+    lambda module: module.a ^ module.word if module.word.has_driver() else module.a,
+    lambda module: Reg(module.a), # Has an optional reset, that's connected to 'rst'
+    lambda module: Reg(module.a, reset_port=module.flag, clock_en=module.flag),
+    _pass_to(_OptionalLeaf, word="word", stream="stream", mandatory="a"),
+    _pass_to(_OptionalLeaf, mandatory="word"), # Gets the default value
+))
+def test_unconnected_input_not_used(use, capfd):
+    kept_inputs, rtl = _elaborate_unconnected_inputs(use)
+    assert kept_inputs == []
+    assert "WARNING: optional input" not in capfd.readouterr().out
 
 @pytest.mark.parametrize("second_name", ["attribute", "variable", "loop variable"])
 def test_instance_with_two_names(second_name):

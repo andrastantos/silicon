@@ -36,7 +36,7 @@ class AutoInputPort(InputPort):
         """
         if self.get_parent_module()._impl.is_top_level():
             return False
-        return not self.has_driver() and self._optional
+        return self._optional and not self._keep_on_interface and not self.has_driver()
 
     def generate_interface(self, back_end: 'BackEnd', port_name: str) -> Sequence[str]:
         if not self.is_specialized():

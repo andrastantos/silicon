@@ -1343,6 +1343,52 @@ def test_different_wiring(module_class):
     rtl = "\n".join(path.read_text() for path in work_dir.glob("*.sv"))
     assert len(re.findall(rf"^module {module_class.__name__}(_\d+)? \(", rtl, re.MULTILINE)) == 2
 
+class _UnconnectedUser(Module):
+    a = Input(U(4))
+    word = Input(U(4), can_be_deleted=True)
+    pair = Input(_OptionalPair, can_be_deleted=True)
+    choice = RstPort()
+    o1 = Output(U(4))
+    o2 = Output(U(4))
+    o3 = Output(U(4))
+    o4 = Output(U(4))
+    def body(self):
+        self.o1 <<= self.a & self.word # 0 where 'a' is 0
+        self.o2 <<= self.a ^ self.pair.x
+        self.o3 <<= Select(self.choice, self.a, ~self.a) # Never the same, or that would be the result in Verilog
+        self.o4 <<= self.a
+
+@requires_iverilog
+@pytest.mark.parametrize("connected", (True, False))
+def test_unconnected_input_used(connected: bool):
+    """
+    Optional inputs that are used without a driver are X
+    """
+    def body(s):
+        s.user = _UnconnectedUser()
+        s.user.a <<= s.a
+        if connected:
+            s.user.word <<= s.b
+            s.user.pair.x <<= s.b
+            s.user.pair.y <<= 0
+            s.user.choice <<= s.b[0]
+        for output in ("o1", "o2", "o3", "o4"):
+            port = getattr(s, output)
+            port <<= getattr(s.user, output)
+    inputs = {"a": U(4), "b": U(4)}
+    outputs = ("o1", "o2", "o3", "o4")
+    vectors = [{"a": a, "b": 15 - a // 2} for a in range(16)]
+    name = f"unconnected_{connected}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results == verilog_results
+    for output in ("o1", "o2", "o3"):
+        assert (silicon_results[5][output] is None) == (not connected)
+    assert [row["o4"] for row in verilog_results] == list(range(16))
+
 class FifoData(ReadyValid):
     data = U(8)
 

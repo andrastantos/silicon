@@ -695,6 +695,7 @@ class Netlist(object):
             assert module._impl.netlist is self
             for sub_module in module._impl.get_sub_modules():
                 lint_modules(sub_module)
+            module._impl.keep_used_inputs()
 
         lint_modules(self.top_level)
         for module in self.modules:

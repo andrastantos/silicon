@@ -1644,6 +1644,25 @@ class Module(object):
                         connections.append((idx, positions[id(source)]))
             return tuple(connections)
 
+        def keep_used_inputs(self) -> None:
+            """
+            Makes sure that optional inputs without a driver stay on the interface if they are used in the module. Their value is X.
+
+            It's not a use to pass them on to an input of a sub-module that gets left out too. This is why sub-modules have to go first.
+            """
+            def is_use(sink: Junction) -> bool:
+                port = sink.get_outermost_junction()
+                return not is_input_port(port) or port.get_parent_module() is self._true_module or not port.is_deleted()
+
+            for port in self.get_inputs().values():
+                if not port.is_deleted():
+                    continue
+                for member in port.get_all_member_junctions(add_self=True):
+                    if any(scope is self._true_module and is_use(sink) for sink, scope in member._sinks.items()):
+                        print(f"WARNING: optional input {port} is used, but not connected: its value is X")
+                        port.keep_on_interface()
+                        break
+
         def is_equivalent(self, other: 'Module') -> bool:
             """
             Determines if 'self' and 'other', which have the same class and the same 'get_variant_key', can share the same module body.

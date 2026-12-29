@@ -552,6 +552,12 @@ class Junction(JunctionBase):
         for member_junction, _ in self.get_member_junctions().values():
             member_junction.set_parent_module(parent_module)
 
+    def get_outermost_junction(self) -> 'Junction':
+        """
+        Returns the junction that this one is a direct or indirect member of, or itself if it's not a member of any
+        """
+        return self if self._parent_junction is None else self._parent_junction.get_outermost_junction()
+
     def _distribute_partial_sources(self) -> None:
         """
         Partial assignments to a composite are assignments to (parts of) its members: hand them over to those.
@@ -1244,6 +1250,7 @@ class Port(Junction):
         self.validate_init_args(kwargs)
         self._auto = False # Set to true for auto-ports
         self._can_be_deleted = can_be_deleted
+        self._keep_on_interface = False
         self._has_default_value = "default_value" in kwargs
         if self._has_default_value:
             self._default_value = kwargs["default_value"]
@@ -1261,7 +1268,13 @@ class Port(Junction):
         """
         Returns True if the port (an optional auto-port with no driver) got deleted from the interface
         """
-        return self._can_be_deleted and not self.has_driver()
+        return self._can_be_deleted and not self._keep_on_interface and not self.has_driver()
+
+    def keep_on_interface(self) -> None:
+        """
+        Prevents the port from getting deleted, even if it has no driver
+        """
+        self._keep_on_interface = True
 
     def is_optional(self) -> bool:
         """
