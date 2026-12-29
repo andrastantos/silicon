@@ -180,6 +180,12 @@ class XNet(object):
         if scope not in self.assigned_names:
             self.assigned_names[scope] = name
 
+    def make_name_explicit(self, scope: 'Module') -> None:
+        """
+        Makes sure that the XNet gets a declaration in the module, instead of being part of an expression
+        """
+        self.scoped_names[scope][self.get_best_name(scope)].is_explicit = True
+
     def is_driven_in(self, scope: 'Module') -> bool:
         """
         Returns False if there's no driver in the generated code of the module, but the XNet still has a source. This is the case for

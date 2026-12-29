@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Tuple, Dict, Optional, Set, Any, Type, Sequence, Callable
+from typing import Tuple, Dict, Optional, Set, Any, Type, Sequence, Callable, Union
 import inspect
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
@@ -360,6 +360,36 @@ class JunctionBase(object):
     @abstractmethod
     def set_source(self, source: Any, scope: 'Module') -> None:
         raise NotImplementedError()
+
+    def set_rtl_attributes(self, **attributes: Union[str, int]) -> 'JunctionBase':
+        """
+        Adds attributes to the declaration of this net in the generated RTL, exactly as they are given:
+
+            self.stage = Reg(self.data_in).set_rtl_attributes(ASYNC_REG="TRUE", keep=True)
+
+            (* ASYNC_REG = "TRUE", keep *) logic stage;
+
+        Values are strings, integers or bools. True means an attribute without a value.
+
+        - Only the module whose 'body' (or 'construct') calls this gets the attributes, even if the net goes through others as well.
+        - The net always gets a declaration, even if it would be part of an expression otherwise.
+        - If the net has several names in the module, the one with the driver gets the attributes. That can be a port.
+        - For composites, all members get them.
+
+        It can be called several times, but an attribute can only have a single value. Returns the net.
+        """
+        junction = self.get_underlying_junction()
+        if junction is None:
+            raise SyntaxErrorException("Can't set RTL attributes on the name of a 'with' statement after its end")
+        from .netlist import Netlist
+        scope = Netlist.get_current_scope()
+        if scope is None or junction.get_parent_module() is None:
+            raise SyntaxErrorException(f"RTL attributes of {junction} can only be set in 'body' or 'construct', after it was added to the module")
+        for name, value in attributes.items():
+            if not isinstance(value, (str, int)):
+                raise SyntaxErrorException(f"RTL attribute {name} of {junction} must be a string, an integer or a bool. It is {value!r}")
+        scope._impl.add_rtl_attributes(junction, attributes)
+        return self
 
     def allow_auto_bind(self) -> bool:
         """
@@ -925,14 +955,18 @@ class Junction(JunctionBase):
                     # It is OK to call this multiple times for the same sub_module. After the first one, it's a no-op.
                     parent_parent_module._impl.order_sub_module(parent_module)
 
-    def generate_interface(self, back_end: 'BackEnd', port_name: str) -> Sequence[str]:
+    def generate_interface(self, back_end: 'BackEnd', port_name: str, rtl_attributes: Dict[str, Dict[str, Union[str, int]]] = {}) -> Sequence[str]:
+        """
+        Returns the declaration of the port, or one for each member of a composite. 'rtl_attributes' contains the attributes by port name.
+        """
         assert back_end.language == "SystemVerilog"
         if not self.is_composite():
-            return [f"{self.get_net_type().generate_net_type_ref(self, back_end)} {port_name}"]
+            attributes = back_end.generate_attributes(rtl_attributes.get(port_name, {}))
+            return [f"{attributes}{self.get_net_type().generate_net_type_ref(self, back_end)} {port_name}"]
         else:
             ret_val = []
             for member_name, (member_junction, _) in self._member_junctions.items():
-                ret_val += member_junction.generate_interface(back_end, f"{port_name}{MEMBER_DELIMITER}{member_name}")
+                ret_val += member_junction.generate_interface(back_end, f"{port_name}{MEMBER_DELIMITER}{member_name}", rtl_attributes)
             return ret_val
 
     def __iter__(self) -> Any:

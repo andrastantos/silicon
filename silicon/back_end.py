@@ -4,6 +4,8 @@ from collections import OrderedDict
 from textwrap import indent
 from pathlib import Path
 from abc import abstractmethod
+import re
+from .exceptions import SyntaxErrorException
 
 class BackEnd(object):
     def __init__(self):
@@ -120,6 +122,25 @@ class SystemVerilog(BackEnd):
 
     UNARY = True
     BINARY = False
+
+    def generate_attributes(self, attributes: Dict[str, Union[str, int]]) -> str:
+        """
+        Returns the text that goes in front of a declaration to give it the attributes
+        """
+        def generate_attribute(name: str, value: Union[str, int]) -> str:
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", name) is None or name in self.get_reserved_names():
+                raise SyntaxErrorException(f"'{name}' is not a valid attribute name in {self.language}")
+            if value is True:
+                return name
+            if isinstance(value, str):
+                for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n")):
+                    value = value.replace(char, escaped)
+                return f'{name} = "{value}"'
+            return f"{name} = {int(value)}"
+
+        if len(attributes) == 0:
+            return ""
+        return f"(* {', '.join(generate_attribute(name, value) for name, value in attributes.items())} *) "
 
     def signed_cast(self, expression: str) -> str:
         return f"$signed({expression})"

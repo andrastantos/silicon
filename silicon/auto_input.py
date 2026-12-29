@@ -38,12 +38,12 @@ class AutoInputPort(InputPort):
             return False
         return self._optional and not self._keep_on_interface and not self.has_driver()
 
-    def generate_interface(self, back_end: 'BackEnd', port_name: str) -> Sequence[str]:
+    def generate_interface(self, back_end: 'BackEnd', port_name: str, rtl_attributes: Dict[str, Dict[str, Union[str, int]]] = {}) -> Sequence[str]:
         if not self.is_specialized():
             assert self.is_deleted()
             return []
 
-        return super().generate_interface(back_end, port_name)
+        return super().generate_interface(back_end, port_name, rtl_attributes)
 
 
 # Pre-defined port types for clk and rst as they are very commonly used

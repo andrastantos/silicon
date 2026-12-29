@@ -446,8 +446,6 @@ class Module(object):
         # This becomes the core of the module RTL, but needs to be preceded by all the wire definitions and
         # followed by some residual assignments
 
-        rtl_header = self._impl.generate_module_header(back_end)
-
         # We support inlining, but for some reason we're asked to generate a module. In that case we simply inline all of our outputs
         # into our body...
         self_inline_support = False
@@ -455,7 +453,14 @@ class Module(object):
             self_inline_support = True
             rtl_inline_assignments += inline_block.get_inline_assignments(back_end)
 
+        # Attributes by the name of the net that gets them
+        rtl_attributes = {}
+
         if not self_inline_support:
+            xnet_attributes = self._impl.get_xnet_attributes()
+            for xnet in xnet_attributes.keys():
+                xnet.make_name_explicit(self)
+
             # Mark all inputs assigned and all outputs used in this scope.
             interface_port_names = set()
             for port_name, port in self.get_ports().items():
@@ -558,6 +563,10 @@ class Module(object):
                 if not has_inline_support and not self._impl._body_generated:
                     sub_module._impl._generate_needed = True
 
+            # By now, it's known which name of the nets has the driver
+            for xnet, attributes in xnet_attributes.items():
+                rtl_attributes[xnet.get_best_name(self)] = attributes
+
             # Next, generate all the required wire definitions.
             for xnet in self._impl.netlist.get_xnets_for_module(self):
                 if xnet.get_net_type() is not None:
@@ -570,13 +579,16 @@ class Module(object):
                     if names is not None:
                         for name in names:
                             if name not in interface_port_names:
-                                rtl_wire_definitions += f"{xnet.get_net_type().generate_type_ref(back_end)} {name};\n"
+                                attributes = back_end.generate_attributes(rtl_attributes.get(name, {}))
+                                rtl_wire_definitions += f"{attributes}{xnet.get_net_type().generate_type_ref(back_end)} {name};\n"
                     names = xnet.get_explicit_names(self, add_used=True, add_assigned=False, exclude_assigned=True)
                     if names is not None:
                         for name in names:
                             # Without a driver, the expression is one of the names. That one stays unconnected.
                             if is_driven or name != xnet_rhs_expression:
                                 rtl_wire_assignments += f"{xnet.generate_assign(name, xnet_rhs_expression, back_end)}\n"
+
+        rtl_header = self._impl.generate_module_header(back_end, rtl_attributes)
 
         with back_end.indent_block():
             ret_val = (
@@ -619,6 +631,7 @@ class Module(object):
             current_code = current_frame.f_code
             caller_frame = current_frame.f_back
             self._parent_locals = {}
+            self._rtl_attributes: Dict[int, Tuple[Junction, Dict[str, Union[str, int]]]] = OrderedDict() # By the id of the junction
             self._true_module = true_module
             self.supersetattr = supersetattr
             try:
@@ -1624,7 +1637,8 @@ class Module(object):
         def _get_wiring_key(self) -> Tuple:
             """
             Describes the connections inside the module, in a way that's the same for two instances with the same wiring: junctions are
-            identified by their position. The result has the position of the source for each junction that has one within the module.
+            identified by their position. The result has the position of the source for each junction that has one within the module, and the
+            RTL attributes.
             """
             junctions = []
             positions = {}
@@ -1648,7 +1662,44 @@ class Module(object):
                             # Some helper wires (the data members of an interface for example) are not registered in the module
                             add_with_members(source)
                         connections.append((idx, positions[id(source)]))
-            return tuple(connections)
+            attributes = []
+            for junction, junction_attributes in self._rtl_attributes.values():
+                if id(junction) not in positions:
+                    add_with_members(junction)
+                attributes.append((positions[id(junction)], tuple(sorted(junction_attributes.items()))))
+            return (tuple(connections), tuple(attributes))
+
+        def add_rtl_attributes(self, junction: Junction, attributes: Dict[str, Union[str, int]]) -> None:
+            """
+            Records the attributes that 'junction' gets in the generated code of this module
+            """
+            _, junction_attributes = self._rtl_attributes.setdefault(id(junction), (junction, {}))
+            self._merge_rtl_attributes(junction_attributes, attributes, junction)
+
+        def _merge_rtl_attributes(self, attributes: Dict[str, Union[str, int]], new_attributes: Dict[str, Union[str, int]], junction: Junction) -> None:
+            for name, value in new_attributes.items():
+                if attributes.setdefault(name, value) != value:
+                    raise SyntaxErrorException(
+                        f"RTL attribute {name} of {junction} has different values: {attributes[name]!r} and {value!r}", context=self
+                    )
+
+        def get_xnet_attributes(self) -> Dict['XNet', Dict[str, Union[str, int]]]:
+            """
+            Returns the attributes for all the XNets that have any in this module. Different junctions can belong to the same XNet.
+            """
+            ret_val = OrderedDict()
+            for junction, attributes in self._rtl_attributes.values():
+                if len(attributes) == 0:
+                    continue
+                for member in (junction.get_leaf_member_junctions() if junction.is_composite() else (junction, )):
+                    if is_wire(member) and not member.has_source() and not member.has_sinks():
+                        # Unused wires are not in the generated code
+                        continue
+                    xnet = self.netlist.get_xnet_for_junction(member)
+                    if xnet.get_names(self._true_module) is None:
+                        raise SyntaxErrorException(f"Can't set RTL attributes on {junction}: it's not a net in this module", context=self)
+                    self._merge_rtl_attributes(ret_val.setdefault(xnet, {}), attributes, member)
+            return ret_val
 
         def keep_used_inputs(self) -> None:
             """
@@ -1695,7 +1746,7 @@ class Module(object):
             return True
 
 
-        def generate_module_header(self, back_end: 'BackEnd') -> str:
+        def generate_module_header(self, back_end: 'BackEnd', rtl_attributes: Dict[str, Dict[str, Union[str, int]]] = {}) -> str:
             ret_val = ""
             assert back_end.language == "SystemVerilog"
             module_name = self.netlist.get_module_class_name(self._true_module)
@@ -1710,7 +1761,7 @@ class Module(object):
             with back_end.indent_block():
                 for port_name, port in ports.items():
                     if not port.is_deleted():
-                        port_interface_strs = port.generate_interface(back_end, port_name)
+                        port_interface_strs = port.generate_interface(back_end, port_name, rtl_attributes)
                         after_composite = is_composite
                         is_composite = len(port_interface_strs) > 1
                         for port_interface_str in port_interface_strs:
