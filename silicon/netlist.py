@@ -770,6 +770,7 @@ class Netlist(object):
         streams = back_end.generate_order(self, file_names, out_dir)
 
         back_end.modules_to_generate.add(self.top_level)
+        self.top_level._impl.check_unused_instance_attributes()
         for stream, (modules, types) in streams.items():
             with stream as strm:
                 type_impls = ""

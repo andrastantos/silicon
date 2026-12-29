@@ -4,9 +4,19 @@ from collections import OrderedDict
 from textwrap import indent
 from pathlib import Path
 from abc import abstractmethod
+from enum import Enum
 import re
 from .exceptions import SyntaxErrorException
 from .utils import get_numbered_name
+
+class MemoryStyle(Enum):
+    """
+    The kinds of memories in an FPGA (see 'Memory.mark_memory_style')
+    """
+    auto = 0        # The tool decides
+    block = 1       # Dedicated memory blocks
+    distributed = 2 # Memory in the logic cells: LUT RAM, MLAB or SSRAM
+    registers = 3   # Registers. For ROMs, it's logic
 
 class NetState(object):
     """
@@ -92,12 +102,19 @@ class BackEnd(object):
         """
         return first if first == second else None
 
-    # The methods below are called for the marks on a net (see 'JunctionBase.mark'). They return the attributes that the net needs.
+    # The methods below are called for the marks on a net or a module (see 'JunctionBase.mark' and 'Module.mark'). They return the
+    # attributes that it needs.
     # There's nothing to do by default. The back-ends for the different synthesis tools override the ones they have attributes for.
 
     def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
         """
         The net is a stage of a synchronizer. It must stay a register: it can't become part of a shift register in a memory or a LUT.
+        """
+        return {}
+
+    def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
+        """
+        The memory should be of the given kind. The attributes go on the declaration of the array.
         """
         return {}
 
@@ -552,6 +569,14 @@ class YosysSystemVerilog(SystemVerilog):
     def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
         return {"keep": True}
 
+    def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
+        if style == MemoryStyle.auto:
+            return {}
+        if not memory.is_rom():
+            return {"ram_style": style.name}
+        # LUTs are logic for Yosys: it refuses distributed ROMs
+        return {"rom_style": "block" if style == MemoryStyle.block else "logic"}
+
 class VivadoSystemVerilog(SystemVerilog):
     """
     SystemVerilog with the attributes for AMD (Xilinx) Vivado
@@ -560,6 +585,15 @@ class VivadoSystemVerilog(SystemVerilog):
         # This also places the stages close to each other
         return {"ASYNC_REG": "TRUE"}
 
+    def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
+        if style == MemoryStyle.auto:
+            return {}
+        if not memory.is_rom():
+            return {"ram_style": style.name}
+        if style == MemoryStyle.registers:
+            return {} # There's no such ROM
+        return {"rom_style": style.name}
+
 class GowinSystemVerilog(SystemVerilog):
     """
     SystemVerilog with the attributes for GowinSynthesis
@@ -567,10 +601,42 @@ class GowinSystemVerilog(SystemVerilog):
     def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
         return {"syn_preserve": 1}
 
+    def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
+        if style == MemoryStyle.auto:
+            return {}
+        if memory.is_rom():
+            names = {MemoryStyle.block: "block_rom", MemoryStyle.distributed: "distributed_rom", MemoryStyle.registers: "logic"}
+            return {"syn_romstyle": names[style]}
+        names = {MemoryStyle.block: "block_ram", MemoryStyle.distributed: "distributed_ram", MemoryStyle.registers: "registers"}
+        return {"syn_ramstyle": names[style]}
+
 class QuartusSystemVerilog(SystemVerilog):
     """
     SystemVerilog with the attributes for Intel (Altera) Quartus
+
+    The name of the memory blocks depends on the device family. 'block_ram' is that name, such as "M10K" for Cyclone V.
     """
+    def __init__(self, stream_class = File, *, block_ram: Optional[str] = None):
+        super().__init__(stream_class)
+        self.block_ram = block_ram
+
+    def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
+        name = "romstyle" if memory.is_rom() else "ramstyle"
+        if style == MemoryStyle.block:
+            if self.block_ram is None:
+                print(f"WARNING: {memory} should be a block RAM, but QuartusSystemVerilog needs its 'block_ram' argument for that")
+                return {}
+            if memory.is_rom() and not memory.has_registered_outputs():
+                print(f"WARNING: {memory} should be a block ROM, but Quartus uses logic if the outputs are not registered")
+            return {name: self.block_ram}
+        if style == MemoryStyle.distributed:
+            if not memory.is_rom() and not memory.has_registered_outputs():
+                print(f"WARNING: {memory} should be a distributed RAM, but Quartus uses registers if the outputs are not registered")
+            return {name: "MLAB"}
+        if style == MemoryStyle.registers:
+            return {name: "logic"}
+        return {}
+
     def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
         # The same settings as in Altera's own altera_std_synchronizer
         return {"altera_attribute":

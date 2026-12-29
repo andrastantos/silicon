@@ -175,6 +175,44 @@ class Module(object):
     def get_default_name(self, scope: object) -> str:
         return "u"
 
+    def set_rtl_attributes(self, **attributes: Union[str, int]) -> 'Module':
+        """
+        Adds attributes to this instance in the generated RTL, exactly as they are given:
+
+            self.alu = Alu().set_rtl_attributes(keep_hierarchy="yes")
+
+            (* keep_hierarchy = "yes" *) Alu alu (
+
+        Values are the same as for nets (see 'JunctionBase.set_rtl_attributes'). Some modules use the attributes for something in their
+        body instead (see 'has_instance_attributes').
+
+        It can be called several times, but an attribute can only have a single value. Returns the module.
+        """
+        for name, value in attributes.items():
+            if not isinstance(value, (str, int)):
+                raise SyntaxErrorException(f"RTL attribute {name} of {self} must be a string, an integer or a bool. It is {value!r}")
+        self._impl.add_instance_attributes(attributes)
+        return self
+
+    def mark(self, mark: str, **arguments: Any) -> 'Module':
+        """
+        Tells the back-end something about the purpose of this instance. This works the same way as for nets (see 'JunctionBase.mark'): the
+        method of the back-end with the name 'mark' gets the module and the arguments. Returns the module.
+
+        A mark never changes what the module does, so back-ends can ignore it.
+        """
+        if not mark.startswith("mark_"):
+            raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
+        self._impl.add_instance_mark(mark, arguments)
+        return self
+
+    def has_instance_attributes(self) -> bool:
+        """
+        Returns True if the attributes of this module belong in front of its instance. Modules that use them in their body return False. For
+        these, instances with different attributes or marks don't share their body.
+        """
+        return True
+
 
 
     def __call__(self, *args, **kwargs) -> Union[Port, Tuple[Port]]:
@@ -485,11 +523,15 @@ class Module(object):
                         if inline_str[-1] != "\n":
                             inline_str += "\n"
                         rtl_inline_assignments += inline_str
-                if not has_inline_support:
+                if has_inline_support:
+                    sub_module._impl.check_unused_instance_attributes()
+                else:
                     module_class_name = back_end.get_module_name(sub_module)
 
                     if rtl_instantiations != "":
                         rtl_instantiations += "\n"
+                    if sub_module.has_instance_attributes():
+                        rtl_instantiations += back_end.generate_attributes(sub_module._impl.get_instance_attributes(back_end))
                     rtl_instantiations += f"{module_class_name} {sub_module._impl.get_name()} (\n"
                     with back_end.indent_block():
                         sub_module_ports = sub_module.get_ports()
@@ -632,6 +674,8 @@ class Module(object):
             self._parent_locals = {}
             self._rtl_attributes: Dict[int, Tuple[Junction, Dict[str, Union[str, int]]]] = OrderedDict() # By the id of the junction
             self._marks: Dict[Tuple[int, str, Tuple], Junction] = OrderedDict() # By the id of the junction, the name of the mark and its arguments
+            self._instance_attributes: Dict[str, Union[str, int]] = OrderedDict() # The attributes of this instance, and not of a net in it
+            self._instance_marks: Dict[Tuple[str, Tuple], None] = OrderedDict() # By the name of the mark and its arguments
             self._true_module = true_module
             self.supersetattr = supersetattr
             try:
@@ -1614,6 +1658,7 @@ class Module(object):
                that is, leaf nodes first, top level last.
             5. How all of these are connected inside the module. The body can depend on more than what's listed above, for example on
                methods that were called on the instance before.
+            6. The attributes and marks of the instance itself, if its body uses them, and the ones of the sub-modules, if theirs don't
             """
             def junction_key(name: str, junction: 'Junction') -> Tuple:
                 kind = type(junction.get_underlying_junction())
@@ -1629,8 +1674,13 @@ class Module(object):
                 tuple(junction_key(name, port) + (is_input_port(port) and port.has_driver(), ) for name, port in self.get_ports().items()),
                 tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
                 tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules),
-                self._get_wiring_key()
+                self._get_wiring_key(),
+                None if self._true_module.has_instance_attributes() else self._get_instance_attributes_key(),
+                tuple(sub_module._impl._get_instance_attributes_key() for sub_module in self._sub_modules if sub_module.has_instance_attributes())
             )
+
+        def _get_instance_attributes_key(self) -> Tuple:
+            return (tuple(sorted(self._instance_attributes.items())), frozenset(self._instance_marks))
 
         def _get_wiring_key(self) -> Tuple:
             """
@@ -1675,21 +1725,74 @@ class Module(object):
             Records the attributes that 'junction' gets in the generated code of this module
             """
             _, junction_attributes = self._rtl_attributes.setdefault(id(junction), (junction, {}))
+            self._add_attributes(junction, junction_attributes, attributes)
+
+        def add_instance_attributes(self, attributes: Dict[str, Union[str, int]]) -> None:
+            """
+            Records the attributes for this instance
+            """
+            self._add_attributes(self._true_module, self._instance_attributes, attributes)
+
+        def _add_attributes(self, target: Union[Junction, 'Module'], target_attributes: Dict[str, Union[str, int]], attributes: Dict[str, Union[str, int]]) -> None:
             for name, value in attributes.items():
-                if junction_attributes.setdefault(name, value) != value:
-                    self._report_attribute_conflict(junction, name, junction_attributes[name], value)
+                if target_attributes.setdefault(name, value) != value:
+                    self._report_attribute_conflict(target, name, target_attributes[name], value)
 
         def add_mark(self, junction: Junction, mark: str, arguments: Dict[str, Any]) -> None:
             """
             Records a mark that the back-end turns into attributes in the generated code of this module
             """
-            try:
-                self._marks[(id(junction), mark, tuple(sorted(arguments.items())))] = junction
-            except TypeError:
-                raise SyntaxErrorException(f"The arguments of {mark} on {junction} must be hashable. They are {arguments}")
+            self._marks[(id(junction), mark, self._get_mark_arguments(junction, mark, arguments))] = junction
 
-        def _report_attribute_conflict(self, junction: Junction, name: str, first_value: Union[str, int], second_value: Union[str, int]) -> None:
-            raise SyntaxErrorException(f"RTL attribute {name} of {junction} has different values: {first_value!r} and {second_value!r}", context=self)
+        def add_instance_mark(self, mark: str, arguments: Dict[str, Any]) -> None:
+            """
+            Records a mark for this instance
+            """
+            self._instance_marks[(mark, self._get_mark_arguments(self._true_module, mark, arguments))] = None
+
+        def _get_mark_arguments(self, target: Union[Junction, 'Module'], mark: str, arguments: Dict[str, Any]) -> Tuple:
+            ret_val = tuple(sorted(arguments.items()))
+            try:
+                hash(ret_val)
+            except TypeError:
+                raise SyntaxErrorException(f"The arguments of {mark} on {target} must be hashable. They are {arguments}")
+            return ret_val
+
+        def get_instance_attributes(self, back_end: 'BackEnd') -> Dict[str, Union[str, int]]:
+            """
+            Returns the attributes for this instance, including the ones that the back-end adds for the marks
+            """
+            ret_val = OrderedDict(self._instance_attributes)
+            for mark, arguments in self._instance_marks:
+                back_end_method = getattr(back_end, mark, None)
+                if back_end_method is not None:
+                    self._merge_attributes(self._true_module, ret_val, back_end_method(self._true_module, **dict(arguments)), back_end)
+            return ret_val
+
+        def check_unused_instance_attributes(self) -> None:
+            """
+            Called if there's no instance in the generated code. That's no problem for marks: these can be ignored.
+            """
+            if len(self._instance_attributes) > 0 and self._true_module.has_instance_attributes():
+                raise SyntaxErrorException(f"Can't set RTL attributes on {self._true_module}: it has no instance in the generated code", context=self)
+
+        def _merge_attributes(
+            self,
+            target: Union[Junction, 'Module'],
+            target_attributes: Dict[str, Union[str, int]],
+            attributes: Dict[str, Union[str, int]],
+            back_end: 'BackEnd'
+        ) -> None:
+            for name, value in attributes.items():
+                if name in target_attributes:
+                    merged_value = back_end.merge_attribute_values(name, target_attributes[name], value)
+                    if merged_value is None:
+                        self._report_attribute_conflict(target, name, target_attributes[name], value)
+                    value = merged_value
+                target_attributes[name] = value
+
+        def _report_attribute_conflict(self, target: Union[Junction, 'Module'], name: str, first_value: Union[str, int], second_value: Union[str, int]) -> None:
+            raise SyntaxErrorException(f"RTL attribute {name} of {target} has different values: {first_value!r} and {second_value!r}", context=self)
 
         def get_xnet_attributes(self, back_end: 'BackEnd') -> Dict['XNet', Dict[str, Union[str, int]]]:
             """
@@ -1707,14 +1810,9 @@ class Module(object):
                     xnet = self.netlist.get_xnet_for_junction(member)
                     if xnet.get_names(self._true_module) is None:
                         raise SyntaxErrorException(f"Can't set RTL attributes on {junction}: it's not a net in this module", context=self)
-                    for name, value in get_attributes(member).items():
-                        xnet_attributes = ret_val.setdefault(xnet, {})
-                        if name in xnet_attributes:
-                            merged_value = back_end.merge_attribute_values(name, xnet_attributes[name], value)
-                            if merged_value is None:
-                                self._report_attribute_conflict(member, name, xnet_attributes[name], value)
-                            value = merged_value
-                        xnet_attributes[name] = value
+                    attributes = get_attributes(member)
+                    if len(attributes) > 0:
+                        self._merge_attributes(member, ret_val.setdefault(xnet, {}), attributes, back_end)
 
             for junction, attributes in self._rtl_attributes.values():
                 add_attributes(junction, lambda member: attributes)

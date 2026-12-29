@@ -104,6 +104,7 @@ from .auto_input import ClkPort
 from .net_type import NetType
 from collections import OrderedDict
 from dataclasses import dataclass
+from .back_end import MemoryStyle
 from .composite import Struct
 from .utils import str_block, is_power_of_two, first
 from .sym_table import SymbolTable
@@ -726,6 +727,12 @@ class _Memory(GenericModule):
 
         return rtl_body
 
+    def _generate_memory_attributes(self, back_end: 'BackEnd') -> str:
+        """
+        The attributes and marks of the 'Memory' are for the array: many tools ignore them anywhere else.
+        """
+        return back_end.generate_attributes(self._impl.parent._impl.get_instance_attributes(back_end))
+
     def _create_symbol(self, base_name: str) -> object:
         class Instance(object): pass
         instance = Instance()
@@ -745,7 +752,8 @@ class _Memory(GenericModule):
         data_bits = port_config.data_bits
         addr_bits = port_config.addr_bits
 
-        rtl_body =  f"logic [{data_bits-1}:0] {memory_name} [0:{(1 << addr_bits)-1}];\n"
+        attributes = self._generate_memory_attributes(back_end)
+        rtl_body =  f"{attributes}logic [{data_bits-1}:0] {memory_name} [0:{(1 << addr_bits)-1}];\n"
 
         rtl_body += self.generate_init_content(back_end, memory_name)
 
@@ -804,11 +812,12 @@ class _Memory(GenericModule):
         assert len(self.secondary_port_configs) == 1
         mem_ratio = self.secondary_port_configs[0].mem_ratio
 
+        attributes = self._generate_memory_attributes(back_end)
         if mixed_ratios:
             # Every element of the array is a word of the widest port, while mem_addr_range is in words of the narrowest one
-            rtl_body =  f"reg [{mem_ratio-1}:0] [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range//mem_ratio-1}];\n"
+            rtl_body =  f"{attributes}reg [{mem_ratio-1}:0] [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range//mem_ratio-1}];\n"
         else:
-            rtl_body =  f"reg [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range-1}];\n"
+            rtl_body =  f"{attributes}reg [{self.mem_data_bits-1}:0] {memory_name} [0:{self.mem_addr_range-1}];\n"
         rtl_body += f"\n"
 
         rtl_body += self.generate_init_content(back_end, memory_name)
@@ -982,8 +991,48 @@ class Memory(GenericModule):
     def get_port_count(self) -> int:
         return len(self.config.port_configs)
 
+    def mark_memory_style(self, style: MemoryStyle) -> 'Memory':
+        """
+        Tells the synthesis tool what kind of memory to use:
+
+            self.ram = Memory(config).mark_memory_style(MemoryStyle.block)
+
+        The back-end for the tool turns this into an attribute (see 'mark'). Returns the memory.
+        """
+        if not isinstance(style, MemoryStyle):
+            raise SyntaxErrorException(f"The style of {self} must be a MemoryStyle. It is {style!r}")
+        return self.mark("mark_memory_style", style=style)
+
+    def has_instance_attributes(self) -> bool:
+        return False # They are for the array in the body
+
+    def is_rom(self) -> bool:
+        """
+        Returns True if none of the ports can write
+        """
+        return not any(has_port(self, f"{port_config.real_prefix}data_in") for port_config in self.config.port_configs)
+
+    def _get_read_port_configs(self) -> Sequence[MemoryPortConfig]:
+        return tuple(port_config for port_config in self.config.port_configs if has_port(self, f"{port_config.real_prefix}data_out"))
+
+    def has_registered_outputs(self) -> bool:
+        """
+        Returns True if all ports that can read have a registered output
+        """
+        return all(port_config.registered_output for port_config in self._get_read_port_configs())
+
+    def _check_memory_style(self) -> None:
+        styles = tuple(dict(arguments)["style"] for mark, arguments in self._impl._instance_marks if mark == "mark_memory_style")
+        if len(styles) > 1:
+            raise SyntaxErrorException(f"{self} is marked with different memory styles: {', '.join(style.name for style in styles)}")
+        if MemoryStyle.block in styles:
+            for port_config in self._get_read_port_configs():
+                if not port_config.registered_input and not port_config.registered_output:
+                    raise SyntaxErrorException(f"{self} can't be a block RAM: port {port_config.real_prefix}data_out has no register on its input or output")
+
     def body(self):
         from copy import deepcopy
+        self._check_memory_style()
         # Replace all data types with their equivalent number types
         mem_config = deepcopy(self.config)
         for port_config in mem_config.port_configs:

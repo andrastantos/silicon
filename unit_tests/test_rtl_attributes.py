@@ -445,3 +445,189 @@ def test_bad_marks():
 
     _expect_error(create("generate_order"), "must start with 'mark_'")
     _expect_error(create("mark_custom", value=[1]), "must be hashable")
+
+def _instance_attributes(rtl: str) -> dict:
+    """
+    Returns the attributes of all instances by name, or None for the ones without any
+    """
+    return {name: attributes or None for attributes, name in re.findall(r"^\t(?:\(\* (.*) \*\) )?\w+ (\w+) \($", rtl, re.MULTILINE)}
+
+def _array_attributes(rtl: str) -> list:
+    """
+    Returns the attributes of all memory arrays, or None for the ones without any
+    """
+    return [attributes or None for attributes in re.findall(r"^\t(?:\(\* (.*) \*\) )?(?:logic|reg) (?:\[\S+\] )+mem \[\S+\];$", rtl, re.MULTILINE)]
+
+def _rom_content(width: int, size: int):
+    yield from range(size)
+
+def _memory_top(*memories, is_rom: bool = False, registered: bool = True, registered_output: bool = False, port_count: int = 1):
+    """
+    Creates a class with a memory for each of the functions in 'memories'. These get the new memory, and can mark it.
+    """
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(4))
+        data_in = Input(Unsigned(8))
+        write_en = Input(logic)
+        data_out = Output(Unsigned(8))
+        def body(self):
+            config = MemoryConfig(
+                tuple(MemoryPortConfig(Unsigned(4), Unsigned(8), registered_input=registered, registered_output=registered_output, prefix=f"p{idx}") for idx in range(port_count)),
+                init_content = _rom_content if is_rom else None
+            )
+            self.memories = tuple(function(Memory(config)) for function in memories)
+            for memory in self.memories:
+                for idx in range(port_count):
+                    port = getattr(memory, f"p{idx}_addr")
+                    port <<= self.addr
+                if not is_rom:
+                    memory.p0_data_in <<= self.data_in
+                    memory.p0_write_en <<= self.write_en
+            read_ports = range(port_count) if is_rom else (port_count - 1, )
+            outputs = tuple(getattr(memory, f"p{idx}_data_out") for memory in self.memories for idx in read_ports)
+            self.data_out <<= xor_gate(*outputs) if len(outputs) > 1 else outputs[0]
+            del memory, port, outputs
+    return top
+
+def test_instance_attributes():
+    class top(_Top):
+        def body(self):
+            self.first = _AddOne().set_rtl_attributes(keep_hierarchy="yes", level=2)
+            self.second = _AddOne()
+            self.third = _AddOne().mark("mark_custom", value=5)
+            self.first.data_in <<= self.a
+            self.second.data_in <<= self.first.data_out
+            self.third.data_in <<= self.second.data_out
+            self.y <<= self.third.data_out
+
+    netlist = _elaborate(top)
+    rtl = _generate(netlist, _MarkingBackEnd)
+    assert _instance_attributes(rtl) == {"first": 'keep_hierarchy = "yes", level = 2', "second": None, "third": "custom = 5, other = 0"}
+    assert len(re.findall(r"^module _AddOne", rtl, re.MULTILINE)) == 1 # These attributes are not in the body
+    assert _instance_attributes(_generate(netlist))["third"] is None
+
+@pytest.mark.parametrize("second, module_count", ((1, 1), (2, 2), (None, 2)))
+def test_module_sharing_with_instance_attributes(second, module_count):
+    """
+    The attributes of an instance are in the body of the module around it
+    """
+    class _Middle(GenericModule):
+        data_in = Input(Unsigned(4))
+        data_out = Output(Unsigned(4))
+        def construct(self):
+            self.level = None
+        def body(self):
+            self.inner = _AddOne()
+            if self.level is not None:
+                self.inner.set_rtl_attributes(level=self.level)
+            self.data_out <<= self.inner(self.data_in)
+
+    class top(_Top):
+        def body(self):
+            self.first = _Middle()
+            self.first.level = 1
+            self.second = _Middle()
+            self.second.level = second
+            self.y <<= self.second(self.first(self.a))
+
+    assert len(re.findall(r"^module _Middle", _generate(_elaborate(top)), re.MULTILINE)) == module_count
+
+def test_bad_instance_attributes():
+    def create(function):
+        class top(_Top):
+            def body(self):
+                self.inner = _AddOne()
+                self.y <<= self.inner(self.a)
+                function(self)
+        return top
+
+    _expect_error(create(lambda top: top.inner.set_rtl_attributes(level=1.5)), "must be a string, an integer or a bool")
+    _expect_error(create(lambda top: top.inner.set_rtl_attributes(level=1).set_rtl_attributes(level=2)), "has different values: 1 and 2")
+    _expect_error(create(lambda top: top.inner.mark("custom")), "must start with 'mark_'")
+    _expect_error(create(lambda top: top.inner.mark("mark_custom", value=[1])), "must be hashable")
+    # The top level has no instance
+    _expect_error(create(lambda top: top.set_rtl_attributes(level=1)), "it has no instance", generate=True)
+    _generate(_elaborate(create(lambda top: top.mark("mark_custom", value=1))), _MarkingBackEnd)
+
+def test_attributes_of_inlined_module():
+    class top(_Top):
+        def body(self):
+            self.gate = and_gate()
+            self.y <<= self.gate(self.a, self.b)
+            self.gate.set_rtl_attributes(level=1)
+
+    _expect_error(top, "it has no instance", generate=True)
+
+def _quartus(stream):
+    return QuartusSystemVerilog(stream, block_ram="M10K")
+
+@pytest.mark.parametrize("port_count", (1, 2))
+@pytest.mark.parametrize("back_end, is_rom, expected", (
+    (SystemVerilog, False, (None, None, None)),
+    (YosysSystemVerilog, False, ('ram_style = "block"', 'ram_style = "distributed"', 'ram_style = "registers"')),
+    (YosysSystemVerilog, True, ('rom_style = "block"', 'rom_style = "logic"', 'rom_style = "logic"')),
+    (VivadoSystemVerilog, False, ('ram_style = "block"', 'ram_style = "distributed"', 'ram_style = "registers"')),
+    (VivadoSystemVerilog, True, ('rom_style = "block"', 'rom_style = "distributed"', None)),
+    (GowinSystemVerilog, False, ('syn_ramstyle = "block_ram"', 'syn_ramstyle = "distributed_ram"', 'syn_ramstyle = "registers"')),
+    (GowinSystemVerilog, True, ('syn_romstyle = "block_rom"', 'syn_romstyle = "distributed_rom"', 'syn_romstyle = "logic"')),
+    (_quartus, False, ('ramstyle = "M10K"', 'ramstyle = "MLAB"', 'ramstyle = "logic"')),
+    (_quartus, True, ('romstyle = "M10K"', 'romstyle = "MLAB"', 'romstyle = "logic"')),
+))
+def test_memory_style(back_end, is_rom, expected, port_count):
+    styles = (MemoryStyle.block, MemoryStyle.distributed, MemoryStyle.registers)
+    for style, attributes in zip(styles + (MemoryStyle.auto, ), expected + (None, )):
+        top = _memory_top(lambda memory: memory.mark_memory_style(style), is_rom=is_rom, port_count=port_count)
+        rtl = _generate(_elaborate(top), back_end)
+        assert _array_attributes(rtl) == [attributes]
+        assert set(_instance_attributes(rtl).values()) == {None}
+
+def test_memories_with_different_styles():
+    def mark(style):
+        return lambda memory: memory.mark_memory_style(style)
+    top = _memory_top(mark(MemoryStyle.block), mark(MemoryStyle.registers), lambda memory: memory, mark(MemoryStyle.block))
+    rtl = _generate(_elaborate(top), YosysSystemVerilog)
+    assert sorted(_array_attributes(rtl), key=str) == [None, 'ram_style = "block"', 'ram_style = "registers"']
+
+def test_memory_attributes():
+    rtl = _generate(_elaborate(_memory_top(lambda memory: memory.set_rtl_attributes(ramstyle="M10K, no_rw_check"))))
+    assert _array_attributes(rtl) == ['ramstyle = "M10K, no_rw_check"']
+
+def test_same_memory_for_different_back_ends():
+    """
+    The attributes from a back-end are not stored in the netlist
+    """
+    top = _memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.block).set_rtl_attributes(note="x"))
+    netlist = _elaborate(top)
+    for back_end, attributes in 2 * (
+        (SystemVerilog, 'note = "x"'),
+        (YosysSystemVerilog, 'note = "x", ram_style = "block"'),
+        (GowinSystemVerilog, 'note = "x", syn_ramstyle = "block_ram"'),
+        (_quartus, 'note = "x", ramstyle = "M10K"'),
+    ):
+        assert _array_attributes(_generate(netlist, back_end)) == [attributes]
+
+def test_quartus_memory_warnings(capsys):
+    def generate(style, *, back_end=_quartus, **kwargs):
+        netlist = _elaborate(_memory_top(lambda memory: memory.mark_memory_style(style), **kwargs))
+        capsys.readouterr()
+        rtl = _generate(netlist, back_end)
+        return _array_attributes(rtl), "WARNING" in capsys.readouterr().out
+
+    assert generate(MemoryStyle.block, back_end=QuartusSystemVerilog) == ([None], True)
+    assert generate(MemoryStyle.block) == (['ramstyle = "M10K"'], False)
+    assert generate(MemoryStyle.block, is_rom=True) == (['romstyle = "M10K"'], True)
+    assert generate(MemoryStyle.block, is_rom=True, registered_output=True) == (['romstyle = "M10K"'], False)
+    assert generate(MemoryStyle.distributed) == (['ramstyle = "MLAB"'], True)
+    assert generate(MemoryStyle.distributed, registered_output=True) == (['ramstyle = "MLAB"'], False)
+    assert generate(MemoryStyle.distributed, is_rom=True) == (['romstyle = "MLAB"'], False)
+    assert generate(MemoryStyle.registers) == (['ramstyle = "logic"'], False)
+
+def test_bad_memory_style():
+    _expect_error(_memory_top(lambda memory: memory.mark_memory_style("block")), "must be a MemoryStyle")
+    _expect_error(_memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.block), registered=False), "can't be a block RAM")
+    _elaborate(_memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.distributed), registered=False))
+    _expect_error(
+        _memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.block).mark_memory_style(MemoryStyle.registers)),
+        "marked with different memory styles: block, registers"
+    )
