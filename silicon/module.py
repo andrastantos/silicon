@@ -532,6 +532,7 @@ class Module(object):
 
         if not self_inline_support:
             xnet_attributes = self._impl.get_xnet_attributes(back_end)
+            back_end.modules_with_net_attributes.add(self)
             for xnet in xnet_attributes.keys():
                 xnet.force_declaration(self, back_end)
 
@@ -561,6 +562,7 @@ class Module(object):
                         rtl_inline_assignments += inline_str
                 if has_inline_support:
                     sub_module._impl.check_unused_instance_attributes()
+                    sub_module._impl.check_unused_net_attributes(back_end)
                 else:
                     module_class_name = back_end.get_module_name(sub_module)
 
@@ -679,7 +681,11 @@ class Module(object):
         return ret_val
 
     def generate_module_header(self, back_end: 'BackEnd') -> str:
-        return self._impl.generate_module_header(back_end)
+        """
+        Returns the start of the module, up to and including the ports. It's for modules that have their own 'generate'.
+        """
+        back_end.modules_with_port_attributes.add(self)
+        return self._impl.generate_module_header(back_end, self._impl.get_port_attributes(back_end))
 
     def create_named_port(self, name: str, *, port_type: Optional[Callable] = None, net_type: Optional[NetType] = None) -> Port:
         if self._impl.is_interface_frozen():
@@ -1874,28 +1880,74 @@ class Module(object):
             Different junctions can belong to the same XNet. This is why some conflicts can only be found here.
             """
             ret_val = OrderedDict()
+            for junction, member, attributes in self._get_junction_attributes(back_end):
+                if is_wire(member) and not member.has_source() and not member.has_sinks():
+                    # Unused wires are not in the generated code
+                    continue
+                xnet = self.netlist.get_xnet_for_junction(member)
+                if xnet.get_names(self._true_module) is None:
+                    raise SyntaxErrorException(f"Can't set RTL attributes on {junction}: it's not a net in this module", context=self)
+                if len(attributes) > 0:
+                    self._merge_attributes(member, ret_val.setdefault(xnet, {}), attributes, back_end)
+            return ret_val
 
-            def add_attributes(junction: Junction, get_attributes: Callable) -> None:
-                for member in (junction.get_leaf_member_junctions() if junction.is_composite() else (junction, )):
-                    if is_wire(member) and not member.has_source() and not member.has_sinks():
-                        # Unused wires are not in the generated code
-                        continue
-                    xnet = self.netlist.get_xnet_for_junction(member)
-                    if xnet.get_names(self._true_module) is None:
-                        raise SyntaxErrorException(f"Can't set RTL attributes on {junction}: it's not a net in this module", context=self)
-                    attributes = get_attributes(member)
-                    if len(attributes) > 0:
-                        self._merge_attributes(member, ret_val.setdefault(xnet, {}), attributes, back_end)
+        def _get_junction_attributes(self, back_end: 'BackEnd') -> Generator[Tuple[Junction, Junction, Dict[str, Union[str, int]]], None, None]:
+            """
+            Yields the junctions that have attributes or marks, one of their (leaf) members, and its attributes. There can be several of these
+            for the same member.
+            """
+            def get_members(junction: Junction) -> Sequence[Junction]:
+                return junction.get_leaf_member_junctions() if junction.is_composite() else (junction, )
 
             for junction, attributes in self._rtl_attributes.values():
-                add_attributes(junction, lambda member: attributes)
+                for member in get_members(junction):
+                    yield junction, member, attributes
             for (_, mark, arguments), junction in self._marks.items():
                 back_end_method = getattr(back_end, mark, None)
                 if back_end_method is None:
                     # This back-end doesn't know the mark
                     continue
-                add_attributes(junction, lambda member: back_end_method(member, **dict(arguments)))
+                for member in get_members(junction):
+                    yield junction, member, back_end_method(member, **dict(arguments))
+
+        def _get_port_names(self) -> Dict[int, str]:
+            """
+            Returns the names of all ports (or of their members for composites) in the generated code, by the id of the junction
+            """
+            return {
+                id(junction): name
+                for port_name, port in self.get_ports().items()
+                for name, (_, junction) in self.netlist.get_xnets_for_junction(port, port_name).items()
+            }
+
+        def get_port_attributes(self, back_end: 'BackEnd') -> Dict[str, Dict[str, Union[str, int]]]:
+            """
+            Returns the attributes that were set on the ports themselves, by the name of the port
+            """
+            port_names = self._get_port_names()
+            ret_val = {}
+            for _, member, attributes in self._get_junction_attributes(back_end):
+                if id(member) in port_names:
+                    self._merge_attributes(member, ret_val.setdefault(port_names[id(member)], {}), attributes, back_end)
             return ret_val
+
+        def check_unused_net_attributes(self, back_end: 'BackEnd') -> None:
+            """
+            Called after the code of the module was generated. Modules can have their own 'generate' or 'get_inline_block', and Silicon can't
+            add attributes to the code from those.
+
+            This is only about what the module sets on its own nets. Defaults (see 'mark_default') are for modules, and can be left unused.
+            """
+            if self._true_module in back_end.modules_with_net_attributes or (len(self._rtl_attributes) == 0 and len(self._marks) == 0):
+                return
+            used_port_names = self._get_port_names() if self._true_module in back_end.modules_with_port_attributes else {}
+            for junction, member, attributes in self._get_junction_attributes(back_end):
+                if len(attributes) > 0 and id(member) not in used_port_names:
+                    raise SyntaxErrorException(
+                        f"RTL attributes ({', '.join(attributes.keys())}) of {junction} would get lost: this module generates its own code. Add them "
+                        f"there instead",
+                        context=self
+                    )
 
         def keep_used_inputs(self) -> None:
             """
@@ -2088,7 +2140,9 @@ class Module(object):
             if self._true_module not in back_end.modules_to_generate:
                 return None
             with ScopedAttr(self, "setattr__impl", self._setattr__generation):
-                return self._true_module.generate(netlist, back_end)
+                ret_val = self._true_module.generate(netlist, back_end)
+                self.check_unused_net_attributes(back_end)
+                return ret_val
 
 
 class GenericModule(Module):

@@ -11,6 +11,7 @@ import pytest
 
 from silicon import *
 from silicon.back_end import StrStream
+from silicon.module import InlineExpression
 from test_utils import test
 
 class _Pair(Struct):
@@ -558,6 +559,122 @@ def test_attributes_of_inlined_module():
             self.gate.set_rtl_attributes(level=1)
 
     _expect_error(top, "it has no instance", generate=True)
+
+class _OwnCode(Module):
+    """
+    A module with its own 'generate'. 'set_attributes' is called at the end of its body.
+    """
+    a = Input(Unsigned(4))
+    y = Output(Unsigned(4))
+    pair = Output(_Pair)
+    unused = Input(logic, can_be_deleted=True)
+    set_attributes = lambda self: None
+    def body(self):
+        self.w = Wire(Unsigned(4))
+        self.w <<= self.a
+        self.y <<= self.w
+        self.pair.x <<= self.w
+        self.pair.y <<= 1
+        self.set_attributes()
+    def generate(self, netlist, back_end):
+        return self.generate_module_header(back_end) + "\n\tassign y = a;\nendmodule"
+
+def _use_own_code(attributes, base = _OwnCode):
+    class Own(base):
+        set_attributes = attributes
+    class top(_Top):
+        def body(self):
+            self.own = Own()
+            self.own.a <<= self.a
+            self.y <<= self.own.y
+    return top
+
+def test_port_attributes_with_own_code():
+    def attributes(self):
+        self.a.set_rtl_attributes(first=1)
+        self.a.set_rtl_attributes(second=True)
+        self.pair.set_rtl_attributes(third="x")
+        self.unused.set_rtl_attributes(fourth=1)
+        self.y.mark_synchronizer()
+
+    netlist = _elaborate(_use_own_code(attributes))
+    expected = {"a": "first = 1, second", "y": None, "pair_x": 'third = "x"', "pair_y": 'third = "x"'}
+    assert _declarations(_generate(netlist), "Own") == expected
+    # The same design with another back-end
+    declarations = _declarations(_generate(netlist, QuartusSystemVerilog), "Own")
+    assert "SYNCHRONIZER" in declarations.pop("y")
+    del expected["y"]
+    assert declarations == expected
+
+def test_lost_attributes_with_own_code():
+    _expect_error(_use_own_code(lambda self: self.w.set_rtl_attributes(keep=True)), "RTL attributes (keep)", generate=True)
+
+    # Marks only get lost if the back-end has attributes for them
+    netlist = _elaborate(_use_own_code(lambda self: self.w.mark_synchronizer()))
+    _generate(netlist)
+    with pytest.raises(SyntaxErrorException) as exc_info:
+        _generate(netlist, QuartusSystemVerilog)
+    assert "would get lost" in " ".join(str(exc_info.value).split())
+
+    class OwnHeader(_OwnCode):
+        def generate(self, netlist, back_end):
+            return "module Own(input logic [3:0] a, output logic [3:0] y); endmodule"
+    _expect_error(_use_own_code(lambda self: self.a.set_rtl_attributes(keep=True), OwnHeader), "RTL attributes (keep)", generate=True)
+
+    class Inlined(_OwnCode):
+        def get_inline_block(self, back_end, target_namespace):
+            for port in (self.y, self.pair.x, self.pair.y):
+                yield InlineExpression(port, "1'b0", 0)
+    for name in ("w", "a"):
+        _expect_error(_use_own_code(lambda self: getattr(self, name).set_rtl_attributes(keep=True), Inlined), "RTL attributes (keep)", generate=True)
+
+@pytest.mark.parametrize("inlined", (False, True))
+@pytest.mark.parametrize("accepts", (False, True))
+def test_default_marks_with_own_code(inlined, accepts):
+    """
+    Defaults from further up in the hierarchy are for the modules that can use them. It's not an error if a module doesn't.
+    """
+    class Own(_OwnCode):
+        def accepts_default_mark(self, mark, **arguments):
+            return accepts and mark == "mark_test"
+        if inlined:
+            def get_inline_block(self, back_end, target_namespace):
+                for port in (self.y, self.pair.x, self.pair.y):
+                    yield InlineExpression(port, "1'b0", 0)
+    class Middle(Module):
+        a = Input(Unsigned(4))
+        y = Output(Unsigned(4))
+        def body(self):
+            self.own = Own()
+            self.own.a <<= self.a
+            self.y <<= self.own.y
+    class top(_Top):
+        def body(self):
+            self.middle = Middle()
+            self.middle.a <<= self.a
+            self.y <<= self.middle.y
+            self.middle.mark_default("mark_memory_style", style=MemoryStyle.block)
+            self.mark_default("mark_test", value=1)
+    class BackEnd(QuartusSystemVerilog):
+        def mark_test(self, module, value):
+            return {"test": value}
+
+    rtl = _generate(_elaborate(top), BackEnd)
+    # The attributes are on the instance, if there is one
+    assert ("test = 1" in rtl) == (accepts and not inlined)
+
+def test_attributes_with_extended_code():
+    class Extended(_OwnCode):
+        def generate(self, netlist, back_end):
+            return "// A comment\n" + Module.generate(self, netlist, back_end)
+    def attributes(self):
+        self.a.set_rtl_attributes(first=1)
+        self.w.set_rtl_attributes(second=1)
+    rtl = _generate(_elaborate(_use_own_code(attributes, Extended)))
+    assert "// A comment" in rtl
+    declarations = _declarations(rtl, "Own")
+    assert declarations["a"] == "first = 1"
+    assert declarations["w"] == "second = 1"
 
 def _quartus(stream):
     return QuartusSystemVerilog(stream, block_ram="M10K")

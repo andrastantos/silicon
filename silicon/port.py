@@ -375,6 +375,7 @@ class JunctionBase(object):
         - The net always gets a declaration, even if it would be part of an expression otherwise.
         - If the net has several names in the module, the one with the driver gets the attributes. That can be a port.
         - For composites, all members get them.
+        - Modules that generate their own code can only use this for their ports, and only if they call 'generate_module_header'.
 
         It can be called several times, but an attribute can only have a single value. Returns the net.
         """

@@ -35,6 +35,8 @@ class BackEnd(object):
         self._net_states: Dict[Tuple['XNet', Module], NetState] = {}
         self.modules_to_generate: Set[Module] = set() # Instances that are not inlined
         self.generated_modules: Set[Module] = set() # Instances that already have a module: their own or that of an equivalent one
+        self.modules_with_net_attributes: Set[Module] = set() # Instances whose code has the attributes of all their nets
+        self.modules_with_port_attributes: Set[Module] = set() # The same, but only for the ports
 
     def _create_enum_names(self, netlist: 'Netlist') -> Dict['NetType', str]:
         """
