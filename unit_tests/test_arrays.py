@@ -260,6 +260,59 @@ def test_array_element_members_rtl():
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
 
+class _HoldArray(Module):
+    clk = ClkPort()
+    load = Input(logic)
+    in_array = Input(MyArray)
+    out_port = Output(MyArray)
+    def body(self):
+        state = Wire(MyArray)
+        state <<= Reg(Select(self.load, state, self.in_array))
+        self.out_port <<= state
+
+def test_array_select_reg_rtl():
+    test.rtl_generation(_HoldArray, inspect.currentframe().f_code.co_name)
+
+def test_array_select_reg_sim():
+    class top(_HoldArray):
+        def simulate(self) -> TSimEvent:
+            expected = None
+            self.clk <<= 0
+            for cycle, load in enumerate((1, 0, 0, 1, 1, 0)):
+                values = tuple(cycle * 10 + idx for idx in range(4))
+                self.load <<= load
+                for idx in range(4):
+                    self.in_array[idx] <<= values[idx]
+                yield 5
+                self.clk <<= 1
+                yield 5
+                if load:
+                    expected = values
+                assert tuple(self.out_port[idx].sim_value for idx in range(4)) == expected
+                self.clk <<= 0
+
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+
+@pytest.mark.parametrize("first, second, message", (
+    (MyArray, Array(Unsigned(8), 5), "only supported on Arrays of the same type"),
+    (MyArray, Array(Signed(8), 4), "only supported on Arrays of the same type"),
+    (Array(_ArrReq, 2), Array(_ArrReq, 2), "not supported on Arrays of interfaces with reversed members"),
+))
+def test_invalid_array_select(first, second, message):
+    class top(Module):
+        a = Input(first)
+        b = Input(second)
+        sel = Input(logic)
+        out_port = Output(first)
+        def body(self):
+            self.out_port <<= Select(self.sel, self.a, self.b)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(error.value).split())
+
+
 def _assign_out_of_range(self): self.out_port[4] <<= self.in1
 def _assign_negative(self): self.out_port[-1] <<= self.in1
 def _assign_element_twice(self):

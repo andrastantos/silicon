@@ -513,6 +513,14 @@ class Interface(Composite, support_reverse=True):
         raise SyntaxErrorException(f"Unconnected interfaces are not supported")
 
 
+def _has_reversed_members(net_type: NetTypeMeta) -> bool:
+    """
+    Returns True if any member of 'net_type' is reversed, including the members of its members
+    """
+    if not (is_net_type(net_type) and issubclass(net_type, Composite)):
+        return False
+    return any(reversed or _has_reversed_members(member) for member, reversed in net_type.get_members().values())
+
 class _ArrayType(Composite, support_reverse=False):
     Key = Number.Instance.Key
 
@@ -526,6 +534,24 @@ class _ArrayType(Composite, support_reverse=False):
     def _init_members_override(cls):
         pass
 
+
+    @classmethod
+    def result_type(cls, net_types: Sequence[Optional['NetType']], operation: str) -> 'NetType':
+        """
+        Returns the NetType that can describe any possible result of the specified operation. Only SELECT is supported, see Struct.result_type
+        """
+        from .constant import NoneNetType
+        net_types = list(n for n in net_types if n is not NoneNetType)
+        if len(net_types) == 0:
+            return NoneNetType
+        if operation != "SELECT":
+            return super().result_type(net_types, operation) # Will raise an exception.
+        first_type = net_types[0]
+        if any(net_type is not first_type for net_type in net_types[1:]):
+            raise SyntaxErrorException("SELECT is only supported on Arrays of the same type")
+        if _has_reversed_members(first_type):
+            raise SyntaxErrorException("SELECT is not supported on Arrays of interfaces with reversed members")
+        return first_type
 
     @classmethod
     def _get_key(cls, key: Any, size: int, error_context: str = "") -> '_ArrayType.Key':

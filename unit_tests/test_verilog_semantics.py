@@ -203,6 +203,17 @@ def _(s):
     s.q <<= Select(s.c, -1, s.a) & -8
     s.r <<= Select(s.c, -1, -2)
     s.t <<= concat(s.b, -1 - s.a)
+@case("select_arrays", {"a": U(12), "b": U(12), "c": U(2)}, tuple("opqr"))
+def _(s):
+    first, second = make_array(s.a, U(4), 3), make_array(s.b, U(4), 3)
+    def get_bits(array):
+        selected = Wire(Array(U(4), 3))
+        selected <<= array
+        return concat(selected[2], selected[1], selected[0])
+    s.o <<= get_bits(Select(s.c, first, second, second, first))
+    s.p <<= get_bits(Select(s.c, first, second, default_port=first))
+    s.q <<= get_bits(Select(s.c[0], first, second))
+    s.r <<= get_bits(SelectOne(s.c == 1, first, s.c == 2, second, default_port=first))
 # The operand of the shift to a lower precision must keep its own width
 @case("lower_precision_of_inverted", {"a": Number(length=3, signed=False, precision=2)}, ("o", "p"))
 def _(s):
@@ -1231,10 +1242,9 @@ class RandomCompositeExpressions(RandomFractionalExpressions):
         """
         Returns a value of a composite type
         """
-        if not self.is_struct(net_type):
-            kind = "members" # Whole arrays can't be cast or selected
-        else:
-            kind = self.rnd.choice(("members", "cast", "select")) if depth > 0 else "cast"
+        kind = self.rnd.choice(("members", "cast", "select")) if depth > 0 else "cast"
+        if kind == "cast" and not self.is_struct(net_type):
+            kind = "members" # Whole arrays can't be cast
         depth = max(depth - 1, 0)
         if kind == "cast":
             return f"explicit_adapt(U({net_type}.get_num_bits())({self.get_expression(depth)[0]}), {net_type})"
