@@ -53,6 +53,75 @@ def test_enum_const():
 
     test.rtl_generation(top, inspect.currentframe().f_code.co_name)
 
+@pytest.mark.parametrize("support_enum", [False, True])
+def test_local_enum_names(support_enum):
+    class First(Module):
+        class States(Enum):
+            idle = 0
+            busy = 1
+
+        state = Output(EnumNet(States))
+        def body(self):
+            self.state <<= First.States.busy
+
+    class Second(Module):
+        class States(Enum):
+            idle = 1
+            done = 0
+
+        state = Output(EnumNet(States))
+        def body(self):
+            self.state <<= Second.States.done
+
+    class top(Module):
+        a = Output(EnumNet(First.States))
+        b = Output(EnumNet(Second.States))
+        def body(self):
+            self.a <<= First()()
+            self.b <<= Second()()
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    back_end = SystemVerilog(rtl)
+    back_end.support_enum = support_enum
+    netlist.generate(back_end)
+    text = str(rtl)
+    if support_enum:
+        assert text.count("typedef enum") == 2
+        assert "output States a" in text
+        assert "output States_1 b" in text
+        assert "States__idle=1'h0" in text
+        assert "States_1__idle=1'h1" in text
+    else:
+        assert text.count("`define States__idle 1'h0") == 1
+        assert text.count("`define States_1__idle 1'h1") == 1
+    prefix = "" if support_enum else "`"
+    assert f"assign state = {prefix}States__busy;" in text
+    assert f"assign state = {prefix}States_1__done;" in text
+
+def test_local_enum_cast():
+    first = EnumNet(Enum("States", "idle busy", start=0))
+    second = EnumNet(Enum("States", "idle done", start=0))
+    numbered = EnumNet(Enum("States_1", "idle active", start=0))
+
+    class top(Module):
+        a = Input(first)
+        b = Output(second)
+        c = Input(numbered)
+        def body(self):
+            self.b <<= explicit_adapt(self.a, second)
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    back_end = SystemVerilog(rtl)
+    back_end.support_enum = True
+    netlist.generate(back_end)
+    assert "input States_1 c" in str(rtl)
+    assert "output States_2 b" in str(rtl)
+    assert "assign b = States_2'(a);" in str(rtl)
+
 def test_enum_add(mode = "rtl"):
     class E1(Enum):
         first=1
