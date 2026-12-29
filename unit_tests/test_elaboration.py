@@ -276,6 +276,41 @@ def test_shared_module_body_order():
     names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
     assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_3", "Leaf_2", "Leaf_3", "Leaf"]
 
+@pytest.mark.parametrize("connected", ((True, False, True, False), (False, True, False, True)))
+@pytest.mark.parametrize("port_type", (RstPort, lambda: Input(logic, can_be_deleted=True), lambda: Input(logic)))
+def test_shared_module_body_unconnected_input(port_type, connected):
+    """
+    Instances can only share a body if they have the same inputs connected
+    """
+    class Leaf(Module):
+        in1 = Input(logic)
+        option = port_type()
+        out1 = Output(logic)
+
+        def body(self):
+            # The same kind of gate both times: only the connections are different
+            self.out1 <<= self.in1 & (self.option if self.option.has_driver() else self.in1)
+
+    class top(Module):
+        a = Input(logic)
+        b = Input(logic)
+        outputs = Output(Unsigned(len(connected)))
+
+        def body(self):
+            self.instances = []
+            for is_connected in connected:
+                leaf = Leaf()
+                leaf.in1 <<= self.a
+                if is_connected:
+                    leaf.option <<= self.b
+                self.instances.append(leaf)
+            self.outputs <<= concat(*(leaf.out1 for leaf in self.instances))
+
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    names = [netlist.get_module_class_name(leaf) for leaf in inst.instances]
+    assert names == ["Leaf", "Leaf_2", "Leaf", "Leaf_2"]
+
 @pytest.mark.parametrize("second_name", ["attribute", "variable", "loop variable"])
 def test_instance_with_two_names(second_name):
     """

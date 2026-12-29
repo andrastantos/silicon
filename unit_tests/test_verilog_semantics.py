@@ -1102,6 +1102,47 @@ def test_cdc_counter(length, directions):
         values = {row[output] for row in silicon_results[12:]}
         assert None not in values and len(values) > 1
 
+class _OptionalReset(Module):
+    clk = ClkPort()
+    rst = RstPort()
+    i = Input(U(4))
+    o = Output(U(4))
+    def body(self):
+        self.o <<= Reg(self.i)
+
+@requires_iverilog
+@pytest.mark.parametrize("with_reset_first", (True, False))
+def test_optional_reset(with_reset_first: bool):
+    """
+    Only one of two instances has its reset connected
+    """
+    def body(s):
+        s.first = _OptionalReset()
+        s.second = _OptionalReset()
+        s.first.i <<= s.a
+        s.second.i <<= s.a
+        if with_reset_first:
+            s.first.rst <<= s.clear
+        else:
+            s.second.rst <<= s.clear
+        s.o1 <<= s.first.o
+        s.o2 <<= s.second.o
+    inputs = {"clk": logic, "clear": logic, "a": U(4)}
+    outputs = ("o1", "o2")
+    vectors = []
+    for cycle in range(20):
+        values = {"clear": cycle // 3 % 2, "a": cycle % 15 + 1}
+        vectors += [{"clk": 0, **values}, {"clk": 1, **values}]
+    name = f"optional_reset_{with_reset_first}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, outputs, body)
+    silicon_results, widths = simulate_silicon(dut, inputs, outputs, vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, outputs, vectors, widths, work_dir)
+    assert silicon_results[2:] == verilog_results[2:]
+    zeros = {output: any(row[output] == 0 for row in silicon_results[2:]) for output in outputs}
+    assert zeros == {"o1": with_reset_first, "o2": not with_reset_first}
+
 class FifoData(ReadyValid):
     data = U(8)
 

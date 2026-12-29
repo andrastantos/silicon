@@ -36,13 +36,13 @@ module top (
 		.out_a(ttt)
 	);
 
-	and_gate A (
+	and_gate_2 A (
 		.in_a(ttt),
 		.in_b(u7_output_port),
 		.out_a(A_out_a)
 	);
 
-	and_gate u (
+	and_gate_2 u (
 		.in_a(A_out_a),
 		.in_b(ttt),
 		.out_a(c)
@@ -62,7 +62,7 @@ module top (
 		.out_c(outc)
 	);
 
-	and_gate D (
+	and_gate_2 D (
 		.in_a(c),
 		.in_b(u1_out_a),
 		.out_a(d)
@@ -239,6 +239,21 @@ module generic_and_gate (
 	output logic out_a
 );
 	//a = 3, b = 42
+	assign out_a = in_a & in_b;
+endmodule
+
+
+
+
+
+////////////////////////////////////////////////////////////////////////////////
+// and_gate_2
+////////////////////////////////////////////////////////////////////////////////
+module and_gate_2 (
+	input logic in_a,
+	input logic in_b,
+	output logic out_a
+);
 	assign out_a = in_a & in_b;
 endmodule
 

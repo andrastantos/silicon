@@ -1590,7 +1590,8 @@ class Module(object):
             returns True). The key contains the following:
 
             1. The class itself: classes that are created by a function can be different, even if they have the same (qualified) name
-            2. All ports (names and types)
+            2. All ports (names and types), and which of the inputs have a driver: optional ones without a driver are not on the interface,
+               and the body can be different as well.
             3. All wires (names and types)
             4. All sub-modules. These must already have their class name in the netlist: modules are visited in inverse hierarchy order,
                that is, leaf nodes first, top level last.
@@ -1606,7 +1607,7 @@ class Module(object):
 
             return (
                 type(self._true_module),
-                tuple(junction_key(name, port) for name, port in self.get_ports().items()),
+                tuple(junction_key(name, port) + (is_input_port(port) and port.has_driver(), ) for name, port in self.get_ports().items()),
                 tuple(junction_key(name, wire) for name, wire in self.get_wires().items()),
                 tuple(netlist.get_module_class_name(sub_module) for sub_module in self._sub_modules)
             )
