@@ -718,6 +718,28 @@ class Junction(JunctionBase):
 
 
 
+    def __getitem__(self, key: Any) -> Any:
+        # A single element of an Array whose type is already known is the element's own junction, the same one
+        # simulation returns (and element_<idx> names). So its members can be reached (arr[1].valid) and assigned
+        # (arr[1].ready <<= x), which the slicer below can't do. Ranges, variable indices and junctions without a
+        # type yet still go through the slicer.
+        if Context.current() != Context.simulation and isinstance(key, int) and self.is_specialized():
+            from .composite import _ArrayType
+            net_type = self.get_net_type()
+            if issubclass(net_type, _ArrayType):
+                return net_type.get_slice(key, self)
+        return super().__getitem__(key)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        # 'arr[1] <<= x' ends in 'arr[1] = <what <<= returned>>', which for an element junction (see __getitem__) is
+        # the element itself: the assignment has happened already.
+        if isinstance(key, int) and self.is_specialized():
+            from .composite import _ArrayType
+            net_type = self.get_net_type()
+            if issubclass(net_type, _ArrayType) and value is net_type.get_slice(key, self):
+                return
+        super().__setitem__(key, value)
+
     def get_net_type(self) -> Optional[NetType]:
         return self._net_type
     def is_specialized(self) -> bool:

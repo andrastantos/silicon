@@ -199,6 +199,67 @@ def test_array_element_assign_sim():
     test.simulation(top, "test_array_element_assign_sim")
 
 
+class _ArrReq(ReadyValid):
+    data = Unsigned(4)
+
+def test_array_element_members_sim():
+    """
+    An element picked by a constant index is the element itself, so its members can be read and assigned,
+    reversed ones too, on inputs, outputs and sub-instance ports, and 'array[idx] <<= x' works in simulation
+    """
+    size = 3
+    class inner(Module):
+        reqs = Input(Array(_ArrReq, size))
+        rsps = Output(Array(_ArrReq, size))
+        def body(self):
+            for idx in range(size):
+                self.rsps[idx].valid <<= self.reqs[idx].valid
+                self.rsps[idx].data <<= (self.reqs[idx].data + idx)[3:0]
+                self.reqs[idx].ready <<= self.rsps[idx].ready
+
+    class top(Module):
+        reqs = Input(Array(_ArrReq, size))
+        rsps = Output(Array(_ArrReq, size))
+        sel = Input(Unsigned(2))
+        picked = Output(Unsigned(4))
+        def body(self):
+            self.u = inner()
+            for idx in range(size):
+                self.u.reqs[idx] <<= self.reqs[idx]
+            self.rsps <<= self.u.rsps
+            # A variable index still goes through the slicer
+            self.picked <<= Select(self.sel, self.reqs[0].data, self.reqs[1].data, self.reqs[2].data)
+
+        def simulate(self) -> TSimEvent:
+            for value in (3, 9):
+                for idx in range(size):
+                    self.reqs[idx].valid <<= (value + idx) & 1
+                    self.reqs[idx].data <<= value
+                    self.rsps[idx].ready <<= idx & 1
+                self.sel <<= value & 1
+                yield 10
+                for idx in range(size):
+                    assert self.rsps[idx].valid.sim_value == (value + idx) & 1
+                    assert self.rsps[idx].data.sim_value == (value + idx) & 15
+                    assert self.reqs[idx].ready.sim_value == idx & 1
+                assert self.picked.sim_value == value
+
+    test.simulation(top, "test_array_element_members_sim")
+
+
+def test_array_element_members_rtl():
+    class top(Module):
+        reqs = Input(Array(_ArrReq, 2))
+        rsp = Output(_ArrReq)
+        def body(self):
+            self.rsp.valid <<= self.reqs[0].valid | self.reqs[1].valid
+            self.rsp.data <<= Select(self.reqs[0].valid, self.reqs[1].data, self.reqs[0].data)
+            self.reqs[0].ready <<= self.rsp.ready
+            self.reqs[1].ready <<= self.rsp.ready & ~self.reqs[0].valid
+
+    test.rtl_generation(top, inspect.currentframe().f_code.co_name)
+
+
 def _assign_out_of_range(self): self.out_port[4] <<= self.in1
 def _assign_negative(self): self.out_port[-1] <<= self.in1
 def _assign_element_twice(self):
@@ -222,7 +283,7 @@ def _assign_struct_index(self): self.out_struct[0] <<= self.in1
     (_assign_negative, "Slice [-1] is out of bounds for an Array of 4 elements"),
     (_assign_element_twice, "is already bound to"),
     (_assign_index_and_member, "is already bound to"),
-    (_assign_array_then_element, "both partial and full assignment"),
+    (_assign_array_then_element, "is already bound to"),
     (_assign_element_then_array, "is already bound to"),
     (_assign_range_size, "Only an Array of 3 elements can be assigned to this slice"),
     (_assign_range_number, "Only an Array of 3 elements can be assigned to this slice"),
