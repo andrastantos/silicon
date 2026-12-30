@@ -11,13 +11,14 @@ generated code with the same inputs, and compare the results bit for bit.
 Needs 'iverilog' and 'vvp' on the PATH; skipped otherwise.
 """
 import enum
+import math
 import os
 import random
 import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Dict, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 import pytest
 
@@ -1269,19 +1270,118 @@ class RandomCompositeExpressions(RandomFractionalExpressions):
             composite += f"[{name[-1]}]" if name.startswith("element_") else f".{name}"
         return composite, net_type
 
-def compare_expressions(name: str, inputs: Dict[str, type], expressions: Dict[str, str]) -> None:
+class RandomSequentialExpressions(RandomCompositeExpressions):
     """
-    Compares the values of expressions (as Python code, by the name of an output). Their inputs are the attributes of 's'.
+    The same with registers and latches between the operations. There are registers with feedback as well: expressions can use their
+    values (s.p and s.q) just like the inputs.
+
+    Only things that work the same way in every simulator are allowed: nothing can depend on the order of simultaneous events. That's why
+    all latches are open at the same time, and why the data, the controls and the clock never change together (see 'get_vectors').
     """
+    WARM_UP_CYCLES = 10 # All registers have a known value after this many: it's more than the number of registers in series
+
+    def __init__(self, seed: int):
+        super().__init__(seed)
+        self.data_inputs = dict(self.inputs)
+        self.inputs.update({"clk": logic, "r": logic, "en": logic})
+        self.registers = {} # The type and the value for each register with feedback
+        self.register_types = {name: self.get_type_name(self.rnd.randint(0, 2)) for name in "pq"}
+        self.readable = "abc"
+        # These would never get a known value, if their reset or their reset value could depend on their own value
+        reset_values = {name: f"{net_type}({self.get_expression(2)[0]})" for name, net_type in self.register_types.items()}
+        self.readable = "abcpq"
+        for name, net_type in self.register_types.items():
+            value, reset_value = f"{net_type}({self.get_expression(2)[0]})", reset_values[name]
+            reset_value = self.rnd.choice(("", f", reset_value_port={reset_value}"))
+            enable = self.rnd.choice(("", f", clock_en={self.get_control('en')}"))
+            self.registers[name] = net_type, f"{self.rnd.choice(('Reg', 'NegReg'))}({value}, reset_port=s.r{reset_value}{enable})"
+
+    def get_type_name(self, precision: int) -> str:
+        net_type = self.get_type(precision)
+        return f"Number(length={net_type.length}, signed={net_type.signed}, precision={precision})"
+
+    def get_input(self) -> Tuple[str, int]:
+        name = self.rnd.choice(self.readable)
+        return f"s.{name}", (self.inputs[name] if name in self.inputs else eval(self.register_types[name])).precision
+
+    def get_control(self, name: str) -> str:
+        """
+        Returns an expression for an enable or a reset. The enables are always active if the input is.
+        """
+        condition = f"({self.get_input()[0]} > 1)"
+        return self.rnd.choice((f"s.{name}", f"(s.{name} | {condition})") + ((f"(s.{name} & {condition})", ) if name == "r" else ()))
+
+    def get_stored(self, value: str, reset_value: str) -> str:
+        """
+        Returns the output of a register or a latch
+        """
+        kind = self.rnd.choice(("Reg", "Reg", "NegReg", "LatchReg", "HighLatch", "LowLatch"))
+        is_latch = kind.endswith("Latch")
+        ports = [value]
+        if is_latch:
+            ports.append(f"latch_port={'s.en' if kind == 'HighLatch' else '~s.en'}")
+        elif kind == "LatchReg" or self.rnd.random() < 0.5:
+            ports.append(f"{'enable' if kind == 'LatchReg' else 'clock_en'}={self.get_control('en')}")
+        if self.rnd.random() < 0.6:
+            ports.append(f"reset_port={'s.r' if is_latch else self.get_control('r')}")
+            if self.rnd.random() < 0.6:
+                ports.append(f"reset_value_port={reset_value}")
+        return f"{kind}({', '.join(ports)})"
+
+    def get_composite(self, net_type: str, depth: int) -> str:
+        if depth == 0 or self.rnd.random() < 0.6:
+            return super().get_composite(net_type, depth)
+        return self.get_stored(super().get_composite(net_type, depth - 1), super().get_composite(net_type, depth - 1))
+
+    def get_expression(self, depth: int) -> Tuple[str, int]:
+        if depth == 0 or self.rnd.random() < 0.6:
+            return super().get_expression(depth)
+        value, precision = super().get_expression(depth - 1)
+        # The reset value has to fit into the type of the value
+        net_type = self.get_type_name(precision)
+        reset_value = f"{net_type}({super().get_expression(depth - 1)[0]})"
+        if self.rnd.random() < 0.3:
+            limits = eval(net_type)
+            reset_value = str(self.rnd.randint(math.ceil(limits.min_val), math.floor(limits.max_val)))
+        return self.get_stored(f"{net_type}({value})", reset_value), precision
+
+    def get_vectors(self) -> list:
+        """
+        Returns the values of the inputs for each step. Only one of the data, the controls and the clock changes at a time.
+        """
+        data = make_vectors(self.data_inputs)
+        step = {**data[0], "clk": 0, "r": 1, "en": 1}
+        vectors = []
+        for idx in range(self.WARM_UP_CYCLES * 2 + len(data)):
+            step = {**step, **data[idx % len(data)]}
+            vectors.append(step)
+            if idx >= self.WARM_UP_CYCLES * 2:
+                step = {**step, "r": int(self.rnd.random() < 0.15), "en": int(self.rnd.random() < 0.5)}
+                vectors.append(step)
+            step = {**step, "clk": 1 - step["clk"]}
+            vectors.append(step)
+        return vectors
+
+def compare_expressions(
+    name: str, inputs: Dict[str, type], expressions: Dict[str, str],
+    vectors: Optional[list] = None, registers: Optional[Dict[str, Tuple[str, str]]] = None, first_vector: int = 0
+) -> None:
+    """
+    Compares the values of expressions (as Python code, by the name of an output). Their inputs are the attributes of 's'. The type and
+    the value of 'registers' are Python code as well. These are attributes of 's' too. Results before 'first_vector' are ignored.
+    """
+    registers = registers or {}
     def body(self):
-        for output, expression in expressions.items():
+        for register, (net_type, _) in registers.items():
+            setattr(self, register, Wire(eval(net_type)))
+        for output, expression in (*expressions.items(), *((register, value) for register, (_, value) in registers.items())):
             port = getattr(self, output)
             port <<= eval(expression, globals(), {"s": self})
 
     work_dir = OUTPUT_DIR / name
     work_dir.mkdir(parents=True, exist_ok=True)
     dut = make_dut(name, inputs, tuple(expressions), body)
-    vectors = make_vectors(inputs)
+    vectors = vectors or make_vectors(inputs)
     expected, widths = simulate_silicon(dut, inputs, tuple(expressions), vectors, work_dir)
     got, sv_file = simulate_verilog(dut, inputs, tuple(expressions), vectors, widths, work_dir)
 
@@ -1289,12 +1389,15 @@ def compare_expressions(name: str, inputs: Dict[str, type], expressions: Dict[st
     differences = []
     for output, expression in expressions.items():
         mask = (1 << widths[output]) - 1
-        for vector, silicon_values, verilog_values in zip(vectors, expected, got):
-            assert silicon_values[output] is not None, f"{expression} is X for {vector}"
+        for idx, (vector, silicon_values, verilog_values) in enumerate(zip(vectors, expected, got)):
+            if idx < first_vector:
+                continue
+            assert silicon_values[output] is not None, f"{output} = {expression} is X for {vector} (step {idx})"
             if silicon_values[output] & mask != verilog_values[output]:
-                differences.append(f"{output} = {expression}\n    {vector}: Silicon {silicon_values[output] & mask}, Verilog {verilog_values[output]}")
+                differences.append(f"{output} = {expression}\n    step {idx}, {vector}: Silicon {silicon_values[output] & mask}, Verilog {verilog_values[output]}")
                 break
     types = ", ".join(f"{name}: {net_type.__name__}" for name, net_type in inputs.items())
+    types += "".join(f"\n{register}: {net_type} = {value}" for register, (net_type, value) in registers.items())
     assert not differences, f"{len(differences)} expressions differ (see {sv_file}) with {types}:\n" + "\n".join(differences)
 
 # These are for the combinations that nobody thinks of. If they find a difference, add the expression as a case above, so that it stays
@@ -1319,6 +1422,15 @@ def test_random_composite_expressions(seed: int):
     generator = RandomCompositeExpressions(seed)
     expressions = {f"o{idx}": generator.get_expression(2 + idx % 2)[0] for idx in range(20)}
     compare_expressions(f"random_composite_expressions_{seed}", generator.inputs, expressions)
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_sequential_expressions(seed: int):
+    generator = RandomSequentialExpressions(seed)
+    expressions = {f"o{idx}": generator.get_expression(2 + idx % 2)[0] for idx in range(20)}
+    expressions.update({"o_p": "s.p", "o_q": "s.q"})
+    warm_up_steps = generator.WARM_UP_CYCLES * 4
+    compare_expressions(f"random_sequential_expressions_{seed}", generator.inputs, expressions, generator.get_vectors(), generator.registers, warm_up_steps)
 
 
 @requires_iverilog
