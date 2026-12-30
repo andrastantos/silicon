@@ -199,130 +199,14 @@ def _has_reversed_members(net_type: NetTypeMeta) -> bool:
         return False
     return any(reversed or _has_reversed_members(member) for member, reversed in net_type.get_members().values())
 
-def is_struct(thing: Any) -> bool:
-    try:
-        return issubclass(thing, Struct)
-    except TypeError:
-        return False
+class _PackedComposite(Composite, support_reverse=False):
+    """
+    The base of the composites that can be converted to and from numbers: Structs and Arrays.
 
-class Struct(Composite, support_reverse=False):
+    The bits of the number are the bits of the members, the first member being the highest. For Arrays, that's 'element_0'.
+    """
     def __init_subclass__(cls):
         cls._init_members()
-
-    def __new__(cls, *args, **kwargs) -> Union['Struct', 'Junction']:
-        """
-        Here we should support the following formats:
-
-            my_wire <<= RGB(r_net, g_net, b_net) # which would assign the three constituents to the appropriate sections
-            my_wire <<= RGB(some_other_wire) # which is an explicit type-conversion
-            my_wire <<= RGB(5,7,9) # which is a constant assignment and should probably be interpreted as:
-            my_wire <<= RGB(Constant(5), Constant(7), Constant(9)) # so, essentially the first format.
-
-        There is a degenerate case if the struct contains only a single member. In that case, we can't determine which format we're using, but
-        that's fine: in that case, it doesn't really even matter.
-
-        NOTE: we can use named arguments to make the assignment to elements cleaner:
-
-            my_wire <<= RGB(r=something, g=other, b=a_third_thing)
-
-        We should also support:
-
-            my_wire = Input(RGB)
-
-        This will end up calling RGB() (eventually, when the type becomes part of the inheritance hierarchy), because the above is equivalent to:
-
-            my_wire = RGB_Input()
-
-        In this case we should simply return a Struct instance.
-        """
-        if len(args) == 0 and len(kwargs) == 0:
-            # This is the port creation case
-            return super().__new__(cls)
-        if len(args) == 1 and len(kwargs) == 0:
-            # This is te explicit type-conversion path
-            return super().__new__(cls, *args)
-        # We're in the element-wise assignment regime
-        args_idx = 0
-        assigned_names = set()
-        # First assign positional arguments, only after exhausting that list, start looking at named ones
-        members = cls.get_members()
-        output_junction = Wire(cls)
-        for member_name, (member, reversed) in members.items():
-            if args_idx < len(args):
-                if (reversed):
-                    raise SyntaxErrorException("Can't assign to reversed members of a Composite type")
-                member = getattr(output_junction, member_name)
-                member <<= args[args_idx]
-                assigned_names.add(member_name)
-                args_idx += 1
-        # Make sure we've actually exhausted all positional arguments
-        if args_idx < len(args):
-            raise SyntaxErrorException("Too many positional arguments for Struct composition")
-        # Go through all named arguments
-        for member_name, value in kwargs.items():
-            if member_name in assigned_names:
-                raise SyntaxErrorException(f"Struct member {member_name} is already assigned")
-            member, reversed = members[member_name]
-            if (reversed):
-                raise SyntaxErrorException("Can't assign to reversed members of a Composite type")
-            member = getattr(output_junction, member_name)
-            member <<= value
-            assigned_names.add(member_name)
-        return suppress_init(output_junction)
-
-    @classmethod
-    def result_type(cls, net_types: Sequence[Optional['NetType']], operation: str) -> 'NetType':
-        """
-        Returns the NetType that can describe any possible result of the specified operation,
-        given the paramerters to said operation are (in order) are of the specified types.
-
-        Currently supported operations (strings are used instead of numbers for easier extensibility):
-            SELECT
-            OR
-            AND
-            XOR
-            SUM
-            SUB
-            PROD
-            SHL
-            SHR
-            NOT
-            NEG
-            ABS
-        """
-        assert len(net_types) > 0
-        from .constant import NoneNetType
-        net_types = list(n for n in net_types if n is not NoneNetType)
-        if len(net_types) == 0:
-            return NoneNetType
-        for net_type in net_types:
-            if not is_struct(net_type):
-                raise SyntaxErrorException("Can only determine union type if all constituents are Structs")
-        if operation == "SELECT":
-            first_type = net_types[0]
-            for net_type in net_types[1:]:
-                if first_type is not net_type:
-                    raise SyntaxErrorException("SELECT is only supported on structs of the same type")
-            if _has_reversed_members(first_type):
-                raise SyntaxErrorException("SELECT is not supported on structs that contain interfaces with reversed members")
-            return first_type
-        else:
-            return super().result_type(net_types, operation) # Will raise an exception.
-
-    @classmethod
-    def get_lhs_name(cls, for_junction: Junction, back_end: BackEnd, target_namespace: Module, allow_implicit: bool=True) -> Optional[str]:
-        assert back_end.language == "SystemVerilog"
-        ret_val = "{"
-        xnets = target_namespace._impl.netlist.get_xnets_for_junction(for_junction)
-        for idx, (xnet, _) in enumerate(xnets.values()):
-            name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=allow_implicit)
-            if name is None:
-                return None
-            if idx != 0:
-                ret_val += ", "
-            ret_val += f"{name}"
-        ret_val += "}"
-        return ret_val
 
     class ToNumber(GenericModule):
         input_port = Input()
@@ -491,10 +375,10 @@ class Struct(Composite, support_reverse=False):
         if output_type is cls:
             return input
         # We don't support implicit conversion
-        if implicit:
+        if implicit or _has_reversed_members(cls):
             raise AdaptTypeError
         # We only support conversion to Numbers
-        raw_number = Struct.ToNumber(input.get_net_type())(input)
+        raw_number = cls.ToNumber(input.get_net_type())(input)
         if raw_number.get_net_type() is output_type:
             return raw_number
         return adapt(raw_number, output_type, implicit, force, allow_memberwise_adapt)
@@ -510,11 +394,137 @@ class Struct(Composite, support_reverse=False):
             # Going through a number would re-interpret the bits of the other type: that needs to be explicit
             if implicit and input.is_composite():
                 raise
+            # A number can't drive the members that go the other way
+            if _has_reversed_members(cls):
+                raise
             # We support anything that can convert to a number
             input_type = input.get_net_type()
             input_as_num = adapt(input, Unsigned(length=input_type.get_num_bits()), implicit, force, allow_memberwise_adapt)
             if input_as_num is not None:
-                return Struct.FromNumber(input_as_num.get_net_type(), cls)(input_as_num)
+                return cls.FromNumber(input_as_num.get_net_type(), cls)(input_as_num)
+
+def is_struct(thing: Any) -> bool:
+    try:
+        return issubclass(thing, Struct)
+    except TypeError:
+        return False
+
+class Struct(_PackedComposite):
+    def __new__(cls, *args, **kwargs) -> Union['Struct', 'Junction']:
+        """
+        Here we should support the following formats:
+
+            my_wire <<= RGB(r_net, g_net, b_net) # which would assign the three constituents to the appropriate sections
+            my_wire <<= RGB(some_other_wire) # which is an explicit type-conversion
+            my_wire <<= RGB(5,7,9) # which is a constant assignment and should probably be interpreted as:
+            my_wire <<= RGB(Constant(5), Constant(7), Constant(9)) # so, essentially the first format.
+
+        There is a degenerate case if the struct contains only a single member. In that case, we can't determine which format we're using, but
+        that's fine: in that case, it doesn't really even matter.
+
+        NOTE: we can use named arguments to make the assignment to elements cleaner:
+
+            my_wire <<= RGB(r=something, g=other, b=a_third_thing)
+
+        We should also support:
+
+            my_wire = Input(RGB)
+
+        This will end up calling RGB() (eventually, when the type becomes part of the inheritance hierarchy), because the above is equivalent to:
+
+            my_wire = RGB_Input()
+
+        In this case we should simply return a Struct instance.
+        """
+        if len(args) == 0 and len(kwargs) == 0:
+            # This is the port creation case
+            return super().__new__(cls)
+        if len(args) == 1 and len(kwargs) == 0:
+            # This is te explicit type-conversion path
+            return super().__new__(cls, *args)
+        # We're in the element-wise assignment regime
+        args_idx = 0
+        assigned_names = set()
+        # First assign positional arguments, only after exhausting that list, start looking at named ones
+        members = cls.get_members()
+        output_junction = Wire(cls)
+        for member_name, (member, reversed) in members.items():
+            if args_idx < len(args):
+                if (reversed):
+                    raise SyntaxErrorException("Can't assign to reversed members of a Composite type")
+                member = getattr(output_junction, member_name)
+                member <<= args[args_idx]
+                assigned_names.add(member_name)
+                args_idx += 1
+        # Make sure we've actually exhausted all positional arguments
+        if args_idx < len(args):
+            raise SyntaxErrorException("Too many positional arguments for Struct composition")
+        # Go through all named arguments
+        for member_name, value in kwargs.items():
+            if member_name in assigned_names:
+                raise SyntaxErrorException(f"Struct member {member_name} is already assigned")
+            member, reversed = members[member_name]
+            if (reversed):
+                raise SyntaxErrorException("Can't assign to reversed members of a Composite type")
+            member = getattr(output_junction, member_name)
+            member <<= value
+            assigned_names.add(member_name)
+        return suppress_init(output_junction)
+
+    @classmethod
+    def result_type(cls, net_types: Sequence[Optional['NetType']], operation: str) -> 'NetType':
+        """
+        Returns the NetType that can describe any possible result of the specified operation,
+        given the paramerters to said operation are (in order) are of the specified types.
+
+        Currently supported operations (strings are used instead of numbers for easier extensibility):
+            SELECT
+            OR
+            AND
+            XOR
+            SUM
+            SUB
+            PROD
+            SHL
+            SHR
+            NOT
+            NEG
+            ABS
+        """
+        assert len(net_types) > 0
+        from .constant import NoneNetType
+        net_types = list(n for n in net_types if n is not NoneNetType)
+        if len(net_types) == 0:
+            return NoneNetType
+        for net_type in net_types:
+            if not is_struct(net_type):
+                raise SyntaxErrorException("Can only determine union type if all constituents are Structs")
+        if operation == "SELECT":
+            first_type = net_types[0]
+            for net_type in net_types[1:]:
+                if first_type is not net_type:
+                    raise SyntaxErrorException("SELECT is only supported on structs of the same type")
+            if _has_reversed_members(first_type):
+                raise SyntaxErrorException("SELECT is not supported on structs that contain interfaces with reversed members")
+            return first_type
+        else:
+            return super().result_type(net_types, operation) # Will raise an exception.
+
+    @classmethod
+    def get_lhs_name(cls, for_junction: Junction, back_end: BackEnd, target_namespace: Module, allow_implicit: bool=True) -> Optional[str]:
+        assert back_end.language == "SystemVerilog"
+        ret_val = "{"
+        xnets = target_namespace._impl.netlist.get_xnets_for_junction(for_junction)
+        for idx, (xnet, _) in enumerate(xnets.values()):
+            name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=allow_implicit)
+            if name is None:
+                return None
+            if idx != 0:
+                ret_val += ", "
+            ret_val += f"{name}"
+        ret_val += "}"
+        return ret_val
+
 class Interface(Composite, support_reverse=True):
     def __init_subclass__(cls):
         cls._init_members()
@@ -527,7 +537,7 @@ class Interface(Composite, support_reverse=True):
         raise SyntaxErrorException(f"Unconnected interfaces are not supported")
 
 
-class _ArrayType(Composite, support_reverse=False):
+class _ArrayType(_PackedComposite):
     Key = Number.Instance.Key
 
     def __init_subclass__(cls):

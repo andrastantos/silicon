@@ -6,6 +6,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from typing import *
 
 from silicon import *
+from silicon.back_end import StrStream
 from test_utils import *
 
 import inspect
@@ -389,6 +390,53 @@ def test_invalid_interface_reg(net_type, store, message):
             top()
     assert message in " ".join(str(error.value).split())
 
+
+class _Handshake(Interface):
+    data = Unsigned(3)
+    ready = Reverse(logic)
+
+class _NoHandshake(Interface):
+    data = Unsigned(3)
+    valid = logic
+
+def _convert(input_type, output_type, convert):
+    class top(Module):
+        in1 = Input(input_type)
+        out1 = Output(output_type)
+        def body(self):
+            self.out1 <<= convert(self.in1)
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    return str(rtl)
+
+def test_array_number_conversion():
+    """
+    Arrays are converted the same way as a Struct with the same members
+    """
+    array, number = Array(Signed(4), 3), Unsigned(12)
+    to_number = "assign out1 = {in1_element_0, in1_element_1, in1_element_2};"
+    from_number = "assign {out1_element_0, out1_element_1, out1_element_2} = in1;"
+    assert to_number in _convert(array, number, lambda value: explicit_adapt(value, number))
+    assert to_number in _convert(array, number, number)
+    assert from_number in _convert(number, array, lambda value: explicit_adapt(value, array))
+    assert from_number in _convert(number, array, array)
+    assert from_number in _convert(number, array, lambda value: value)
+    # Interfaces are fine as long as every member goes the same way
+    assert "{in1_element_0_data, in1_element_0_valid, in1_element_1_data, in1_element_1_valid}" in _convert(Array(_NoHandshake, 2), Unsigned(8), Unsigned(8))
+
+@pytest.mark.parametrize("input_type, output_type, convert, message", (
+    (Array(Unsigned(4), 2), Unsigned(8), lambda value: value, "Can't generate adaptor"),
+    (Array(Unsigned(4), 2), Array(Unsigned(2), 4), lambda value: value, "Can't generate adaptor"),
+    (Unsigned(9), Array(Unsigned(4), 2), Array(Unsigned(4), 2), "Can't convert a Number of 9 bits into Array_Unsigned(4)[2], which has only 8 bits"),
+    (Unsigned(8), Array(_Handshake, 2), Array(_Handshake, 2), "Can't generate adaptor"),
+    (Array(_Handshake, 2), Unsigned(8), Unsigned(8), "Can't generate adaptor"),
+), ids=("implicit", "implicit_array", "too_wide", "to_reversed", "from_reversed"))
+def test_invalid_array_number_conversion(input_type, output_type, convert, message):
+    with pytest.raises(SyntaxErrorException) as error:
+        _convert(input_type, output_type, convert)
+    assert message in " ".join(str(error.value).split())
 
 def _assign_out_of_range(self): self.out_port[4] <<= self.in1
 def _assign_negative(self): self.out_port[-1] <<= self.in1

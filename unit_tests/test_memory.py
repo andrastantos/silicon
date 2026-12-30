@@ -1014,6 +1014,46 @@ def test_data_types(data_type, values):
     netlist.simulate(False)
     assert len(checked) == 2 * len(values)
 
+def test_array_data():
+    """
+    Memories can store Arrays. The first element has the highest bits, just like the first member of a Struct
+    """
+    array = Array(Signed(4), 3)
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(1))
+        data_in = Input(array)
+        write_en = Input(logic)
+        data_out = Output(array)
+        def body(self):
+            config = MemoryConfig((MemoryPortConfig(Unsigned(1), array, registered_input=True, registered_output=False), ), init_content=lambda width, depth: (value for value in (0x12f, 0x456)))
+            self.memory = Memory(config)
+            self.memory.addr <<= self.addr
+            self.memory.data_in <<= self.data_in
+            self.memory.write_en <<= self.write_en
+            self.data_out <<= self.memory.data_out
+
+        def simulate(self):
+            def access(addr, write_en):
+                self.addr <<= addr
+                self.write_en <<= write_en
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                yield 1
+                results.append([self.data_out[idx].sim_value for idx in range(3)])
+            self.clk <<= 0
+            self.data_in <<= (-8, 7, -1)
+            for addr, write_en in ((0, 0), (1, 1), (0, 0), (1, 0)):
+                yield from access(addr, write_en)
+
+    results = []
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert results == [[1, 2, -1], [-8, 7, -1], [1, 2, -1], [-8, 7, -1]]
+
 def _generate_with_config(port_configs, connect, data_type=Unsigned(3)):
     class top(Module):
         clk = ClkPort()

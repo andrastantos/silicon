@@ -352,6 +352,29 @@ def _(s):
     s.structs[0] <<= s.structs.element_1
     s.p <<= concat(explicit_adapt(s.structs.element_1, U(7)), explicit_adapt(s.structs.element_0, U(7)))
 
+# Arrays from and to numbers: element_0 has the highest bits
+@case("array_from_number", {"a": U(12), "b": U(7), "k": U(7)}, ("o", "p", "q"))
+def _(s):
+    numbers = explicit_adapt(s.a, Array(S(4), 3))
+    s.o <<= concat(numbers[2], numbers[0], numbers[1])
+    structs = explicit_adapt(concat(s.b, s.k), Array(InnerStruct, 2))
+    s.p <<= explicit_adapt(structs[0], U(7)) - explicit_adapt(structs[1], U(7))
+    s.q <<= explicit_adapt(U(12)(0x5a3), Array(S(4), 3))[1] + s.b
+@case("array_to_number", {"a": U(12), "b": U(7), "c": logic}, ("o", "p", "q"))
+def _(s):
+    s.numbers = Wire(Array(S(4), 3))
+    s.numbers <<= explicit_adapt(s.a, Array(S(4), 3))
+    s.o <<= ~explicit_adapt(s.numbers, U(12))
+    s.p <<= explicit_adapt(s.numbers[2:1], U(8)) + s.b
+    # A number that's narrower than the array
+    s.q <<= explicit_adapt(Select(s.c, s.numbers, explicit_adapt(~s.b, Array(S(4), 3))), U(12))
+@case("array_nested_round_trip", {"a": U(12)}, ("o", "p"))
+def _(s):
+    s.nested = Wire(Array(Array(U(2), 2), 3))
+    s.nested <<= explicit_adapt(s.a, Array(Array(U(2), 2), 3))
+    s.o <<= explicit_adapt(s.nested, U(12))
+    s.p <<= explicit_adapt(explicit_adapt(s.nested, Array(U(6), 2)), U(12)) # The same bits as another type
+
 # Elements and slices of arrays
 def make_array(value, element_type, size: int):
     """Returns a wire with an array that has the bits of 'value' in it"""
@@ -1269,17 +1292,11 @@ class RandomCompositeExpressions(RandomFractionalExpressions):
         "RandomStructs": {"element_0": "RandomInner", "element_1": "RandomInner"}
     }
 
-    @staticmethod
-    def is_struct(net_type: str) -> bool:
-        return issubclass(globals()[net_type], Struct)
-
     def get_composite(self, net_type: str, depth: int) -> str:
         """
         Returns a value of a composite type
         """
         kind = self.rnd.choice(("members", "cast", "select")) if depth > 0 else "cast"
-        if kind == "cast" and not self.is_struct(net_type):
-            kind = "members" # Whole arrays can't be cast
         depth = max(depth - 1, 0)
         if kind == "cast":
             return f"explicit_adapt(U({net_type}.get_num_bits())({self.get_expression(depth)[0]}), {net_type})"
@@ -1296,7 +1313,7 @@ class RandomCompositeExpressions(RandomFractionalExpressions):
             return super().get_expression(depth)
         net_type = self.rnd.choice(tuple(self.MEMBERS))
         composite = self.get_composite(net_type, depth - 1)
-        if self.is_struct(net_type) and self.rnd.random() < 0.3:
+        if self.rnd.random() < 0.3:
             return f"explicit_adapt({composite}, U({net_type}.get_num_bits()))", 0
         composite = f"to_wire({net_type}, {composite})"
         while isinstance(net_type, str):

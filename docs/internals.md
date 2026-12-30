@@ -282,8 +282,8 @@ During elaboration, we have to make sure that the left-hand-side is converted to
 Internally, these methods usually instantiate a conversion `Module`, which have a single input and a single output of the appropriate types. These `Module`s then internally know how to generate RTL for the requested type conversion.
 
 The following `Modules` are used for this purpose:
- - Struct.FromNumber
- - Struct.ToNumber
+ - Struct.FromNumber (Arrays have the same one)
+ - Struct.ToNumber (Arrays have the same one)
  - Enum.EnumAdaptor
  - Number.SizeAdaptor
 
