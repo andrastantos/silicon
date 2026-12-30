@@ -3119,9 +3119,9 @@ class RandomMemoryPort(object):
         self.has_clk_en = rnd.random() < 0.3
         self.registered_input = rnd.random() < 0.5
         self.registered_output = rnd.random() < 0.5
-        # The memory can take these from the inputs, but there's nothing else that has the type of the output
+        # The memory can take these from the inputs
         self.has_config_addr_type = rnd.random() < 0.7
-        self.has_config_data_type = can_read or rnd.random() < 0.7
+        self.has_config_data_type = not can_write or rnd.random() < 0.7
 
     def get_inputs(self) -> Dict[str, type]:
         inputs = {f"addr{self.name}": self.addr_type}

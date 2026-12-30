@@ -483,6 +483,12 @@ class _BasicMemory(GenericModule):
 
 @dataclass
 class MemoryPortConfig:
+    """
+    The settings of a memory port
+
+    If there's no 'addr_type' or 'data_type', these are the types of the nets that are connected to 'addr' and 'data_in'. Ports that can
+    only read need a 'data_type'.
+    """
     addr_type: Optional[NetType] = None
     data_type: Optional[NetType] = None
     registered_input: bool = True
@@ -1046,11 +1052,29 @@ class Memory(GenericModule):
             if arguments["style"] == MemoryStyle.block and not self._can_be_block_memory():
                 raise SyntaxErrorException(f"{self} can't be a block RAM: it has a port that can read without a register on its input or output")
 
+    def _set_missing_data_types(self, config: MemoryConfig) -> None:
+        """
+        Finds the data type of the ports that have none in their configuration. The data that's read has the type of the data that's written.
+        """
+        for idx, port_config in enumerate(config.port_configs):
+            if port_config.data_type is not None:
+                continue
+            ports = self.get_ports()
+            data_in_port = ports.get(f"{port_config.real_prefix}data_in")
+            data_out_port = ports.get(f"{port_config.real_prefix}data_out")
+            if data_in_port is not None:
+                port_config.data_type = data_in_port.get_net_type()
+                if data_out_port is not None:
+                    data_out_port.set_net_type(port_config.data_type)
+            elif data_out_port is not None:
+                raise SyntaxErrorException(f"Memory port {idx + 1} can only read, so there's nothing to get its data type from. Set 'data_type' in its MemoryPortConfig")
+
     def body(self):
         from copy import deepcopy
         self._check_memory_style()
         # Replace all data types with their equivalent number types
         mem_config = deepcopy(self.config)
+        self._set_missing_data_types(mem_config)
         for port_config in mem_config.port_configs:
             port_config.data_type = Unsigned(port_config.data_type.get_num_bits()) if port_config.data_type is not None else None
         real_mem = _Memory(mem_config)

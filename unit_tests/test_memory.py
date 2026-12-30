@@ -1014,6 +1014,58 @@ def test_data_types(data_type, values):
     netlist.simulate(False)
     assert len(checked) == 2 * len(values)
 
+def _generate_with_config(port_configs, connect, data_type=Unsigned(3)):
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(2))
+        data_in = Input(data_type)
+        data_out = Output(data_type)
+        def body(self):
+            self.memory = Memory(MemoryConfig(port_configs))
+            connect(self, self.memory)
+    with Netlist().elaborate() as netlist:
+        dut = top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    return dut, str(rtl)
+
+def _connect_read_write(s, memory):
+    memory.addr <<= s.addr
+    memory.data_in <<= s.data_in
+    s.data_out <<= memory.data_out
+
+def _connect_two_ports(s, memory):
+    memory.port1_addr <<= s.addr
+    memory.port1_data_in <<= s.data_in
+    memory.port2_addr <<= s.addr
+    s.data_out <<= memory.port2_data_out
+
+@pytest.mark.parametrize("data_type", (Unsigned(3), Signed(3), Number(length=4, signed=True, precision=2), _WordStruct), ids=("U", "S", "fractional", "struct"))
+def test_data_type_from_input(data_type):
+    """
+    The data that's read has the type of the data that's written, if there's none in the configuration
+    """
+    dut, text = _generate_with_config((MemoryPortConfig(), ), _connect_read_write, data_type)
+    assert dut.memory.data_out.get_net_type() is data_type
+    assert text == _generate_with_config((MemoryPortConfig(Unsigned(2), data_type), ), _connect_read_write, data_type)[1]
+
+def test_missing_data_type():
+    def connect_read(s, memory):
+        memory.addr <<= s.addr
+        s.data_out <<= memory.data_out
+
+    for port_configs, connect, port in (
+        ((MemoryPortConfig(Unsigned(2)), ), connect_read, 1),
+        ((MemoryPortConfig(), MemoryPortConfig()), _connect_two_ports, 2),
+        ((MemoryPortConfig(Unsigned(2), Unsigned(3)), MemoryPortConfig(Unsigned(2))), _connect_two_ports, 2),
+    ):
+        with pytest.raises(SyntaxErrorException) as exc_info:
+            _generate_with_config(port_configs, connect)
+        message = " ".join(str(exc_info.value).split())
+        assert f"Memory port {port} can only read" in message and "Set 'data_type' in its MemoryPortConfig" in message
+    # The type of the other one comes from its input
+    _generate_with_config((MemoryPortConfig(), MemoryPortConfig(data_type=Unsigned(3))), _connect_two_ports)
+
 def test_memories_with_signed_data_share_module():
     class top(Module):
         clk = ClkPort()
