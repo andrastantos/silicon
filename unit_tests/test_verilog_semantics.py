@@ -2286,6 +2286,62 @@ def test_memory_same_address(registered_input: bool):
     assert results[1:] == ([(20, 20), (30, 30)] if registered_input else [(10, 10), (20, 20)])
 
 
+class SignedPassThrough(Module):
+    i = Input(S(8))
+    o = Output(S(8))
+    def body(self):
+        self.o <<= self.i
+
+class SignedMember(Struct):
+    v = S(8)
+
+class SignedMemberPassThrough(Module):
+    i = Input(SignedMember)
+    o = Output(SignedMember)
+    def body(self):
+        self.o <<= self.i
+
+NARROW_SIGNED_EXPRESSIONS = {
+    "name": lambda s: s.a,
+    "shift": lambda s: s.a >> 1,
+    "select": lambda s: Select(s.b > 0, s.a, s.b),
+    "invert": lambda s: ~s.a,
+    "add": lambda s: s.a + s.b,
+    "cast": lambda s: S(3)(s.a),
+    "cast_twice": lambda s: S(6)(S(3)(s.a)),
+    "precision": lambda s: Number(length=6, signed=True, precision=2)(s.a),
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("is_member", (False, True))
+@pytest.mark.parametrize("expression", list(NARROW_SIGNED_EXPRESSIONS))
+def test_narrow_signed_port_connection(expression: str, is_member: bool):
+    """
+    Signed expressions get sign-extended if they are connected to a wider input. Icarus only does that for names, so they need their full width
+    """
+    inputs = {"a": S(4), "b": S(4)}
+    def body(s):
+        # Without a variable for the expression and with an explicit conversion: otherwise, it would be assigned to a wire first
+        if is_member:
+            s.sub = SignedMemberPassThrough()
+            s.sub.i.v <<= S(8)(NARROW_SIGNED_EXPRESSIONS[expression](s))
+            s.o <<= s.sub.o.v
+        else:
+            s.sub = SignedPassThrough()
+            s.sub.i <<= S(8)(NARROW_SIGNED_EXPRESSIONS[expression](s))
+            s.o <<= s.sub.o
+
+    name = f"narrow_signed_port_{expression}_{is_member}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", ), body)
+    vectors = [{"a": a, "b": b} for a in range(-8, 8) for b in range(-8, 8)]
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, sv_file = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    assert [row["o"] & 255 for row in silicon_results] == [row["o"] for row in verilog_results], sv_file
+    assert any(row["o"] < 0 for row in silicon_results)
+
+
 SIGNED_REG_EXPRESSIONS = {
     "add": lambda s: s.a + s.b,
     "negate": lambda s: -s.a,

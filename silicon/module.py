@@ -62,6 +62,25 @@ class InlineExpression(InlineBlock):
             return None
 
 
+def get_connection_expression(port: Port, back_end: 'BackEnd', target_namespace: 'Module') -> str:
+    """
+    Returns the expression that 'port', an input of an instance in 'target_namespace', is connected to.
+    """
+    from .number import is_number, has_exact_width
+    assert back_end.language == "SystemVerilog"
+
+    expression, precedence = port.get_rhs_expression(back_end, target_namespace)
+    # A narrower signed expression should get sign-extended to the width of the port, but Icarus Verilog fills it up with zeros. It only does
+    # the right thing for names.
+    if (
+        port.is_specialized() and is_number(port.get_net_type()) and port.signed and
+        not expression.isidentifier() and not has_exact_width(port, back_end, target_namespace)
+    ):
+        expression, _ = back_end.wrap_expression(expression, precedence, back_end.get_operator_precedence("+", False))
+        expression = f"{expression} + {port.get_num_bits()}'sb0"
+    return expression
+
+
 def inline_statement_from_expression(back_end: 'BackEnd', target_namespace: 'Module', expr: Union[InlineExpression, str], output_port: Port):
     assert back_end.language == "SystemVerilog"
 
@@ -606,7 +625,7 @@ class Module(object):
                                         if source_str is None:
                                             continue
                                     elif is_input_port(sub_module_port_member):
-                                        source_str, _ = sub_module_port_member.get_rhs_expression(back_end, self)
+                                        source_str = get_connection_expression(sub_module_port_member, back_end, self)
                                     else:
                                         assert False
                                     rtl_instantiations += back_end.indent(f".{first(sub_module_port_member.get_interface_names())}({source_str})")
@@ -631,7 +650,7 @@ class Module(object):
                                     if source_str is None:
                                         continue
                                 elif is_input_port(sub_module_port):
-                                    source_str, _ = sub_module_port.get_rhs_expression(back_end, self)
+                                    source_str = get_connection_expression(sub_module_port, back_end, self)
                                 else:
                                     assert False
                                 rtl_instantiations += back_end.indent(f".{sub_module_port_name}({source_str})")
