@@ -724,12 +724,19 @@ def _check_reset_value(module: Module) -> None:
     """
     A reset value without a reset is most likely a mistake, so that is refused. A constant inactive reset is the
     explicit way of asking for an initial value only.
+
+    The reset value has to fit into the register or latch as well.
     """
     if module.reset_value_port.has_driver() and not module.reset_port.has_driver():
         raise SyntaxErrorException(
             "The reset value is connected, but the reset port is not. " +
             "If you only need an initial value and no reset, connect the reset port to constant 0."
         )
+    if module.reset_value_port.has_driver() and module.reset_value_port.is_specialized():
+        value_type = module.reset_value_port.get_net_type()
+        net_type = module.output_port.get_net_type()
+        if is_number(value_type) and is_number(net_type) and (value_type.min_val < net_type.min_val or value_type.max_val > net_type.max_val):
+            raise SyntaxErrorException(f"The reset value doesn't fit: its type is {value_type.__name__}, but the type of the input is {net_type.__name__}")
 
 def _is_unknown(sim_value: Any) -> bool:
     return sim_value is None or getattr(sim_value, "value", sim_value) is None

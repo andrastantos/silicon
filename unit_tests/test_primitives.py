@@ -5,6 +5,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 
 from typing import *
 
+import contextlib
 import pytest
 from silicon import *
 import silicon
@@ -653,6 +654,48 @@ def test_reg_reset_value_legal_sv():
 def test_latch_reset_value_legal_sv():
     _assert_no_initial_beside_always_ff(_reset_value_rtl("latch"))
 
+
+_digit = Number(min_val=0, max_val=9)
+
+@pytest.mark.parametrize("net_type, reset_value, fits", (
+    (Unsigned(4), 15, True), (Unsigned(4), 16, False), (Unsigned(4), -1, False),
+    (Signed(4), -8, True), (Signed(4), 8, False), (Signed(4), -9, False),
+    (_digit, 9, True), (_digit, 10, False), (logic, 2, False),
+), ids=str)
+@pytest.mark.parametrize("kind", ("reg", "latch_reg", "latch"))
+def test_reset_value_must_fit(kind: str, net_type, reset_value: int, fits: bool):
+    """
+    Verilog would drop the upper bits of the reset value, if it doesn't fit
+    """
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        d = Input(net_type)
+        en = Input(logic)
+        q = Output()
+        def body(self):
+            if kind == "reg":
+                self.q <<= Reg(self.d, reset_value_port=reset_value)
+            elif kind == "latch_reg":
+                self.q <<= LatchReg(self.d, enable=self.en, reset_value_port=reset_value)
+            else:
+                self.q <<= HighLatch(self.d, latch_port=self.en, reset_value_port=reset_value)
+    with contextlib.nullcontext() if fits else pytest.raises(SyntaxErrorException, match="The reset value doesn't fit"):
+        with Netlist().elaborate():
+            Top()
+
+def test_reset_value_port_must_fit():
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        d = Input(Unsigned(4))
+        value = Input(Unsigned(8))
+        q = Output()
+        def body(self):
+            self.q <<= Reg(self.d, reset_value_port=self.value)
+    with pytest.raises(SyntaxErrorException, match="The reset value doesn't fit"):
+        with Netlist().elaborate():
+            Top()
 
 @pytest.mark.parametrize("kind", ("reg", "latch_reg", "latch", "fsm"))
 def test_reset_value_without_reset(kind: str):
