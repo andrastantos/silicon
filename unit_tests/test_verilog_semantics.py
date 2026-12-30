@@ -956,7 +956,7 @@ def _(s): s.o <<= abs(s.a)
 
 # These keep the number of bits
 _DIGIT = Number(min_val=0, max_val=9)
-@case("increment", {"a": U(4)})
+@case("increment_unsigned", {"a": U(4)})
 def _(s): s.o <<= increment(s.a)
 @case("increment_signed", {"a": S(4)})
 def _(s): s.o <<= increment(s.a)
@@ -964,12 +964,56 @@ def _(s): s.o <<= increment(s.a)
 def _(s): s.o <<= increment(s.a)
 @case("increment_fractional", {"a": SF42})
 def _(s): s.o <<= increment(s.a)
-@case("decrement", {"a": U(4)})
+@case("decrement_unsigned", {"a": U(4)})
 def _(s): s.o <<= decrement(s.a)
 @case("decrement_signed", {"a": S(4)})
 def _(s): s.o <<= decrement(s.a)
 @case("decrement_digit", {"a": _DIGIT})
 def _(s): s.o <<= decrement(s.a)
+@case("increment_mixed_range", {"a": Number(min_val=-3, max_val=5)})
+def _(s): s.o <<= increment(s.a)
+@case("increment_logic", {"a": logic})
+def _(s): s.o <<= increment(s.a)
+@case("increment_one_signed_bit", {"a": S(1)})
+def _(s): s.o <<= increment(s.a)
+@case("increment_no_integer_bits", {"a": Number(length=3, signed=False, precision=3)})
+def _(s): s.o <<= increment(s.a)
+@case("decrement_fractional", {"a": F42})
+def _(s): s.o <<= decrement(s.a)
+# Operands that don't have a type until the body is finished
+@case("increment_expression", {"a": U(5)})
+def _(s): s.o <<= increment(s.a & 0x15)
+@case("increment_inverted", {"a": U(4)})
+def _(s): s.o <<= increment(~s.a)
+@case("increment_difference", {"a": U(3), "b": U(3)})
+def _(s): s.o <<= increment(s.a - s.b)
+@case("increment_slice", {"a": U(5)})
+def _(s): s.o <<= increment(s.a[2:0])
+@case("increment_select", {"a": U(2), "b": U(4), "x": logic})
+def _(s): s.o <<= increment(Select(s.x, s.a, s.b))
+# The carry must not show up in a wider expression
+@case("increment_in_sum", {"a": U(4), "b": U(6)})
+def _(s): s.o <<= increment(s.a) + s.b
+@case("increment_signed_in_sum", {"a": S(4), "b": S(5)})
+def _(s): s.o <<= increment(s.a) + s.b
+@case("increment_mixed_signs", {"a": U(4), "b": S(5)})
+def _(s): s.o <<= increment(s.a) + s.b
+@case("increment_compared", {"a": U(4), "b": U(6)})
+def _(s): s.o <<= increment(s.a) > s.b
+@case("increment_shifted", {"a": U(4)})
+def _(s): s.o <<= increment(s.a) >> 1
+@case("increment_signed_shifted", {"a": S(4)})
+def _(s): s.o <<= increment(s.a) >> 1
+@case("increment_inverted_result", {"a": U(4), "b": U(6)})
+def _(s): s.o <<= ~increment(s.a) | s.b
+@case("increment_nested", {"a": U(4), "b": S(4)})
+def _(s): s.o <<= concat(increment(increment(s.a)), decrement(decrement(s.b)))
+@case("increment_widened", {"a": U(3)}, outputs=("o", "p"))
+def _(s):
+    s.p <<= U(6)(increment(s.a))
+    s.o <<= S(6)(decrement(s.a))
+@case("increment_signed_widened", {"a": S(3)})
+def _(s): s.o <<= S(6)(increment(s.a))
 
 # Self-determined contexts: these were always fine
 @case("concat_not", {"a": U(4), "b": U(4)})

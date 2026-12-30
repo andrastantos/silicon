@@ -574,25 +574,3 @@ def profile(func):
         return wrapper
     return func
 
-def _cast_to_same_bits(value: 'Junction', operand: 'Junction') -> 'Junction':
-    from .number import Number
-    net_type = operand.get_net_type()
-    return cast(value, Number(length=net_type.get_num_bits(), signed=net_type.signed, precision=net_type.precision))
-
-def increment(wire: 'Junction') -> 'Junction':
-    """
-    Returns wire + 1, using the same number of bits as wire. The result is signed if wire is.
-
-    The result wraps around when it runs out of bits: from 15 to 0 for Unsigned(4), and from 7 to -8 for Signed(4).
-
-    NOTE: only the number of bits matters, not the range: 9 becomes 10 for Number(min_val=0, max_val=9), so the result is Unsigned(4).
-          The range of an expression is calculated by Silicon, so wrapping around at the end of that would be a surprise.
-    """
-    return _cast_to_same_bits(wire + 1, wire)
-
-def decrement(wire: 'Junction') -> 'Junction':
-    """
-    Returns wire - 1, using the same number of bits as wire. See 'increment' for the details.
-    """
-    return _cast_to_same_bits(wire - 1, wire)
-

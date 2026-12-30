@@ -1758,19 +1758,12 @@ _digit = Number(min_val=0, max_val=9)
     (decrement, Unsigned(8), lambda a: a | 1, Unsigned(8), {255: 254, 0: 0}),
 ), ids=str)
 def test_increment_decrement(function, input_type, expression, result_type, results):
-    class Change(Module):
-        a = Input()
-        y = Output()
-        def body(self):
-            self.y <<= function(self.a)
     sim_results = {}
     class top(Module):
         a = Input(input_type)
         y = Output()
         def body(self):
-            self.change = Change()
-            self.change.a <<= expression(self.a)
-            self.y <<= self.change.y
+            self.y <<= function(expression(self.a))
         def simulate(self):
             for value in results:
                 self.a <<= value
@@ -1781,6 +1774,34 @@ def test_increment_decrement(function, input_type, expression, result_type, resu
     assert inst.y.get_net_type() is result_type
     netlist.simulate(False)
     assert sim_results == results
+
+def test_increment_is_inline():
+    class top(Module):
+        clk = ClkPort()
+        y = Output(Unsigned(4))
+        def body(self):
+            count = Wire(Unsigned(4))
+            count <<= Reg(increment(count))
+            self.y <<= count
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert str(rtl).count("endmodule") == 1
+    assert "4'(count + 4'h1)" in str(rtl)
+
+def test_increment_needs_a_number():
+    class Pair(Struct):
+        first = logic
+        second = logic
+    class top(Module):
+        a = Input(Pair)
+        y = Output()
+        def body(self):
+            self.y <<= increment(self.a)
+    with pytest.raises(SyntaxErrorException, match="Only numbers can be used with 'increment', not Pair"):
+        with Netlist().elaborate():
+            top()
 
 def test_increment_needs_a_decision_at_the_end_of_the_range():
     """

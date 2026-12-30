@@ -576,6 +576,58 @@ class abs_gate(UnaryGate):
     def get_operation_str(self) -> str:
         return "ABS"
 
+class ChangeByOneGate(UnaryGate):
+    """
+    Common implementation of 'increment' and 'decrement'
+    """
+    operator = None
+    def generate_output_type(self) -> Optional['NumberMeta']:
+        from .number import Number, is_number
+        input_type = self.input_port_0.get_net_type()
+        if not is_number(input_type):
+            raise SyntaxErrorException(f"Only numbers can be used with '{type(self).__name__}', not {input_type.get_type_name()}")
+        return Number(length=input_type.length, signed=input_type.signed, precision=input_type.precision)
+    def sim_op(self, input: Port) -> Any:
+        input_bits = get_sim_bits(_sim_value(input))
+        if input_bits is None:
+            return None
+        one = 1 << self.output_port.precision
+        return self.output_port.get_net_type().bits_to_net_value(input_bits + one if self.operator == "+" else input_bits - one)
+    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
+        # Fractional numbers are not supported here: those use 'simulate'
+        input_type = self.input_port_0.get_net_type()
+        change = 1 if self.operator == "+" else -1
+        return {self.output_port: self.output_port.get_net_type().bits_to_sim_expression(
+            f"({value_of(self.input_port_0)} {self.operator} 1)", input_type.min_val + change, input_type.max_val + change
+        )}
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
+        assert back_end.language == "SystemVerilog"
+        input = self.input_port_0
+        bits, signed = self.output_port.length, self.output_port.signed
+        precedence = back_end.get_operator_precedence(self.operator, back_end.BINARY)
+        input_expression, _ = get_operand_expression(input, back_end, target_namespace, self.output_port.get_net_type(), precedence, bits, signed)
+        # Without integer bits, there's nothing to change
+        one = f"{bits}'{'sh' if signed else 'h'}{(1 << self.output_port.precision) & ((1 << bits) - 1):x}"
+        # The cast removes the carry. Without that, the result would have more bits as a part of a wider expression.
+        return f"{bits}'({input_expression} {self.operator} {one})", back_end.cast_precedence()
+
+class increment(ChangeByOneGate):
+    """
+    Returns its input + 1, using the same number of bits as the input. The result is signed if the input is.
+
+    The result wraps around when it runs out of bits: from 15 to 0 for Unsigned(4), and from 7 to -8 for Signed(4).
+
+    NOTE: only the number of bits matters, not the range: 9 becomes 10 for Number(min_val=0, max_val=9), so the result is Unsigned(4).
+          The range of an expression is calculated by Silicon, so wrapping around at the end of that would be a surprise.
+    """
+    operator = "+"
+
+class decrement(ChangeByOneGate):
+    """
+    Returns its input - 1, using the same number of bits as the input. See 'increment' for the details.
+    """
+    operator = "-"
+
 class bool_gate(UnaryGate):
     def construct(self):
         super().construct()

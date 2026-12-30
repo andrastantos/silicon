@@ -13,7 +13,7 @@ from .gates import *
 from .back_end import *
 from .adaptor import *
 from .primitives import *
-from .utils import get_common_net_type, explicit_adapt, cast, set_verbosity_level, VerbosityLevels, increment, decrement
+from .utils import get_common_net_type, explicit_adapt, cast, set_verbosity_level, VerbosityLevels
 from .simulator import Simulator, get_simulator
 from .fsm import FSM
 from .composite import Reverse, Interface, Struct, Array, GenericMember

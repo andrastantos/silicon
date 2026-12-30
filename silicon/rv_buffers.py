@@ -7,7 +7,7 @@ from .auto_input import ClkPort, RstPort, RstValPort
 from .primitives import Select, Reg, SelectOne
 from .exceptions import SyntaxErrorException
 from .number import Number, Unsigned, logic
-from .utils import increment, is_power_of_two
+from .utils import is_power_of_two
 from .memory import MemoryPortConfig, MemoryConfig, Memory
 from .fsm import FSM
 from .cdc import CdcCounter, CdcReg
