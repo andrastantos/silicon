@@ -40,3 +40,93 @@ You'll have to pay attention to the order, if you
  - load the content of a memory of `Struct`s from a file, or describe the layout of a register in a document.
 
 The order has nothing to do with values that are given by position: `Pixel(1, 2, 3)` sets `r`, `g` and `b`, in the order of their declaration. The order of the ports in the generated code is the order of the declaration as well.
+
+# The first choice of a Select is the one for 0
+
+`Select` looks like the `?:` operator, but its choices are in the opposite order. They are numbered from 0, and the selector is the number of the choice:
+
+```python
+class Choose(si.Module):
+    sel = si.Input(si.logic)
+    a = si.Input(si.Unsigned(4))
+    b = si.Input(si.Unsigned(4))
+    y = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.y <<= si.Select(self.sel, self.a, self.b)
+```
+
+This generates `assign y = sel ? b : a;`. The reason is that a `Select` can have more than two choices: `Select(sel, a, b, c, d)` works the same way with a 2-bit selector.
+
+# An unknown selector gives an unknown result
+
+If the selector is unknown, the output of a `Select` is unknown in simulation, even if all the choices have the same value. The `?:` operator in Verilog compares the choices in this case, and gives every bit that's the same in both. With `a=2`, `b=2` and an unknown `sel`, the module above has an unknown `y` in Silicon's simulator, while the generated code gives 2 in a Verilog simulator.
+
+The hardware is the same, but a simulation of the generated code can have a value where Silicon has none.
+
+# Results are as wide as they need to be
+
+In Verilog, the width of an operation depends on what its result is assigned to, and the bits that don't fit are lost. In Silicon, the type of a result only depends on the types of the operands, and it can hold every possible value:
+
+```python
+class Average(si.Module):
+    a = si.Input(si.Unsigned(4))
+    b = si.Input(si.Unsigned(4))
+    y = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.y <<= (self.a + self.b) >> 1
+```
+
+For `a=15` and `b=15`, the result is 15. In Verilog, `assign y = (a + b) >> 1;` gives 7, because the carry of the addition is lost.
+
+The other side of this is that nothing wraps around by itself. The output of a counter would need one more bit after every addition, so `self.y <<= si.Reg(self.y + 1)` is an error: the result doesn't fit. You have to say which bits you want to keep:
+
+```python
+class Counter(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    y = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.count = si.Wire(si.Unsigned(4))
+        self.count <<= si.Reg((self.count + 1)[3:0])
+        self.y <<= self.count
+```
+
+Subtraction is similar: the difference of two unsigned numbers can be negative, so its type is signed.
+
+# Signed and unsigned numbers can be mixed
+
+In Verilog, a single unsigned operand makes the whole operation unsigned. In Silicon, every operand keeps its value:
+
+```python
+class Compare(si.Module):
+    a = si.Input(si.Signed(4))
+    b = si.Input(si.Unsigned(4))
+    y = si.Output(si.logic)
+
+    def body(self):
+        self.y <<= self.a < self.b
+```
+
+For `a=-1` and `b=1`, `y` is 1. In Verilog, `assign y = a < b;` gives 0, because -1 is treated as 15. That's why the generated code has casts in it: `assign y = a < $signed({1'b0, b});`.
+
+# Registers find their clock and their reset by themselves
+
+`Reg` doesn't need to be told about its clock and its reset: it uses the ones of the module it's in. That means that you can't tell from the `Reg` alone whether it has a reset:
+
+```python
+class Store(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    d = si.Input(si.Unsigned(4))
+    q = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.q <<= si.Reg(self.d)
+```
+
+This generates `always_ff @(posedge clk) q <= rst ? 4'h0 : d;`. The reset is synchronous, and the register is set to 0, unless there's something else connected to its `reset_value_port`. Without the `rst` port, the same `Reg` has no reset.
+
+Adding a reset to a module therefore gives one to every `Reg` in it. If you don't want that for a register, for example in a wide datapath, connect its reset to a constant: `si.Reg(self.d, reset_port=0)`.
