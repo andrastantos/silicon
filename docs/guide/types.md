@@ -67,7 +67,7 @@ endmodule
 
 > Side-bar: There is one weird thing in here, which is the `+ 9'b0` part. While it is not absolutely necessary in this particular instance, Verilog has some really crazy automatic type-conversion rules that can result in an unexpected truncation of the results. This 'trick' forces the Verilog compiler to create 9-bit results.
 
-Numbers are a much richer subject than just `logic`, `Signed` and `Unsigned`, but we'll come back to them later. There are types for [enums](enums.md) as well, and even for groups of nets. For now, let's move on.
+Numbers are a much richer subject than just `logic`, `Signed` and `Unsigned`, but we'll come back to them in the [next chapter](numbers.md). There are types for [enums](enums.md) as well, and even for groups of nets. For now, let's move on.
 
 # Type determination and propagation
 
