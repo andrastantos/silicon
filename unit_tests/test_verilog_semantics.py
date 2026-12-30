@@ -923,6 +923,24 @@ def _(s): s.o <<= concat(~s.a, s.b)
 @case("not_same_width", {"a": U(8), "b": U(8)})
 def _(s): s.o <<= ~s.a & s.b
 
+class UnsignedPassThrough(Module):
+    i = Input(U(8))
+    o = Output(U(8))
+    def body(self):
+        self.o <<= self.i
+
+@case("narrow_unsigned_port", {"a": S(4)})
+def _(s):
+    # Icarus 12 extends this one with the sign
+    s.sub = UnsignedPassThrough()
+    s.sub.i <<= U(8)(U(3)(s.a))
+    s.o <<= s.sub.o
+@case("narrow_unsigned_port_invert", {"a": U(4)})
+def _(s):
+    s.sub = UnsignedPassThrough()
+    s.sub.i <<= U(8)(~s.a)
+    s.o <<= s.sub.o
+
 
 def make_dut(name: str, inputs: Dict[str, type], outputs: Sequence[str], body: Callable) -> type:
     attrs = {k: Input(t) for k, t in inputs.items()}
@@ -2529,6 +2547,34 @@ def test_enum_assignments(name: str, is_member: bool, support_enum: bool):
     verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir, support_enum)
     assert silicon_results[4:] == verilog_results[4:]
     assert len(set(row["o"] for row in silicon_results[4:])) >= 4
+
+
+class ColorPassThrough(Module):
+    i = Input(EnumNet(Color))
+    o = Output(EnumNet(Color))
+    def body(self):
+        self.o <<= self.i
+
+@requires_iverilog
+@pytest.mark.parametrize("support_enum", (False, True))
+def test_enum_port_connection(support_enum: bool):
+    """
+    An expression that's narrower than the port gets padded, but not if it's an enum: that would turn it into a number
+    """
+    inputs = {"a": logic, "b": logic}
+    def body(s):
+        s.sub = ColorPassThrough()
+        s.sub.i <<= EnumNet(Color)(s.a ^ s.b)
+        s.o <<= U(2)(s.sub.o)
+
+    name = f"enum_port_connection_{support_enum}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vectors = [{"a": a, "b": b} for a in (0, 1) for b in (0, 1)]
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir, support_enum)
+    assert silicon_results == verilog_results == [{"o": 0}, {"o": 1}, {"o": 1}, {"o": 0}]
 
 
 @requires_iverilog

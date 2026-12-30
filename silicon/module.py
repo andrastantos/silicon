@@ -67,17 +67,19 @@ def get_connection_expression(port: Port, back_end: 'BackEnd', target_namespace:
     Returns the expression that 'port', an input of an instance in 'target_namespace', is connected to.
     """
     from .number import is_number, has_exact_width
+    from .sil_enum import is_enum
     assert back_end.language == "SystemVerilog"
 
     expression, precedence = port.get_rhs_expression(back_end, target_namespace)
     # A narrower signed expression should get sign-extended to the width of the port, but Icarus Verilog fills it up with zeros. It only does
-    # the right thing for names.
+    # the right thing for names. Version 12 also sign-extends some of the unsigned ones, such as "$unsigned(3'($signed(a)))".
+    # Enums have a cast, if they are enums in the generated code as well: nothing can be added to that.
     if (
-        port.is_specialized() and is_number(port.get_net_type()) and port.signed and
+        port.is_specialized() and is_number(port.get_net_type()) and not (back_end.support_enum and is_enum(port.get_net_type())) and
         not expression.isidentifier() and not has_exact_width(port, back_end, target_namespace)
     ):
         expression, _ = back_end.wrap_expression(expression, precedence, back_end.get_operator_precedence("+", False))
-        expression = f"{expression} + {port.get_num_bits()}'sb0"
+        expression = f"{expression} + {port.get_num_bits()}'{'s' if port.signed else ''}b0"
     return expression
 
 
