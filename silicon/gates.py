@@ -120,15 +120,16 @@ def size_inverted_operand(gate: 'Gate', operand: str, precedence: int, back_end:
     Makes sure that the operand of an inversion has the width of the output of the gate.
 
     '~a' has as many bits as 'a'. If that's a 4-bit net adapted to 8 bits, the upper bits are only inverted if the context happens
-    to be (at least) 8 bits wide. If it's the 2-bit result of 'x >> 2', there are extra 1s above it. Neither matters for signed
-    values: inverting a sign-extended value is the same as sign-extending the inverted one.
+    to be (at least) 8 bits wide. If it's the 2-bit result of 'x >> 2', there are extra 1s above it. The same happens if the operands
+    are wider than the output, such as for 'nand_gate(a, 7)', or if they get a sign bit. Neither matters for signed values: inverting a
+    sign-extended value is the same as sign-extending the inverted one.
     """
     from .number import has_exact_width
     output_port = gate.output_port
     inputs = tuple(gate.get_inputs().values())
     if output_port.signed:
         return operand, precedence
-    if max(input.length for input in inputs) == output_port.length and all(has_exact_width(input, back_end, target_namespace) for input in inputs):
+    if gate.get_widest_operand_bits(back_end) == output_port.length and all(has_exact_width(input, back_end, target_namespace) for input in inputs):
         return operand, precedence
     return f"{output_port.length}'({operand})", back_end.cast_precedence()
 

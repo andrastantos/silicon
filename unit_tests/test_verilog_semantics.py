@@ -786,6 +786,20 @@ def _(s): s.o <<= nor_gate(s.a, s.b)
 @case("nor_fract", {"a": SF42, "b": SF42})
 def _(s): s.o <<= nor_gate(s.a, s.b)
 
+# The result has the width of 'a & b', which can be narrower than the inputs. The bits above it must not be inverted
+@case("nand_constant", {"a": U(8), "b": U(3)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= nand_gate(s.a, 7)
+    s.p <<= U(8)(nand_gate(s.a, 7))
+    s.q <<= nand_gate(s.a, 7) + s.a
+    s.r <<= nand_gate(s.a, 7) + nand_gate(s.a, s.b)
+@case("nand_unsigned_result", {"a": S(4), "b": U(4), "c": S(8)}, ("o", "p", "q", "r"))
+def _(s):
+    s.o <<= U(8)(nand_gate(s.a, s.b))
+    s.p <<= nand_gate(s.a, s.b) + s.a
+    s.q <<= nand_gate(s.a, s.b) + s.b
+    s.r <<= nand_gate(s.c, s.b, 3) + s.c
+
 # Mixed signs, with the unsigned operand being at least as long as the signed one: the result needs an extra bit
 @case("mixed_long_unsigned_or", {"a": S(4), "b": U(8)})
 def _(s): s.o <<= s.a | s.b

@@ -1272,6 +1272,65 @@ def test_sim_invert():
     netlist.simulate(os.devnull)
     assert len(checked) == len(net_types)
 
+def test_inverting_gates_match_operators():
+    """
+    'nand_gate(a, b)' is the same as '~(a & b)' and 'nor_gate(a, b)' the same as '~(a | b)': both the type and the value
+    """
+    from math import prod
+    from silicon.gates import and_gate, or_gate
+    types = (
+        Unsigned(1), Unsigned(3), Unsigned(4), Signed(3), Signed(4), Number(min_val=2, max_val=5), Number(min_val=7, max_val=7),
+        Number(min_val=-5, max_val=2), Number(min_val=-5, max_val=-5), Number(min_val=-3, max_val=-1)
+    )
+    combinations = tuple(itertools.product(types, repeat=2)) + ((Unsigned(4), Signed(3), Unsigned(3)), (Unsigned(4), Unsigned(1), Unsigned(3)))
+
+    class Top(Module):
+        def body(self):
+            self.ins = [[Wire(t) for t in types] for types in combinations]
+            self.gates = [[Wire(), Wire()] for _ in combinations]
+            self.operators = [[Wire(), Wire()] for _ in combinations]
+            for ins, (nand_out, nor_out), (not_and_out, not_or_out) in zip(self.ins, self.gates, self.operators):
+                nand_out <<= nand_gate(*ins)
+                nor_out <<= nor_gate(*ins)
+                not_and_out <<= ~and_gate(*ins)
+                not_or_out <<= ~or_gate(*ins)
+
+        def simulate(self):
+            for types, ins, gates, operators in zip(combinations, self.ins, self.gates, self.operators):
+                for gate, operator in zip(gates, operators):
+                    assert gate.get_net_type() is operator.get_net_type(), f"{types}"
+                for values in itertools.product(*(range(t.min_val, t.max_val + 1) for t in types)):
+                    for wire, value in zip(ins, values):
+                        wire <<= value
+                    yield 1
+                    assert [gate.sim_value for gate in gates] == [operator.sim_value for operator in operators], f"{types} {values}"
+                    checked.append(values)
+
+    checked = []
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(False)
+    assert len(checked) == sum(prod(t.max_val - t.min_val + 1 for t in types) for types in combinations)
+
+def test_nand_with_constant():
+    class top(Module):
+        a = Input(Unsigned(8))
+        o = Output()
+        def body(self):
+            self.o <<= nand_gate(self.a, 7)
+        def simulate(self):
+            for value, expected in ((0, 7), (5, 2), (255, 0)):
+                self.a <<= value
+                yield 1
+                results.append((self.o.sim_value, expected))
+
+    results = []
+    with Netlist().elaborate() as netlist:
+        dut = top()
+    assert (dut.o.get_net_type().min_val, dut.o.get_net_type().max_val) == (0, 7)
+    netlist.simulate(False)
+    assert len(results) == 3 and all(value == expected for value, expected in results)
+
 def test_bitwise_gates_with_unknown_inputs():
     """
     ORs and ANDs with some inputs being X. The result must never be known if it depends on the X input. For ORs, it must

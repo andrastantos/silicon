@@ -1435,32 +1435,8 @@ class Number(NetTypeFactory):
                     return Number(length=precision, signed=False, precision=precision)
                 return Number(min_val=sim_range[0] >> precision, max_val=sim_range[1] >> precision, precision=precision)
             elif operation in ("NOR", "NAND"):
-                # The inversion depends on the number of bits, so the result has as many as the inputs have
-                all_signed = True
-                all_unsigned = True
-                final_signed = False
-                max_len = 0
-                max_unsigned_len = 0
-                precision = net_types[0].precision
-                for net_type in net_types:
-                    if net_type is None:
-                        continue
-                    max_len = max(max_len, net_type.length)
-                    if net_type.signed:
-                        all_unsigned = False
-                        final_signed = True
-                    else:
-                        all_signed = False
-                        max_unsigned_len = max(max_unsigned_len, net_type.length)
-                    if net_type.precision != precision:
-                        raise SyntaxErrorException("Can't determine union type unless all constituents have the same precision")
-                assert not all_signed or not all_unsigned
-                if not all_signed and not all_unsigned:
-                    # The result is signed, so the unsigned inputs need an extra bit for the sign
-                    max_len = max(max_len, max_unsigned_len + 1)
-                ret_val = Number(length=max_len, signed=final_signed, precision=precision)
-                #print(f"------ returning {ret_val} for inputs: " + ",".join(str(net_type) for net_type in net_types))
-                return ret_val
+                # These are always the same as '~(a | b)' and '~(a & b)'
+                return cls.result_type((cls.result_type(net_types, "OR" if operation == "NOR" else "AND"), ), "NOT")
             elif operation == "SUM":
                 precision = max(n.precision for n in net_types)
                 max_sim_val = 0
