@@ -19,7 +19,8 @@ from weakref import WeakValueDictionary
 
 class SharedEnumMeta(EnumMeta):
     """
-    The meta-class of 'Enum'. Returns the existing class instead of a new one, if the same class statement is executed again.
+    The meta-class of 'Enum'. Returns the existing class instead of a new one, if the same class statement is executed again. It also makes
+    these classes read-only.
     """
     _shared_enums: 'WeakValueDictionary[Tuple, EnumMeta]' = WeakValueDictionary()
     # These are in the namespace of every enum, depending on the version of Python
@@ -30,6 +31,7 @@ class SharedEnumMeta(EnumMeta):
     def __new__(meta_class, name, bases, namespace, **kwargs):
         names = set(namespace)
         new_enum = super().__new__(meta_class, name, bases, namespace, **kwargs)
+        type.__setattr__(new_enum, "_is_read_only", True) # Python itself has to set attributes until this point
         if "<locals>" not in new_enum.__qualname__:
             return new_enum # Not in a function, or created by calling 'Enum': we don't know where that was
         if len(kwargs) > 0 or not names <= meta_class._standard_names.union(new_enum.__members__):
@@ -40,22 +42,49 @@ class SharedEnumMeta(EnumMeta):
         except TypeError:
             return new_enum # A value that can't be hashed
 
+    def check_if_writable(cls, name: str) -> None:
+        # The attribute is inherited, but a derived class is not finished yet if it doesn't have its own
+        if "_is_read_only" in vars(cls):
+            # The same exception as for the members of Python's enums
+            raise AttributeError(f"Can't change '{name}' of enum {cls.__qualname__}: enums are read-only. Define all attributes inside the class statement")
+
+    def __setattr__(cls, name: str, value: Any) -> None:
+        cls.check_if_writable(name)
+        super().__setattr__(name, value)
+
+    def __delattr__(cls, name: str) -> None:
+        cls.check_if_writable(name)
+        super().__delattr__(name)
+
 class Enum(PyEnum, metaclass=SharedEnumMeta):
     """
-    The same as Python's own 'Enum', except for enums that are defined inside a function, such as 'body':
+    Python's own 'Enum', with two differences:
+
+    1. It's read-only: neither the enum nor its members can be changed after the class statement. The body of a module is executed a lot
+       later than the module is created, so it would see changes that were made in the meantime.
+
+    2. Enums that are defined inside a function, such as 'body', are shared:
 
         def body(self):
             class States(Enum):
                 idle = 0
                 busy = 1
 
-    Python creates a new class every time this is executed, so each instance of the module would have its own type. These instances couldn't
-    share a module in the generated code. With this class, there's only a single 'States', as long as the names and the values are the same.
+       Python creates a new class every time this is executed, so each instance of the module would have its own type. These instances
+       couldn't share a module in the generated code. With this class, there's only a single 'States', as long as the names and the values
+       are the same.
 
-    Enums with methods or other attributes are not shared, because these could depend on the variables of the function.
+       Enums with methods or other attributes are not shared, because these could depend on the variables of the function.
 
     Use this one instead of Python's whenever possible. The other one works as well, but it can make the generated code a lot longer.
     """
+    def __setattr__(self, name: str, value: Any) -> None:
+        type(self).check_if_writable(name)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        type(self).check_if_writable(name)
+        super().__delattr__(name)
 
 def is_enum(thing: Any) -> bool:
     try:

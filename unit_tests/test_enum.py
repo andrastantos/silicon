@@ -373,6 +373,70 @@ def test_enum_with_attributes_is_not_shared():
     assert [str(create_with_special_method(text).idle) for text in ("a", "b")] == ["a", "b"]
     assert [create_with_property(offset).idle.next_value for offset in (1, 2)] == [1, 2]
 
+class _GlobalStates(Enum):
+    idle = 0
+    busy = 1
+
+@pytest.mark.parametrize("kind", ["local", "with_attributes", "global", "called", "derived"])
+def test_enum_is_read_only(kind):
+    """
+    The body of a module is executed later than the module is created, so it would see all the changes that were made in the meantime
+    """
+    def create_local():
+        class States(Enum):
+            idle = 0
+            busy = 1
+        return States
+
+    def create_with_attributes():
+        class States(Enum):
+            idle = 0
+            busy = 1
+            def __init__(self, value):
+                self.next_value = value + 1
+            @property
+            def label(self):
+                return f"{self.name}{self.next_value}"
+        return States
+
+    def create_derived():
+        class Base(Enum):
+            def get_name(self):
+                return self.name
+        @final
+        class States(Base):
+            idle = 0
+            busy = 1
+        assert States.idle.get_name() == "idle"
+        return States
+
+    create = {
+        "local": create_local,
+        "with_attributes": create_with_attributes,
+        "global": lambda: _GlobalStates,
+        "called": lambda: Enum("States", "idle busy", start=0),
+        "derived": create_derived,
+    }[kind]
+    for _ in range(2):
+        states = create()
+        for target, name in ((states, "note"), (states.idle, "note"), (states, "__doc__"), (states.idle, "_value_")):
+            with pytest.raises(AttributeError, match=f"Can't change '{name}'"):
+                setattr(target, name, "a")
+            with pytest.raises(AttributeError, match=f"Can't change '{name}'"):
+                delattr(target, name)
+        with pytest.raises(AttributeError):
+            states.busy = 5
+        assert not hasattr(states, "note") and not hasattr(states.idle, "note")
+        assert [(state.name, state.value) for state in states] == [("idle", 0), ("busy", 1)]
+    if kind == "with_attributes":
+        assert states.busy.label == "busy2"
+
+def test_enum_copies():
+    import copy
+    import pickle
+    assert copy.deepcopy(_GlobalStates.busy) is _GlobalStates.busy
+    assert pickle.loads(pickle.dumps(_GlobalStates.busy)) is _GlobalStates.busy
+
 def test_exported_enum():
     import silicon
     from silicon.sil_enum import Enum as SiliconEnum

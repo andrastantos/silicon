@@ -182,11 +182,13 @@ All values must be integers.
 
 **Use Silicon's `Enum` whenever possible, not the one from Python's `enum` module.** If you use `from silicon import *`, you already have the right one, as long as there's no `from enum import Enum` after it.
 
-They only differ for enums that are defined inside a function, such as `body` in the example above. Python creates a new class every time it gets to a `class` statement. With its own `Enum`, every instance of `Blinker` has a different type for its state. Because of that, the instances can't share a module in the generated code: you get `Blinker`, `Blinker_2`, `Blinker_3` and so on, each with its own copy of the enum. That's correct, but the generated code can get a lot longer.
+There are two differences. The first one is about enums that are defined inside a function, such as `body` in the example above. Python creates a new class every time it gets to a `class` statement. With its own `Enum`, every instance of `Blinker` has a different type for its state. Because of that, the instances can't share a module in the generated code: you get `Blinker`, `Blinker_2`, `Blinker_3` and so on, each with its own copy of the enum. That's correct, but the generated code can get a lot longer.
 
 Silicon's `Enum` returns the existing class instead, if the same `class` statement is executed again with the same names and values. All the instances have the same type then, and there's a single `Blinker` module.
 
 This doesn't work for enums that also have methods or other attributes. These could depend on the variables of the function, so every instance gets its own. If you need such an enum, or one that's derived from Python's `Enum`, define it outside of `body`.
+
+The second difference is that Silicon's `Enum` is read-only: you can't add or change attributes after the `class` statement, neither on the enum nor on its values. The body of a module is executed a lot later than the module is created, so it would see all the changes that were made in the meantime. Methods and other attributes are fine, as long as they are inside the `class` statement.
 
 # Type determination and propagation
 
