@@ -15,8 +15,7 @@ class Alu(si.Module):
         full_add <<= self.in_a + self.in_b + self.in_c
         self.out_r <<= si.Select(
             self.operation,
-            #full_add[full_add.get_num_bits()-2:0],
-            full_add["boo":0],
+            full_add[full_add.get_num_bits()-2:0],
             self.in_a & self.in_b,
             self.in_a | self.in_b,
             self.in_a ^ self.in_b

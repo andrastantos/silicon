@@ -1,0 +1,20 @@
+# The Silicon user guide
+
+This guide is for people who want to use Silicon to describe hardware. It assumes that you know the basics of Python and Verilog. Whatever goes beyond that gets explained along the way.
+
+The chapters build on each other, so if you're new here, start at the top:
+
+1. [Welcome to Silicon](introduction.md): what Silicon is, and how to describe, generate and simulate a simple module
+2. [Ports, wires and nets](nets.md): how modules are connected
+3. [Types](types.md): what the connections carry, and how Silicon figures it out for you
+4. [Enums](enums.md): how to give names to values
+
+You can read this one at any time:
+
+- [Gotchas](gotchas.md): things that work differently from what you might expect, especially if you come from Verilog
+
+In all the examples, Silicon is imported as `si`:
+
+```python
+import silicon as si
+```

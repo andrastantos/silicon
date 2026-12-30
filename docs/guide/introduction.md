@@ -6,12 +6,12 @@ You can think of Silicon as a new RTL language, one that is based on Python.
 You can think of Silicon as a Python-based RTL generator.
 You can also think of Silicon as library of tools to describe data-flow graphs, one application of which is to generate RTL.
 
-If this sounds intriguing, let me wet your appetite with a list of features.
+If this sounds intriguing, let me whet your appetite with a list of features.
 
 1. Silicon contains a full event-driven simulation engine, that can generate VCD files. No need to use expensive, license-only simulators to see how your design is behaving
 2. Silicon isolates synthesis from simulation. This makes it clear what language features are available in what context
 3. Silicon interfaces with synthesis tools by generating SystemVerilog RTL. It attempts to create as human-readable RTL as possible. This should help in co-design, because, let's face it: even if you whole-heartedly embrace Silicon, much of your design work-flow will depend on 3rd party RTL pieces written in Verilog, VHDL or some other language.
-4. The design of Silicon allows for library development of higher and higher abstractions without braking the workflow or requiring obnoxious syntax for the use of library modules.
+4. The design of Silicon allows for library development of higher and higher abstractions without breaking the workflow or requiring obnoxious syntax for the use of library modules.
 
 Let's list the most important design principles of Silicon as well.
 
@@ -136,9 +136,9 @@ Let's unpack this!
 
 First of all, notice that for simulation purposes, we use a different method (`simulate`) instead of `body` that we've used for synthesis. This clearly separates the two contexts and what can and cannot be done in each. If a module has both of these methods, the content of both `body` and `simulate` will be used for simulations, and the content of `body` alone will be used for synthesis. In most modules you create, you will have only `body`-s for modules intended to end up in the RTL and both `body` and `simulate` for test-benches.
 
-Another important feature to notice is the `yield 10` statement. This advances the simulation time by 10 ticks (ns by default). All statements between yields occur at the same simulated time. This should look very familiar from other RTL languages. Verliog uses the @ construct in the same way: the values of nets only update when simulation time advances, not when the assignment is made. It is also the time, when sensitivity lists are evaluated and and their associated actions are taken. In other words, no yield -> nothing happens.
+Another important feature to notice is the `yield 10` statement. This advances the simulation time by 10 ticks (ns by default). All statements between yields occur at the same simulated time. This should look very familiar from other RTL languages. Verilog uses the # construct in the same way: the values of nets only update when simulation time advances, not when the assignment is made. It is also the time, when sensitivity lists are evaluated and and their associated actions are taken. In other words, no yield -> nothing happens.
 
-This is one of the major differences between synthesis and simulation or between the code inside `body` and `simulate`: `body` only describes the netlist. It creates a static data-flow graph, it never *ever* talks about the passage of time. In contrast, `simulate` *must* advance time, otherwise nothing happens. Simulation is only useful in the context of time. Introducing time breezes life - if you wish - into the static data-flow graph described in `body`.
+This is one of the major differences between synthesis and simulation or between the code inside `body` and `simulate`: `body` only describes the netlist. It creates a static data-flow graph, it never *ever* talks about the passage of time. In contrast, `simulate` *must* advance time, otherwise nothing happens. Simulation is only useful in the context of time. Introducing time breathes life - if you wish - into the static data-flow graph described in `body`.
 
 You can see how many of Pythons control-flow constructs are used in `simulate`. We created a `for` loop, we've used `assert`s. These of course make perfect sense in a simulation environment: control flow is inherently a time-dependent concept.
 
@@ -163,7 +163,7 @@ Both of these save the waveform of the simulation into a VCD file. If you don't 
 
 We get the following output:
 
-```
+```text
 Testing case 0 with expected sum 0
         Returned self.out_r:0 self.out_c:0
 Testing case 1 with expected sum 1
@@ -226,7 +226,7 @@ class FullAdder(si.Module):
 
 We can run another synthesis to see that it's true:
 
-```
+```verilog
 ////////////////////////////////////////////////////////////////////////////////
 // FullAdder
 ////////////////////////////////////////////////////////////////////////////////
@@ -246,17 +246,18 @@ endmodule
 
 The final piece in the puzzle is that in Silicon (most) function-calls - or rather, things that look like function calls - are actually module instantiations. So the construct:
 
-```
+<!-- not run -->
+```python
 si.xor_gate(self.in_a, self.in_b)
 ```
 
-really means 'instantiate an `xor_gate` module, bind it's first input to `self.in_a`, bind it's second input to `self.in_b` and return it's output (port object)'.
+really means 'instantiate an `xor_gate` module, bind its first input to `self.in_a`, bind its second input to `self.in_b` and return its output (port object)'.
 
 It follows that the outer `xor_gate` in the same line then binds its first input to the output of the inner `xor_gate`, the second input to `self.in_c` and returns its output port object.
 
 Finally, the `<<=` operator really just takes what's on the right-hand side (which at this point is the output port object of the outer `xor_gate`) and binds it to what is on its left-hand side (in this case `self.out_r`).
 
-In other words, these two lines of code within the `body` of `FullAdder` actually instantiated eight sub-modules and hooked their inputs and outputs together. No evaluation, no mention of time. Just a plain data-flow graph description of the computation to be performed *at a later time*, during simulation. Or to be walked for RTL generation as the case may be.
+In other words, these two lines of code within the `body` of `FullAdder` actually instantiated seven sub-modules and hooked their inputs and outputs together. No evaluation, no mention of time. Just a plain data-flow graph description of the computation to be performed *at a later time*, during simulation. Or to be walked for RTL generation as the case may be.
 
 # Explicit instantiation
 
@@ -297,7 +298,7 @@ class FullAdder(si.Module):
         self.out_c <<= or1.output_port
 ```
 
-This looks very painful and unnecessary. In this case, it is. For more complex modules however, this style is more descriptive then the ones introduced above. Just to prove that this is the same as before, the generated RTL still looks the same:
+This looks very painful and unnecessary. In this case, it is. For more complex modules however, this style is more descriptive than the ones introduced above. Just to prove that this is the same as before, the generated RTL still looks the same:
 
 ```verilog
 ////////////////////////////////////////////////////////////////////////////////
@@ -329,5 +330,5 @@ Apart from that, if you take away anything from this article, it should be this:
 
 2. In both Verilog and VHDL module instantiation and inference are very different processes with very different syntax. In Silicon there is just one thing: instantiation.
 
-The end-result of this is that the language is highly expendable and modular. It allows the development of higher abstractions and the creation of module libraries that integrate seamlessly with existing modules.
+The end-result of this is that the language is highly extensible and modular. It allows the development of higher abstractions and the creation of module libraries that integrate seamlessly with existing modules.
 

@@ -1,0 +1,192 @@
+#!/usr/bin/python3
+"""
+Runs the examples in the user guide, so that they can't get out of date.
+
+Every code block needs a language, which decides what's checked:
+
+- python: The blocks of a document are executed in order, as if they were a single script, with 'import silicon as si' at the top. Every
+  module that's defined in them has to elaborate, unless it has inputs without a type or needs parameters.
+- verilog: Code that Silicon generates. It has to be a part of the generated code of the last module that was defined above it. White
+  space doesn't matter.
+- text: Something that was printed by the Python code above it.
+- systemverilog: Code that Silicon has nothing to do with. It's not checked.
+
+A comment in the line above a Python block, which isn't visible in the formatted document, changes what happens:
+
+- <!-- not run --> is for fragments that can't be executed on their own.
+- <!-- error: message --> is for examples that have to fail with this message, either when they are executed or during elaboration.
+"""
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).parent / ".."))
+
+import ast
+import contextlib
+import inspect
+import io
+import re
+import runpy
+from typing import NamedTuple, Optional, Sequence
+
+import pytest
+
+import silicon as si
+
+ROOT_DIR = Path(__file__).parent.absolute() / ".."
+GUIDE_DIR = ROOT_DIR / "docs" / "guide"
+EXAMPLES_DIR = ROOT_DIR / "examples" / "introduction"
+
+class CodeBlock(NamedTuple):
+    language: str
+    marker: Optional[str] # The content of the comment above the block
+    line: int # The line number of the first line of the code
+    code: str
+
+def get_code_blocks(text: str) -> Sequence[CodeBlock]:
+    blocks = []
+    lines = text.split("\n")
+    start = None
+    for idx, line in enumerate(lines):
+        if not line.startswith("```"):
+            continue
+        if start is None:
+            start = idx
+            continue
+        marker = re.fullmatch(r"<!-- (.*) -->", lines[start - 1].strip()) if start > 0 else None
+        blocks.append(CodeBlock(lines[start][3:].strip(), marker[1] if marker else None, start + 2, "\n".join(lines[start + 1:idx])))
+        start = None
+    assert start is None, f"The code block in line {start + 1} has no end"
+    return blocks
+
+def generate_rtl(module_class: type) -> str:
+    with si.Netlist().elaborate() as netlist:
+        module_class()
+    rtl = si.StrStream()
+    netlist.generate(si.SystemVerilog(rtl))
+    return str(rtl)
+
+def needs_parameters(module_class: type) -> bool:
+    if not issubclass(module_class, si.GenericModule):
+        return False
+    parameters = tuple(inspect.signature(module_class.construct).parameters.values())[1:]
+    return any(parameter.default is parameter.empty and parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD) for parameter in parameters)
+
+def is_part_of(part: str, whole: str) -> bool:
+    """
+    Returns True if the lines of 'part' follow each other in 'whole'. Empty lines and the white space around lines don't matter.
+    """
+    part_lines, whole_lines = ([line.strip() for line in text.split("\n") if line.strip() != ""] for text in (part, whole))
+    assert len(part_lines) > 0
+    return any(whole_lines[idx:idx + len(part_lines)] == part_lines for idx in range(len(whole_lines)))
+
+def check_document(text: str, name: str) -> int:
+    """
+    Checks all the code blocks of a document. Returns the number of blocks that were checked.
+    """
+    namespace = {"__name__": "__main__", "si": si}
+    rtl = None
+    output = ""
+    checked_cnt = 0
+    for block in get_code_blocks(text):
+        location = f"{name}:{block.line}"
+        if block.language == "python":
+            if block.marker == "not run":
+                continue
+            stream = io.StringIO()
+            expected_error = block.marker[len("error: "):] if block.marker is not None and block.marker.startswith("error: ") else None
+            assert block.marker is None or expected_error is not None, f"{location}: unknown marker '{block.marker}'"
+            error = None
+            try:
+                with contextlib.redirect_stdout(stream):
+                    # With the empty lines, the line numbers in error messages are the ones of the document
+                    exec(compile("\n" * (block.line - 1) + block.code, str(GUIDE_DIR / name), "exec"), namespace)
+                output += stream.getvalue()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    for statement in ast.parse(block.code).body:
+                        module_class = namespace[statement.name] if isinstance(statement, ast.ClassDef) else None
+                        if module_class is None or not issubclass(module_class, si.Module) or needs_parameters(module_class):
+                            continue
+                        try:
+                            rtl = generate_rtl(module_class)
+                        except si.SyntaxErrorException as exception:
+                            if "Top level module must have all its inputs specialized" not in " ".join(str(exception).split()):
+                                raise
+            except Exception as exception:
+                if expected_error is None:
+                    raise
+                error = " ".join(str(exception).split())
+            if expected_error is not None:
+                assert error is not None, f"{location}: this should be an error"
+                assert expected_error in error, f"{location}: this has a different error: {error}"
+        elif block.language == "verilog":
+            assert rtl is not None, f"{location}: there's no module above this code"
+            assert is_part_of(block.code, rtl), f"{location}: this is not what's generated:\n{rtl}"
+        elif block.language == "text":
+            assert is_part_of(block.code, output), f"{location}: this is not what's printed:\n{output}"
+        elif block.language == "systemverilog":
+            continue
+        else:
+            assert False, f"{location}: unknown language '{block.language}'"
+        checked_cnt += 1
+    return checked_cnt
+
+@pytest.mark.parametrize("name", sorted(path.name for path in GUIDE_DIR.glob("*.md")))
+def test_guide(name: str, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path) # Some examples write files
+    check_document((GUIDE_DIR / name).read_text(), name)
+
+def test_guide_links():
+    """
+    Links to other files have to work, and every chapter has to be in the table of contents
+    """
+    linked = {}
+    for path in GUIDE_DIR.glob("*.md"):
+        linked[path.name] = {link.split("#")[0] for link in re.findall(r"\]\(([^)\s]+)\)", path.read_text()) if "://" not in link}
+        for link in linked[path.name] - {""}:
+            assert (path.parent / link).exists(), f"{path.name} has a link to {link}, which doesn't exist"
+    assert set(linked) - {"README.md"} <= linked["README.md"]
+
+@pytest.mark.parametrize("name", sorted(path.name for path in EXAMPLES_DIR.glob("*.py")))
+def test_introduction_examples(name: str, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    runpy.run_path(str(EXAMPLES_DIR / name), run_name="__main__")
+
+EXAMPLE = """
+```python
+class Gate(si.Module):
+    a = si.Input(si.logic)
+    b = si.Input(si.logic)
+    y = si.Output(si.logic)
+    def body(self):
+        self.y <<= self.a & self.b
+print("one")
+print("two")
+```
+"""
+
+@pytest.mark.parametrize("text, message", (
+    ("```verilog\nassign y = a & b;\n```", None),
+    # The last module counts, even if there was an earlier one with the same name
+    ("```python\nclass Other(si.Module):\n    pass\nclass Gate(Gate):\n    pass\n```\n```verilog\nassign y = a & b;\n```", None),
+    ("```verilog\nassign y = a | b;\n```", "test.md:13: this is not what's generated"),
+    ("```text\none\ntwo\n```", None),
+    ("```text\ntwo\none\n```", "test.md:13: this is not what's printed"),
+    ("```\none\n```", "test.md:13: unknown language ''"),
+    ("```python\nraise ValueError('wrong')\n```", "wrong"),
+    ("<!-- error: wrong -->\n```python\nraise ValueError('this is wrong')\n```", None),
+    ("<!-- error: wrong -->\n```python\nraise ValueError('something else')\n```", "test.md:14: this has a different error: something else"),
+    ("<!-- error: wrong -->\n```python\npass\n```", "test.md:14: this should be an error"),
+    ("<!-- not run -->\n```python\nGate(???)\n```", None),
+    ("<!-- nut run -->\n```python\npass\n```", "test.md:14: unknown marker 'nut run'"),
+    ("```python\nclass Wrong(Gate):\n    def body(self):\n        self.y <<= self.a + self.b\n```", "Can't generate adaptor"),
+), ids=str)
+def test_check_document(text: str, message: Optional[str]):
+    """
+    Makes sure that mistakes in the documents are found
+    """
+    if message is None:
+        check_document(EXAMPLE + text, "test.md")
+        return
+    with pytest.raises((Exception, AssertionError)) as error:
+        check_document(EXAMPLE + text, "test.md")
+    assert message in " ".join(str(error.value).split())

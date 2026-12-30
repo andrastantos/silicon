@@ -20,7 +20,13 @@ class Convert(si.Module):
         self.bits <<= si.explicit_adapt(self.pixel, si.Unsigned(12))
 ```
 
-This generates `assign bits = {pixel_b, pixel_g, pixel_r};`. For `r=1`, `g=2` and `b=3`, these are the results:
+This generates the following code:
+
+```verilog
+assign bits = {pixel_b, pixel_g, pixel_r};
+```
+
+For `r=1`, `g=2` and `b=3`, these are the results:
 
 |                                                              | Bits            | Value   |
 |--------------------------------------------------------------|-----------------|---------|
@@ -56,7 +62,13 @@ class Choose(si.Module):
         self.y <<= si.Select(self.sel, self.a, self.b)
 ```
 
-This generates `assign y = sel ? b : a;`. The reason is that a `Select` can have more than two choices: `Select(sel, a, b, c, d)` works the same way with a 2-bit selector.
+This generates the following code:
+
+```verilog
+assign y = sel ? b : a;
+```
+
+The reason is that a `Select` can have more than two choices: `Select(sel, a, b, c, d)` works the same way with a 2-bit selector.
 
 # An unknown selector gives an unknown result
 
@@ -80,7 +92,22 @@ class Average(si.Module):
 
 For `a=15` and `b=15`, the result is 15. In Verilog, `assign y = (a + b) >> 1;` gives 7, because the carry of the addition is lost.
 
-The other side of this is that nothing wraps around by itself. The output of a counter would need one more bit after every addition, so `self.y <<= si.Reg(self.y + 1)` is an error: the result doesn't fit. You have to say which bits you want to keep:
+The other side of this is that nothing wraps around by itself. The output of a counter would need one more bit after every addition, so this is an error, because the result doesn't fit:
+
+<!-- error: Can't generate adaptor from Number(1...16) to Unsigned(4) -->
+```python
+class Counter(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    y = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.count = si.Wire(si.Unsigned(4))
+        self.count <<= si.Reg(self.count + 1)
+        self.y <<= self.count
+```
+
+You have to say which bits you want to keep:
 
 ```python
 class Counter(si.Module):
@@ -110,7 +137,11 @@ class Compare(si.Module):
         self.y <<= self.a < self.b
 ```
 
-For `a=-1` and `b=1`, `y` is 1. In Verilog, `assign y = a < b;` gives 0, because -1 is treated as 15. That's why the generated code has casts in it: `assign y = a < $signed({1'b0, b});`.
+For `a=-1` and `b=1`, `y` is 1. In Verilog, `assign y = a < b;` gives 0, because -1 is treated as 15. That's why the generated code has casts in it:
+
+```verilog
+assign y = a < $signed({1'b0, b});
+```
 
 # Registers find their clock and their reset by themselves
 
@@ -127,6 +158,12 @@ class Store(si.Module):
         self.q <<= si.Reg(self.d)
 ```
 
-This generates `always_ff @(posedge clk) q <= rst ? 4'h0 : d;`. The reset is synchronous, and the register is set to 0, unless there's something else connected to its `reset_value_port`. Without the `rst` port, the same `Reg` has no reset.
+This generates the following code:
+
+```verilog
+always_ff @(posedge clk) q <= rst ? 4'h0 : d;
+```
+
+The reset is synchronous, and the register is set to 0, unless there's something else connected to its `reset_value_port`. Without the `rst` port, the same `Reg` has no reset.
 
 Adding a reset to a module therefore gives one to every `Reg` in it. If you don't want that for a register, for example in a wide datapath, connect its reset to a constant: `si.Reg(self.d, reset_port=0)`.
