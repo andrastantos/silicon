@@ -1,5 +1,5 @@
 from .number import Number, is_number, NumberMeta
-from enum import Enum, EnumMeta
+from enum import Enum as PyEnum, EnumMeta
 from typing import Tuple, Union, Optional, Any, Sequence, Generator
 from .net_type import NetType
 from .port import is_junction_base
@@ -9,12 +9,53 @@ from .netlist import Netlist
 from .module import Module, InlineBlock, InlineExpression, inline_statement_from_expression
 from .port import Input, Output, Junction
 from .constant import NoneNetType
+from weakref import WeakValueDictionary
 
 # Python Enums are weird to say the least: Even though you inherit from Enum, the actual enum *type* is EnumMeta. The *values* of the enum become
 # the type of the class you subclass from Enum. As such, it's not possible (or at least very hard) to mix-in NetType with EnumMeta. So, for now
 # we're going to simply reference the enum in the constructor (even though it's a bit uglier)
 
 # NOTE: SV enums auto-convert to int, but not the other way around: ints would need to be explicitly converted to enums, even if the value exists in the enumeration.
+
+class SharedEnumMeta(EnumMeta):
+    """
+    The meta-class of 'Enum'. Returns the existing class instead of a new one, if the same class statement is executed again.
+    """
+    _shared_enums: 'WeakValueDictionary[Tuple, EnumMeta]' = WeakValueDictionary()
+    # These are in the namespace of every enum, depending on the version of Python
+    _standard_names = frozenset((
+        "__module__", "__qualname__", "__doc__", "__firstlineno__", "__static_attributes__", "__classdictcell__", "_generate_next_value_"
+    ))
+
+    def __new__(meta_class, name, bases, namespace, **kwargs):
+        names = set(namespace)
+        new_enum = super().__new__(meta_class, name, bases, namespace, **kwargs)
+        if "<locals>" not in new_enum.__qualname__:
+            return new_enum # Not in a function, or created by calling 'Enum': we don't know where that was
+        if len(kwargs) > 0 or not names <= meta_class._standard_names.union(new_enum.__members__):
+            return new_enum # Methods and other attributes can depend on the variables of the function, so these can be different
+        members = tuple((member_name, type(member.value), member.value) for member_name, member in new_enum.__members__.items())
+        try:
+            return meta_class._shared_enums.setdefault((new_enum.__module__, new_enum.__qualname__, bases, members), new_enum)
+        except TypeError:
+            return new_enum # A value that can't be hashed
+
+class Enum(PyEnum, metaclass=SharedEnumMeta):
+    """
+    The same as Python's own 'Enum', except for enums that are defined inside a function, such as 'body':
+
+        def body(self):
+            class States(Enum):
+                idle = 0
+                busy = 1
+
+    Python creates a new class every time this is executed, so each instance of the module would have its own type. These instances couldn't
+    share a module in the generated code. With this class, there's only a single 'States', as long as the names and the values are the same.
+
+    Enums with methods or other attributes are not shared, because these could depend on the variables of the function.
+
+    Use this one instead of Python's whenever possible. The other one works as well, but it can make the generated code a lot longer.
+    """
 
 def is_enum(thing: Any) -> bool:
     try:
@@ -76,13 +117,13 @@ class EnumNet(Number):
         # Numbers implementation seems to be sufficient
         #def generate_net_type_ref(self, for_junction: 'Junction', back_end: 'BackEnd') -> str:
         @classmethod
-        def generate_const_val(cls, value: Optional[Enum], back_end: 'BackEnd') -> str:
+        def generate_const_val(cls, value: Optional[PyEnum], back_end: 'BackEnd') -> str:
             assert back_end.language == "SystemVerilog"
             prefix = "" if back_end.support_enum else "`"
             return f"{prefix}{cls._get_value_name(back_end.get_enum_name(cls), value)}"
 
         @classmethod
-        def _get_value_name(cls, enum_name: str, value: Enum) -> str:
+        def _get_value_name(cls, enum_name: str, value: PyEnum) -> str:
             return f"{enum_name}__{value.name}"
 
         @classmethod
@@ -255,7 +296,7 @@ class EnumNet(Number):
                 super().__init__(value.value.value)
                 self.enum_value = value.value
                 return
-            if isinstance(value, Enum):
+            if isinstance(value, PyEnum):
                 super().__init__(value.value)
                 self.enum_value = value
                 return
@@ -267,4 +308,4 @@ def enum_to_const(value: EnumNet, type_hint: Optional[NetType]) -> Tuple[NetType
 
 
 from .constant import const_convert_lookup
-const_convert_lookup[Enum] = enum_to_const
+const_convert_lookup[PyEnum] = enum_to_const

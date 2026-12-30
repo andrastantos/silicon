@@ -9,6 +9,7 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import enum
 
 def test_enum1(mode = "rtl"):
     class E1(Enum):
@@ -228,6 +229,154 @@ def test_enum_value_name_collision(support_enum):
     assert text.count(f"A__b_1__c{assign}1'h0") == 1
     assert f"assign a = {prefix}A__b__c;" in text
     assert f"assign b = {prefix}A__b_1__c;" in text
+
+def _generate_with_local_enums(base, values, support_enum, with_fsm=False):
+    """
+    Returns the generated code and the names of the modules in it. There's an instance of the same module for each pair of 'values'. All of
+    these execute the same class statement in their body.
+    """
+    remaining_values = list(values)
+    class Inner(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        i = Input(logic)
+        o = Output(logic)
+        def body(self):
+            idle_value, busy_value = remaining_values.pop(0)
+            class States(base):
+                idle = idle_value
+                busy = busy_value
+            if with_fsm:
+                self.fsm = FSM()
+                self.fsm.reset_value <<= States.idle
+                self.fsm.default_state <<= States.idle
+                self.fsm.add_transition(States.idle, self.i, States.busy)
+                self.fsm.add_transition(States.busy, ~self.i, States.idle)
+                self.o <<= self.fsm.state == States.busy
+            else:
+                self.state = Wire(EnumNet(States))
+                self.state <<= Reg(Select(self.i, States.idle, States.busy))
+                self.o <<= self.state == States.busy
+
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        i = Input(logic)
+        o = Output(Unsigned(len(values)))
+        def body(self):
+            for idx in range(len(values)):
+                setattr(self, f"inner{idx}", Inner())
+                getattr(self, f"inner{idx}").i <<= self.i
+            self.o <<= concat(*(getattr(self, f"inner{idx}").o for idx in range(len(values))))
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    back_end = SystemVerilog(rtl)
+    back_end.support_enum = support_enum
+    netlist.generate(back_end)
+    text = str(rtl)
+    definition = "typedef enum" if support_enum else "__idle "
+    return (
+        sum(definition in line for line in text.split("\n") if line.startswith(("typedef", "`define"))),
+        sorted(line.split()[1] for line in text.split("\n") if line.startswith("module "))
+    )
+
+@pytest.mark.parametrize("support_enum", [False, True])
+@pytest.mark.parametrize("with_fsm", [False, True])
+def test_enum_in_body_shares_module(with_fsm, support_enum):
+    fsm_modules = ["FSM", "FSMLogic"] if with_fsm else []
+    assert _generate_with_local_enums(Enum, [(0, 1)] * 3, support_enum, with_fsm) == (1, fsm_modules + ["Inner", "top"])
+
+@pytest.mark.parametrize("support_enum", [False, True])
+def test_enum_in_body_with_different_values(support_enum):
+    assert _generate_with_local_enums(Enum, [(0, 1), (1, 0), (0, 1)], support_enum) == (2, ["Inner", "Inner_2", "top"])
+
+@pytest.mark.parametrize("support_enum", [False, True])
+def test_python_enum_in_body(support_enum):
+    """
+    These still work, but there's no way to share them
+    """
+    assert _generate_with_local_enums(enum.Enum, [(0, 1)] * 3, support_enum) == (3, ["Inner", "Inner_2", "Inner_3", "top"])
+
+def test_shared_enum():
+    def create(busy_value=1):
+        class States(Enum):
+            """
+            An enum with a description
+            """
+            idle = 0
+            busy = busy_value
+        return States
+
+    def create_other():
+        class States(Enum):
+            idle = 0
+            busy = 1
+        return States
+
+    def create_with_auto():
+        @enum.unique
+        class States(Enum):
+            idle = enum.auto()
+            busy = enum.auto()
+        return States
+
+    states = create()
+    assert create() is states
+    assert create().busy is states.busy
+    assert create_with_auto() is create_with_auto()
+    # Different values, also if these are equal
+    assert create(2) is not states
+    assert create(True) is not states
+    # It has to be the same class statement
+    assert create_other() is not states
+    # We don't know where these were created
+    assert Enum("States", "idle busy") is not Enum("States", "idle busy")
+    # These can't be hashed
+    assert create([1]) is not create([1])
+
+    assert issubclass(states, enum.Enum)
+    assert [(state.name, state.value) for state in states] == [("idle", 0), ("busy", 1)]
+    assert states(0) is states.idle and states["busy"] is states.busy
+
+def test_enum_with_attributes_is_not_shared():
+    """
+    Methods and other attributes can be different every time, even if the values are the same
+    """
+    def create_with_method(offset):
+        class States(Enum):
+            idle = 0
+            busy = 1
+            def get_next(self):
+                return self.value + offset
+        return States
+
+    def create_with_special_method(text):
+        class States(Enum):
+            idle = 0
+            busy = 1
+            def __str__(self):
+                return text
+        return States
+
+    def create_with_property(offset):
+        class States(Enum):
+            idle = 0
+            busy = 1
+            @property
+            def next_value(self):
+                return self.value + offset
+        return States
+
+    assert [create_with_method(offset).idle.get_next() for offset in (1, 2)] == [1, 2]
+    assert [str(create_with_special_method(text).idle) for text in ("a", "b")] == ["a", "b"]
+    assert [create_with_property(offset).idle.next_value for offset in (1, 2)] == [1, 2]
+
+def test_exported_enum():
+    import silicon
+    from silicon.sil_enum import Enum as SiliconEnum
+    assert silicon.Enum is SiliconEnum
 
 def test_local_enum_cast():
     first = EnumNet(Enum("States", "idle busy", start=0))

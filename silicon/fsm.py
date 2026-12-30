@@ -13,15 +13,15 @@ from .constant import get_net_type_for_const
 from .back_end import str_to_id
 from collections import OrderedDict
 from typing import Any, Optional, Tuple
-from .sil_enum import Enum, is_enum
+from .sil_enum import is_enum
+from enum import Enum as PyEnum
 
 def _format_state_name(state: Any):
-    if isinstance(state, Enum):
+    if isinstance(state, PyEnum):
         return state.name
     return str_to_id(state)
 
 def _get_state_name(state: Any) -> str:
-    from enum import Enum as PyEnum
     if isinstance(state, PyEnum):
         return state.name
     return str(state)

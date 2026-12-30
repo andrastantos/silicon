@@ -156,6 +156,38 @@ endmodule
 
 > Side-bar: There is one weird thing in here, which is the `+ 9'b0` part. While it is not absolutely necessary in this particular instance, Verilog has some really crazy automatic type-conversion rules that can result in the unexpected truncation of the results. This 'trick' forces the Verilog compiler to create 9-bit results.
 
+## Enums
+
+State machines and multiplexers are easier to read if their values have names. An enum describes these, and `EnumNet` turns it into a net type:
+
+```python
+class Blinker(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    toggle = si.Input(si.logic)
+    led = si.Output(si.logic)
+
+    def body(self):
+        class States(si.Enum):
+            off = 0
+            on = 1
+
+        self.state = si.Wire(si.EnumNet(States))
+        next_state = si.Select(self.state == States.off, States.off, States.on)
+        self.state <<= si.Reg(si.Select(self.toggle, self.state, next_state))
+        self.led <<= self.state == States.on
+```
+
+All values must be integers.
+
+**Use Silicon's `Enum` whenever possible, not the one from Python's `enum` module.** If you use `from silicon import *`, you already have the right one, as long as there's no `from enum import Enum` after it.
+
+They only differ for enums that are defined inside a function, such as `body` in the example above. Python creates a new class every time it gets to a `class` statement. With its own `Enum`, every instance of `Blinker` has a different type for its state. Because of that, the instances can't share a module in the generated code: you get `Blinker`, `Blinker_2`, `Blinker_3` and so on, each with its own copy of the enum. That's correct, but the generated code can get a lot longer.
+
+Silicon's `Enum` returns the existing class instead, if the same `class` statement is executed again with the same names and values. All the instances have the same type then, and there's a single `Blinker` module.
+
+This doesn't work for enums that also have methods or other attributes. These could depend on the variables of the function, so every instance gets its own. If you need such an enum, or one that's derived from Python's `Enum`, define it outside of `body`.
+
 # Type determination and propagation
 
 There is something rather unsettling happening here though, if you pay attention. Let's re-write the code to explicit instantiation to bring it to the fore:
