@@ -444,6 +444,7 @@ class Struct(Composite, support_reverse=False):
             return ret_val
 
         def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module) -> str:
+            from .gates import get_operand_expression
             assert back_end.language == "SystemVerilog"
             ret_val = "assign "
             ret_val += "{"
@@ -455,7 +456,9 @@ class Struct(Composite, support_reverse=False):
                     ret_val += ", "
                 ret_val += f"{name}"
             ret_val += "}"
-            input_expression, _ = self.input_port.get_rhs_expression(back_end, target_namespace, self.output_port.get_net_type())
+            # The number can be narrower: it must be evaluated at its own width, or '~a' would set the bits above it
+            output_type = self.output_port.get_net_type()
+            input_expression, _ = get_operand_expression(self.input_port, back_end, target_namespace, output_type, None, output_type.get_num_bits())
             ret_val += f" = {input_expression};"
             return ret_val
 

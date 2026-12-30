@@ -1452,7 +1452,6 @@ def test_random_sequential_expressions(seed: int):
     warm_up_steps = generator.WARM_UP_CYCLES * 4
     compare_expressions(f"random_sequential_expressions_{seed}", generator.inputs, expressions, generator.get_vectors(), generator.registers, warm_up_steps)
 
-
 @requires_iverilog
 @pytest.mark.parametrize("precision", [0, 2, 3, 4])
 def test_fractional_reset_value(precision):
@@ -2481,7 +2480,7 @@ class NumberStruct(Struct):
 @requires_iverilog
 @pytest.mark.parametrize("width", (3, 8))
 @pytest.mark.parametrize("implicit", (False, True))
-@pytest.mark.parametrize("kind", ("output", "wire", "register", "expression"))
+@pytest.mark.parametrize("kind", ("output", "wire", "register", "expression", "invert"))
 def test_number_to_struct(kind: str, implicit: bool, width: int):
     """
     Numbers can be assigned to a Struct with and without an explicit conversion
@@ -2491,7 +2490,7 @@ def test_number_to_struct(kind: str, implicit: bool, width: int):
         i = Input(U(width))
         o = Output(NumberStruct)
         def body(self):
-            value = self.i ^ 5 if kind == "expression" else self.i
+            value = {"expression": self.i ^ 5, "invert": ~self.i}.get(kind, self.i)
             if not implicit:
                 value = explicit_adapt(value, NumberStruct)
             if kind == "wire":
@@ -2519,7 +2518,7 @@ def test_number_to_struct(kind: str, implicit: bool, width: int):
     dut = make_dut(name, inputs, ("o", "p"), body)
     silicon_results, widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
     verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
-    expected = [step["a"] ^ (5 if kind == "expression" else 0) for step in vectors]
+    expected = [step["a"] ^ {"expression": 5, "invert": (1 << width) - 1}.get(kind, 0) for step in vectors]
     # Check after the clock edge: the register has the value by then
     assert [(row["o"] & 7) << 5 | row["p"] for row in silicon_results[1::2]] == expected[1::2]
     assert [row["o"] << 5 | row["p"] for row in verilog_results[1::2]] == expected[1::2]
