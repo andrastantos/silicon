@@ -1413,3 +1413,40 @@ def test_shared_fifos():
     with Netlist().elaborate() as netlist:
         inst = top()
     assert [netlist.get_module_class_name(fifo) for fifo in inst.fifos] == ["Fifo", "Fifo_2", "Fifo", "Fifo_2"]
+
+@pytest.mark.parametrize("operation", (
+    lambda a, b: a and b,
+    lambda a, b: a or b,
+    lambda a, b: not a,
+    lambda a, b: a if b else 0,
+    lambda a, b: 0 < a < 9,
+    lambda a, b: a[0] and b[0],
+    lambda a, b: a == 3 & b == 5,
+    lambda a, b: max(a, b),
+    lambda a, b: any(a),
+), ids=("and", "or", "not", "if", "chained", "slices", "precedence", "max", "any"))
+def test_net_has_no_bool_value(operation):
+    class top(Module):
+        a = Input(Unsigned(4))
+        b = Input(Unsigned(4))
+        y = Output()
+        def body(self):
+            self.y <<= operation(self.a, self.b)
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "Nets don't have a value during elaboration" in " ".join(str(error.value).split())
+
+def test_net_has_bool_value_in_simulation():
+    results = []
+    class top(_HalfAdder):
+        def simulate(self):
+            for a, b in ((0, 1), (1, 1), (1, 0)):
+                self.a <<= a
+                self.b <<= b
+                yield 1
+                results.append((bool(self.a), 1 if self.a and self.b else 0, not self.b))
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert results == [(False, 0, False), (True, 1, False), (True, 0, True)]

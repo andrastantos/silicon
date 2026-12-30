@@ -310,6 +310,12 @@ class JunctionBase(object):
 
 
     def __bool__(self) -> bool:
+        if Context.current() == Context.elaboration:
+            # Python insists on getting a real bool from here, so this can't create a gate
+            raise SyntaxErrorException(
+                "Nets don't have a value during elaboration, so they can't be used with 'if', 'and', 'or' and 'not', or in chained "
+                "comparisons, such as 0 < a < 9. Use '&', '|' and '~' for logic, and 'Select' to choose between values."
+            )
         from .gates import bool_gate as gate
         return self._unary_op(gate, "__bool__")
 
