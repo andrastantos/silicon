@@ -100,6 +100,53 @@ def test_local_enum_names(support_enum):
     assert f"assign state = {prefix}States__busy;" in text
     assert f"assign state = {prefix}States_1__done;" in text
 
+@pytest.mark.parametrize("kind", ["struct", "nested", "array"])
+@pytest.mark.parametrize("support_enum", [False, True])
+def test_enum_only_in_composite(support_enum, kind):
+    """
+    The definition of an enum is needed even if there's nothing with that type, except for the members of a Struct or an Array. Two of them
+    can have the same name in this case as well.
+    """
+    def make_type(enum_net):
+        class Inner(Struct):
+            state = enum_net
+            data = Unsigned(4)
+        class Outer(Struct):
+            inner = Inner
+            valid = logic
+        return {"struct": Inner, "nested": Outer, "array": Array(enum_net, 2)}[kind]
+
+    first = make_type(EnumNet(Enum("States", "idle busy", start=0)))
+    second = make_type(EnumNet(Enum("States", "idle ready done", start=0)))
+
+    class top(Module):
+        clk = ClkPort()
+        a = Input(first)
+        b = Input(second)
+        reg_a = Output(first)
+        reg_b = Output(second)
+        def body(self):
+            self.reg_a <<= Reg(self.a)
+            self.reg_b <<= Reg(self.b)
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    back_end = SystemVerilog(rtl)
+    back_end.support_enum = support_enum
+    netlist.generate(back_end)
+    text = str(rtl)
+    if support_enum:
+        assert text.count("typedef enum") == 2
+        assert text.count("} States;") == 1
+        assert text.count("} States_1;") == 1
+        member = {"struct": "state", "nested": "inner_state", "array": "element_0"}[kind]
+        assert f"input States a_{member}," in text
+        assert f"input States_1 b_{member}," in text
+    else:
+        assert text.count("`define States__busy 1'h1") == 1
+        assert text.count("`define States_1__done 2'h2") == 1
+
 def test_local_enum_cast():
     first = EnumNet(Enum("States", "idle busy", start=0))
     second = EnumNet(Enum("States", "idle done", start=0))

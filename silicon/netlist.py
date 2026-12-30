@@ -400,6 +400,10 @@ class Netlist(object):
             self._register_net_type(junction.get_net_type()) # This is the actual data type carried over the port, such as Logic or a Vector of something...
         if is_port(junction):
             self.ports.add(type(junction)) # This would be 'Input' or 'Output' for most cases
+        if junction.is_composite():
+            # Their types might not be used anywhere else
+            for member, _ in junction.get_member_junctions().values():
+                self._register_junction(member)
 
     def _create_xnets(self):
         """

@@ -59,8 +59,7 @@ class BackEnd(object):
         """
         Returns the name of an enum in the generated code
         """
-        # The netlist doesn't know the types of struct members that are never used on their own
-        return self._enum_names.get(net_type, net_type.get_type_name())
+        return self._enum_names[net_type]
 
     def _create_module_names(self, netlist: 'Netlist', name_prefix: Optional[str], top_level_prefix: Optional[str]) -> Dict[Module, str]:
         """
