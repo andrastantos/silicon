@@ -1716,6 +1716,29 @@ def test_type_names_are_unique():
     assert len(net_types) > 1000
     assert len(set(names)) == len(names)
 
+@pytest.mark.parametrize("name, args", (
+    ("min_val", dict(min_val=-0.5, max_val=3)),
+    ("max_val", dict(min_val=0, max_val=3.5)),
+    ("max_val", dict(min_val=0, max_val=3.75, precision=2)),
+    ("max_val", dict(min_val=0, max_val=float("inf"))),
+    ("max_val", dict(min_val=0, max_val=float("nan"))),
+    ("max_val", dict(min_val=0, max_val=[])),
+    ("max_val", dict(min_val=0, max_val="many")),
+    ("length", dict(length=7.5, signed=False)),
+    ("precision", dict(length=8, signed=False, precision=1.5)),
+), ids=str)
+def test_type_needs_integers(name, args):
+    with pytest.raises(SyntaxErrorException) as error:
+        Number(**args)
+    assert f"{name} must be an integer, not {args[name]!r}" in " ".join(str(error.value).split())
+
+def test_type_from_whole_floats():
+    """
+    The result of a division is a float, even if it's a whole number
+    """
+    assert Number(min_val=0, max_val=510 / 2) is Unsigned(8)
+    assert Unsigned(16 / 2) is Unsigned(8)
+
 if __name__ == "__main__":
     #test_sim_value_fract()
     #test_sim_value_int()

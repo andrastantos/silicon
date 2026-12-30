@@ -67,27 +67,29 @@ class Number(NetTypeFactory):
             return max(max_val.bit_length(), 1) + precision, False
 
         def _calc_metrics():
-            kwargs = {}
-            try:
-                kwargs["min_val"] = int(min_val) if min_val is not None else None
-            except ValueError:
-                raise SyntaxErrorException("min_val must be an integer, or at least convertible to an int")
-            try:
-                kwargs["max_val"] = int(max_val) if max_val is not None else None
-            except ValueError:
-                raise SyntaxErrorException("max_val must be an integer, or at least convertible to an int")
+            def _to_int(name: str, value: Any) -> Optional[int]:
+                if value is None:
+                    return None
+                try:
+                    result = int(value)
+                    # 'int' drops the fraction, but it also understands strings: those can't have one.
+                    is_exact = isinstance(value, str) or result == value
+                except (ValueError, TypeError, OverflowError):
+                    is_exact = False
+                if not is_exact:
+                    raise SyntaxErrorException(f"{name} must be an integer, not {value!r}")
+                return result
+
+            kwargs = {
+                "min_val": _to_int("min_val", min_val),
+                "max_val": _to_int("max_val", max_val),
+                "length": _to_int("length", length),
+                "precision": _to_int("precision", precision),
+            }
             try:
                 kwargs["signed"] = bool(signed) if signed is not None else None
             except ValueError:
                 raise SyntaxErrorException("signed must be a bool, or at least convertible to a bool")
-            try:
-                kwargs["length"] = int(length) if length is not None else None
-            except ValueError:
-                raise SyntaxErrorException("length must be an integer, or at least convertible to an int")
-            try:
-                kwargs["precision"] = int(precision) if precision is not None else None
-            except ValueError:
-                raise SyntaxErrorException("precision must be an integer, or at least convertible to an int")
 
             if kwargs["precision"] is None:
                 kwargs["precision"] = 0
