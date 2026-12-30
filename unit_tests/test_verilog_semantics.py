@@ -1070,7 +1070,7 @@ def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path
     compile_result = subprocess.run(["iverilog", "-g2012", "-o", str(vvp_file), str(tb_file), str(sv_file)], capture_output=True, text=True)
     assert compile_result.returncode == 0, f"iverilog failed on {sv_file}:\n{compile_result.stdout}{compile_result.stderr}"
     run_result = subprocess.run(["vvp", "-n", str(vvp_file)], capture_output=True, text=True)
-    rows = [l.split() for l in run_result.stdout.splitlines() if l and not l.startswith("VCD")]
+    rows = [l.split() for l in run_result.stdout.splitlines() if re.fullmatch(r"([0-9]+|[xXzZ])( ([0-9]+|[xXzZ]))*", l)] # There can be warnings too
     return [{o: int(x) if x.isdigit() else None for o, x in zip(outputs, row)} for row in rows], sv_file
 
 
@@ -3100,6 +3100,191 @@ def test_struct_none_value(name: str, struct_type):
     assert any(unknown) and (name == "wire" or not all(unknown))
     assert unknown == [row["p"] is None for row in silicon_results]
 
+
+class RandomMemoryPort(object):
+    """
+    One of the ports of a RandomMemory. 'name' is the suffix of the inputs and the output that belong to it.
+    """
+    def __init__(self, rnd: random.Random, name: str, width: int, ratio: int, addr_bits: int, can_read: bool, can_write: bool):
+        self.name = name
+        self.width = width
+        self.ratio = ratio # The number of the narrowest words in a word of this port
+        self.addr_type = U(addr_bits)
+        signed = rnd.random() < 0.4
+        precision = rnd.randint(1, width) if rnd.random() < 0.3 else 0
+        self.data_type = Number(length=width, signed=signed, precision=min(precision, width - 1 if signed else width))
+        self.can_read = can_read
+        self.can_write = can_write
+        self.has_write_en = can_write and rnd.random() < 0.8
+        self.has_clk_en = rnd.random() < 0.3
+        self.registered_input = rnd.random() < 0.5
+        self.registered_output = rnd.random() < 0.5
+        # The memory can take these from the inputs, but there's nothing else that has the type of the output
+        self.has_config_addr_type = rnd.random() < 0.7
+        self.has_config_data_type = can_read or rnd.random() < 0.7
+
+    def get_inputs(self) -> Dict[str, type]:
+        inputs = {f"addr{self.name}": self.addr_type}
+        if self.can_write: inputs[f"data{self.name}"] = self.data_type
+        if self.has_write_en: inputs[f"we{self.name}"] = logic
+        if self.has_clk_en: inputs[f"en{self.name}"] = logic
+        return inputs
+
+    def __str__(self) -> str:
+        access = "/".join(name for name, enabled in (("read", self.can_read), ("write", self.can_write)) if enabled)
+        registers = "+".join(name for name, enabled in (("input", self.registered_input), ("output", self.registered_output)) if enabled) or "none"
+        options = "".join(f", {name}" for name, enabled in (("write_en", self.has_write_en), ("clk_en", self.has_clk_en)) if enabled)
+        return f"port {self.name}: {self.data_type.__name__} at {self.addr_type.__name__}, {access}, registers: {registers}{options}"
+
+class RandomMemory(object):
+    """
+    A memory with random settings and the accesses to test it. Many of these are for the same address at the same time.
+
+    Two writes to the same address at the same time are the only combination without a defined result, so there are none of these.
+    """
+    def __init__(self, seed: int, work_dir: Path):
+        self.rnd = rnd = random.Random(seed)
+        port_cnt = rnd.choice((1, 2, 2, 2))
+        ratios = [1] * port_cnt
+        if port_cnt == 2 and rnd.random() < 0.5:
+            ratios[rnd.randrange(2)] = rnd.choice((2, 4))
+        width = rnd.randint(1, 5)
+        # All the ports see the same number of bits, unless one of them can only reach a part of the memory
+        addr_bits = rnd.randint(1, 3)
+        while True:
+            directions = [rnd.choice(((True, False), (False, True), (True, True))) for _ in ratios]
+            if any(can_read for can_read, _ in directions):
+                break
+        self.ports = [
+            RandomMemoryPort(
+                rnd, str(idx + 1), width * ratio, ratio, addr_bits + (max(ratios) // ratio).bit_length() - 1 + (rnd.random() < 0.15), can_read, can_write
+            ) for idx, (ratio, (can_read, can_write)) in enumerate(zip(ratios, directions))
+        ]
+        self.word_width, self.ratio = width, max(ratios)
+        self.has_shared_clock = port_cnt == 1 or rnd.random() < 0.6
+        self.init_kind = rnd.choice(("function", "bytes", "file") + (("none", ) * 3 if any(port.can_write for port in self.ports) else ()))
+        self.init_content = self._get_init_content(work_dir)
+        both_can_write = all(port.can_write for port in self.ports) and port_cnt == 2
+        if both_can_write:
+            self.ports[1].has_write_en = True # So that it's possible to avoid simultaneous writes
+        self.inputs = {}
+        for port in self.ports:
+            self.inputs.update(port.get_inputs())
+        self.inputs.update({name: logic for name in self.get_clocks()})
+        self.outputs = tuple(f"o{port.name}" for port in self.ports if port.can_read)
+
+    def get_clocks(self) -> Sequence[str]:
+        return ("clk", ) if self.has_shared_clock else ("clk1", "clk2")
+
+    def get_clock(self, port: RandomMemoryPort) -> str:
+        return "clk" if self.has_shared_clock else f"clk{port.name}"
+
+    def _get_init_content(self, work_dir: Path):
+        size = max(port.ratio << port.addr_type.length for port in self.ports) # In words of the narrowest port
+        word_cnt = self.rnd.choice((size, self.rnd.randint(1, size)))
+        values = [self.rnd.randrange(1 << self.word_width) for _ in range(word_cnt)]
+        if self.init_kind == "function":
+            def get_content(data_bits, addr_range):
+                assert data_bits == self.word_width and addr_range == size
+                yield from values
+            return get_content
+        if self.init_kind == "bytes":
+            return bytes(self.rnd.randrange(256) for _ in range((word_cnt * self.word_width + 7) // 8))
+        if self.init_kind == "file":
+            # Each value in the file is as wide as the widest port
+            digits = (self.word_width * self.ratio + 3) // 4
+            file_name = work_dir / "content.hex"
+            file_name.write_text("\n".join(
+                "x" * digits if self.rnd.random() < 0.1 else f"{self.rnd.randrange(1 << (self.word_width * self.ratio)):0{digits}x}"
+                for _ in range(max(word_cnt // self.ratio, 1))
+            ) + "\n")
+            return str(file_name)
+        return None
+
+    def body(self, s: Module) -> None:
+        s.memory = Memory(MemoryConfig(
+            tuple(MemoryPortConfig(
+                addr_type=port.addr_type if port.has_config_addr_type else None,
+                data_type=port.data_type if port.has_config_data_type else None, prefix=f"p{port.name}",
+                registered_input=port.registered_input, registered_output=port.registered_output
+            ) for port in self.ports),
+            init_content=self.init_content
+        ))
+        def connect(name: str, value) -> None:
+            port = getattr(s.memory, name)
+            port <<= value
+        for port in self.ports:
+            connect(f"p{port.name}_addr", getattr(s, f"addr{port.name}"))
+            connect(f"p{port.name}_clk", getattr(s, self.get_clock(port)))
+            if port.can_write: connect(f"p{port.name}_data_in", getattr(s, f"data{port.name}"))
+            if port.has_write_en: connect(f"p{port.name}_write_en", getattr(s, f"we{port.name}"))
+            if port.has_clk_en: connect(f"p{port.name}_clk_en", getattr(s, f"en{port.name}"))
+            if port.can_read:
+                output = getattr(s, f"o{port.name}")
+                output <<= getattr(s.memory, f"p{port.name}_data_out")
+
+    def _get_accesses(self) -> Dict[str, int]:
+        """
+        Returns new values for all inputs of all ports
+        """
+        values = {}
+        # Both ports are at the same place most of the time
+        place = self.rnd.randrange(max(port.ratio << port.addr_type.length for port in self.ports))
+        ranges = []
+        for port in self.ports:
+            addr_range = 1 << port.addr_type.length
+            addr = place // port.ratio % addr_range if self.rnd.random() < 0.7 else self.rnd.randrange(addr_range)
+            ranges.append(range(addr * port.ratio, (addr + 1) * port.ratio))
+            values[f"addr{port.name}"] = addr
+            if port.can_write: values[f"data{port.name}"] = self.rnd.randint(port.data_type.min_sim_val, port.data_type.max_sim_val) / (1 << port.data_type.precision)
+            if port.has_write_en: values[f"we{port.name}"] = int(self.rnd.random() < 0.5)
+            if port.has_clk_en: values[f"en{port.name}"] = int(self.rnd.random() < 0.7)
+        if len(self.ports) == 2 and all(port.can_write for port in self.ports) and set(ranges[0]) & set(ranges[1]):
+            values["we2"] = 0
+        return values
+
+    def get_vectors(self, step_cnt: int = 150, unknown_rate: float = 0) -> list:
+        """
+        Returns the values of the inputs for each step. The clocks never change together with anything else. Each of the inputs is X with
+        a probability of 'unknown_rate', except for the clocks: these are X less often.
+        """
+        def add_unknowns(values: Dict[str, int], rate: float) -> Dict[str, Optional[int]]:
+            return {name: None if self.rnd.random() < rate else value for name, value in values.items()}
+
+        step = {**self._get_accesses(), **{clock: 0 for clock in self.get_clocks()}}
+        vectors = [step]
+        for _ in range(step_cnt):
+            if self.rnd.random() < 0.7:
+                step = {**step, **add_unknowns(self._get_accesses(), unknown_rate)}
+                vectors.append(step)
+            clocks = self.get_clocks() if self.rnd.random() < 0.5 else (self.rnd.choice(self.get_clocks()), )
+            step = {**step, **add_unknowns({clock: 0 if step[clock] == 1 else 1 for clock in clocks}, unknown_rate / 5)}
+            vectors.append(step)
+        return vectors
+
+    def __str__(self) -> str:
+        return "\n".join((*(str(port) for port in self.ports), f"clocks: {', '.join(self.get_clocks())}, initial content: {self.init_kind}"))
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+@pytest.mark.parametrize("has_unknown_inputs", (False, True))
+def test_random_memories(has_unknown_inputs: bool, seed: int):
+    name = f"random_memory_{'x_' if has_unknown_inputs else ''}{seed}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    memory = RandomMemory(seed, work_dir)
+    dut = make_dut(name, memory.inputs, memory.outputs, lambda s: memory.body(s))
+    vectors = memory.get_vectors(unknown_rate=0.05 if has_unknown_inputs else 0)
+    expected, widths = simulate_silicon(dut, memory.inputs, memory.outputs, vectors, work_dir)
+    got, sv_file = simulate_verilog(dut, memory.inputs, memory.outputs, vectors, widths, work_dir)
+    assert len(got) == len(expected) == len(vectors)
+    for output in memory.outputs:
+        mask = (1 << widths[output]) - 1
+        for idx, (vector, silicon_values, verilog_values) in enumerate(zip(vectors, expected, got)):
+            silicon_value = None if silicon_values[output] is None else silicon_values[output] & mask
+            if silicon_value is None and has_unknown_inputs:
+                continue # That's fine: Verilog sometimes has a value that depends on luck, 'if (x)' is the same as 'if (0)' for example
+            assert silicon_value == verilog_values[output], f"{output} differs at step {idx} (see {sv_file}):\n{memory}\n{vector}"
 
 if __name__ == "__main__":
     for case_name in CASES:
