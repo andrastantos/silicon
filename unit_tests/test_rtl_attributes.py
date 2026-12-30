@@ -740,6 +740,49 @@ def test_quartus_memory_warnings(capsys):
     assert generate(MemoryStyle.distributed, is_rom=True) == (['romstyle = "MLAB"'], False)
     assert generate(MemoryStyle.registers) == (['ramstyle = "logic"'], False)
 
+def test_memory_style_as_generic_mark():
+    """
+    The generic form is only for the module itself, so that has to be a memory
+    """
+    class NotAMemory(Module):
+        clk = ClkPort()
+        a = Input(logic)
+        o = Output(logic)
+        def body(self):
+            self.o <<= Reg(self.a)
+
+    def create(set_style):
+        class top(Module):
+            clk = ClkPort()
+            a = Input(logic)
+            o = Output(logic)
+            def body(self):
+                self.inner = NotAMemory()
+                set_style(self.inner)
+                self.inner.a <<= self.a
+                self.o <<= self.inner.o
+        return top
+
+    _expect_error(create(lambda inner: inner.mark("mark_memory_style", style=MemoryStyle.block)), "mark_memory_style doesn't apply to")
+    # As a default, it doesn't matter if there's no memory inside
+    for set_style in (
+        lambda inner: inner.mark_memory_style(MemoryStyle.block),
+        lambda inner: inner.mark_default("mark_memory_style", style=MemoryStyle.block)
+    ):
+        for back_end in (YosysSystemVerilog, VivadoSystemVerilog, GowinSystemVerilog, QuartusSystemVerilog):
+            assert "(*" not in _generate(_elaborate(create(set_style)), back_end)
+
+    # Both forms are the same for a memory
+    generic, normal = (
+        _generate(_elaborate(_memory_top(set_style)), GowinSystemVerilog) for set_style in (
+            lambda memory: memory.mark("mark_memory_style", style=MemoryStyle.block),
+            lambda memory: memory.mark_memory_style(MemoryStyle.block)
+        )
+    )
+    assert generic == normal and "syn_ramstyle" in normal
+    _expect_error(_memory_top(lambda memory: memory.mark("mark_memory_style", style="block")), "must be a MemoryStyle")
+    _expect_error(_memory_top(lambda memory: memory.mark("mark_memory_style")), "must be a MemoryStyle")
+
 def test_bad_memory_style():
     _expect_error(_memory_top(lambda memory: memory.mark_memory_style("block")), "must be a MemoryStyle")
     _expect_error(_memory_top(lambda memory: memory.mark_memory_style(MemoryStyle.block), registered=False), "can't be a block RAM")

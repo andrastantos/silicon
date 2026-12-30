@@ -230,6 +230,8 @@ class Module(object):
         """
         if not mark.startswith("mark_"):
             raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
+        if not self.accepts_mark(mark):
+            raise SyntaxErrorException(f"{mark} doesn't apply to {self}. Use 'mark_default' to set it for the modules inside")
         self._impl.add_instance_mark(mark, arguments)
         return self
 
@@ -243,6 +245,12 @@ class Module(object):
             raise SyntaxErrorException(f"The name of a mark must start with 'mark_'. It is '{mark}'")
         self._impl.add_default_mark(mark, arguments)
         return self
+
+    def accepts_mark(self, mark: str) -> bool:
+        """
+        Returns False if the mark makes no sense on this module itself. Unknown marks are accepted: these can be for a custom back-end.
+        """
+        return mark != "mark_memory_style" # Only for memories, which override this
 
     def accepts_default_mark(self, mark: str, **arguments: Any) -> bool:
         """

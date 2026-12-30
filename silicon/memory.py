@@ -1017,6 +1017,9 @@ class Memory(GenericModule):
         """
         return all(port_config.registered_input or port_config.registered_output for port_config in self._get_read_port_configs())
 
+    def accepts_mark(self, mark: str) -> bool:
+        return True
+
     def accepts_default_mark(self, mark: str, **arguments: Any) -> bool:
         # A default is for all the memories in a module, so it doesn't have to be possible for each one of them
         return mark == "mark_memory_style" and (arguments["style"] != MemoryStyle.block or self._can_be_block_memory())
@@ -1026,6 +1029,8 @@ class Memory(GenericModule):
         Checks the style that's set on the memory itself. That's not a default, so it has to be possible.
         """
         for arguments in self._impl.get_own_marks("mark_memory_style"):
+            if not isinstance(arguments.get("style"), MemoryStyle):
+                raise SyntaxErrorException(f"The memory style of {self} must be a MemoryStyle. It is {arguments.get('style')!r}")
             if arguments["style"] == MemoryStyle.block and not self._can_be_block_memory():
                 raise SyntaxErrorException(f"{self} can't be a block RAM: it has a port that can read without a register on its input or output")
 
