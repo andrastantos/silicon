@@ -1382,9 +1382,146 @@ class RandomSequentialExpressions(RandomCompositeExpressions):
             vectors.append(step)
         return vectors
 
+class RandomState(enum.Enum):
+    zero = 0
+    one = 1
+    two = 2
+    three = 3
+
+class RandomSignedState(enum.Enum):
+    zero = 0
+    one = 1
+    minus_two = -2
+    minus_one = -1
+
+class RandomStateStruct(Struct):
+    state = EnumNet(RandomState)
+    number = S(3)
+    signed_state = EnumNet(RandomSignedState)
+
+def make_state_struct(state, number, signed_state):
+    value = Wire(RandomStateStruct)
+    value.state <<= state
+    value.number <<= number
+    value.signed_state <<= signed_state
+    return value
+
+class ImplicitPorts(GenericModule):
+    """
+    Converts a value implicitly at its input, and then again at its output
+    """
+    i = Input()
+    o = Output()
+    def construct(self, input_type, output_type):
+        self.i.set_net_type(input_type)
+        self.o.set_net_type(output_type)
+    def body(self):
+        self.o <<= self.i
+
+class RandomConversions(RandomSequentialExpressions):
+    """
+    The same with implicit conversions, and with enums
+    """
+    # The type with the same values as the enum
+    ENUMS = {"RandomState": "U(2)", "RandomSignedState": "S(2)"}
+
+    def get_wider_type(self, net_type: str) -> str:
+        """
+        Returns a type that values of 'net_type' can be implicitly converted to: only the integer part has to fit, the precision can be different
+        """
+        net_type = eval(net_type)
+        signed = net_type.signed or self.rnd.random() < 0.5
+        precision = self.rnd.randint(0, 3)
+        int_length = net_type.length - net_type.precision + (1 if signed and not net_type.signed else 0) + self.rnd.randint(0, 3)
+        return f"Number(length={max(int_length + precision, 1)}, signed={signed}, precision={precision})"
+
+    def get_converted(self, value: str, net_type: str) -> Tuple[str, int]:
+        """
+        Returns a value of type 'net_type' after one or two implicit conversions
+        """
+        wider_type = self.get_wider_type(net_type)
+        if self.rnd.random() < 0.5:
+            return f"to_wire({wider_type}, {value})", eval(wider_type).precision
+        output_type = self.get_wider_type(wider_type)
+        return f"ImplicitPorts({wider_type}, {output_type})({value})", eval(output_type).precision
+
+    def get_struct_from_number(self, net_type: str, depth: int) -> str:
+        number_type = f"U({self.rnd.randint(1, 7)})" # Both structs have 7 bits
+        value = f"{number_type}({self.get_expression(depth)[0]})"
+        return self.rnd.choice((f"to_wire({net_type}, {value})", f"ImplicitPorts({number_type}, {net_type})({value})"))
+
+    def get_enum_number(self, net_type: str, depth: int) -> str:
+        """
+        Returns a number for a cast to an enum. It's never one that's always 0, such as the integer part of a number that has nothing but
+        fractional bits: Icarus calculates those during compilation, and then complains about a missing cast.
+        """
+        value, _ = self.get_input()
+        input_type = eval(self.register_types[value[-1]]) if value[-1] in self.register_types else self.inputs[value[-1]]
+        if input_type.length > input_type.precision and self.rnd.random() < 0.5:
+            return f"{net_type}({value})"
+        return f"{net_type}({net_type}({self.get_expression(depth)[0]}) ^ s.n)"
+
+    def get_enum(self, name: str, depth: int) -> str:
+        kind = self.rnd.choice(("cast", "constant", "select", "stored", "member")) if depth > 0 else "cast"
+        depth = max(depth - 1, 0)
+        if kind == "constant":
+            return f"{name}.{self.rnd.choice(tuple(globals()[name])).name}"
+        if kind == "select":
+            return get_random_select(self.rnd, f"{self.get_input()[0]} > 1", self.get_enum(name, depth), self.get_enum(name, depth))
+        if kind == "member":
+            return self.get_state_struct(depth) + (".state" if name == "RandomState" else ".signed_state")
+        value = f"EnumNet({name})({self.get_enum_number(self.ENUMS[name], depth)})"
+        return self.get_stored(value, self.get_enum(name, depth)) if kind == "stored" else value
+
+    def get_state_struct(self, depth: int) -> str:
+        def get_value(depth: int) -> str:
+            state, signed_state = (self.get_enum(name, depth) for name in self.ENUMS)
+            return f"make_state_struct({state}, S(3)({self.get_expression(depth)[0]}), {signed_state})"
+
+        kind = self.rnd.choice(("value", "stored", "number")) if depth > 0 else "value"
+        depth = max(depth - 1, 0)
+        if kind == "stored":
+            return f"to_wire(RandomStateStruct, {self.get_stored(get_value(depth), get_value(depth))})"
+        if kind == "number":
+            return self.get_struct_from_number("RandomStateStruct", depth)
+        return get_value(depth)
+
+    def get_expression(self, depth: int) -> Tuple[str, int]:
+        if depth == 0 or self.rnd.random() < 0.5:
+            return super().get_expression(depth)
+        depth -= 1
+        kind = self.rnd.choice(("number", "number", "struct", "member", "enum", "enum"))
+        if kind == "number":
+            net_type = self.get_type_name(self.rnd.randint(0, 3))
+            return self.get_converted(f"{net_type}({self.get_expression(depth)[0]})", net_type)
+        if kind == "struct":
+            member, precision = self.rnd.choice(tuple(self.MEMBERS["RandomInner"].items()))
+            return f"{self.get_struct_from_number('RandomInner', depth)}.{member}", precision
+        if kind == "member":
+            return f"{self.get_state_struct(depth)}.number", 0
+
+        name = self.rnd.choice(tuple(self.ENUMS))
+        value = self.get_enum(name, depth)
+        if value.startswith(f"{name}."):
+            value = f"to_wire(EnumNet({name}), {value})" # Python can't do anything with the constant on its own
+        kind = self.rnd.choice(("compare", "convert", "add", "concat", "select", "invert"))
+        if kind == "compare":
+            return f"({value} {self.rnd.choice(('==', '!='))} {self.get_enum(name, depth)})", 0
+        if kind == "convert":
+            return self.get_converted(value, self.ENUMS[name])
+        if kind == "invert":
+            return f"~({value})", 0
+        other, precision = self.get_expression(depth)
+        if kind == "add":
+            return f"({value} {self.rnd.choice('+-*')} {other})", precision
+        if kind == "concat":
+            return f"concat({value}, {other})", 0
+        return get_random_select(self.rnd, f"{self.get_input()[0]} > 1", value, other), precision
+
 def compare_expressions(
     name: str, inputs: Dict[str, type], expressions: Dict[str, str],
-    vectors: Optional[list] = None, registers: Optional[Dict[str, Tuple[str, str]]] = None, first_vector: int = 0
+    vectors: Optional[list] = None, registers: Optional[Dict[str, Tuple[str, str]]] = None, first_vector: int = 0,
+    support_enum: bool = False
 ) -> None:
     """
     Compares the values of expressions (as Python code, by the name of an output). Their inputs are the attributes of 's'. The type and
@@ -1403,7 +1540,7 @@ def compare_expressions(
     dut = make_dut(name, inputs, tuple(expressions), body)
     vectors = vectors or make_vectors(inputs)
     expected, widths = simulate_silicon(dut, inputs, tuple(expressions), vectors, work_dir)
-    got, sv_file = simulate_verilog(dut, inputs, tuple(expressions), vectors, widths, work_dir)
+    got, sv_file = simulate_verilog(dut, inputs, tuple(expressions), vectors, widths, work_dir, support_enum)
 
     assert len(got) == len(expected) == len(vectors)
     differences = []
@@ -1451,6 +1588,17 @@ def test_random_sequential_expressions(seed: int):
     expressions.update({"o_p": "s.p", "o_q": "s.q"})
     warm_up_steps = generator.WARM_UP_CYCLES * 4
     compare_expressions(f"random_sequential_expressions_{seed}", generator.inputs, expressions, generator.get_vectors(), generator.registers, warm_up_steps)
+
+@requires_iverilog
+@pytest.mark.parametrize("seed", range(30))
+def test_random_conversions(seed: int):
+    generator = RandomConversions(seed)
+    expressions = {f"o{idx}": generator.get_expression(2 + idx % 2)[0] for idx in range(20)}
+    warm_up_steps = generator.WARM_UP_CYCLES * 4
+    compare_expressions(
+        f"random_conversions_{seed}", generator.inputs, expressions, generator.get_vectors(), generator.registers, warm_up_steps, support_enum=seed % 2 == 1
+    )
+
 
 @requires_iverilog
 @pytest.mark.parametrize("precision", [0, 2, 3, 4])
