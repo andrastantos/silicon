@@ -374,13 +374,14 @@ class Struct(Composite, support_reverse=False):
     class FromNumber(GenericModule):
         input_port = Input()
         output_port = Output()
-        def construct(self, output_type: NetType):
+        def construct(self, input_type: NetType, output_type: NetType):
+            # Implicit conversions are inserted so late that types don't propagate anymore, and that 'body' isn't called
+            self.input_port.set_net_type(input_type)
             self.output_port.set_net_type(output_type)
-        def body(self):
-            in_bits = self.input_port.get_net_type().get_num_bits()
-            out_bits = self.output_port.get_net_type().get_num_bits()
+            in_bits = input_type.get_num_bits()
+            out_bits = output_type.get_num_bits()
             if in_bits > out_bits:
-                raise SyntaxErrorException(f"Can't convert Number of {in_bits} bits into a Struct {type(self)}, which needs only {out_bits} bits.")
+                raise SyntaxErrorException(f"Can't convert a Number of {in_bits} bits into {output_type.__name__}, which has only {out_bits} bits.")
 
         def get_inline_block(self, back_end: 'BackEnd', target_namespace: Module) -> Generator[InlineBlock, None, None]:
             assert len(self.get_outputs()) == 1
@@ -510,7 +511,7 @@ class Struct(Composite, support_reverse=False):
             input_type = input.get_net_type()
             input_as_num = adapt(input, Unsigned(length=input_type.get_num_bits()), implicit, force, allow_memberwise_adapt)
             if input_as_num is not None:
-                return Struct.FromNumber(cls)(input_as_num)
+                return Struct.FromNumber(input_as_num.get_net_type(), cls)(input_as_num)
 class Interface(Composite, support_reverse=True):
     def __init_subclass__(cls):
         cls._init_members()

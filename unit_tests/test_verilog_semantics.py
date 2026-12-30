@@ -2474,6 +2474,71 @@ def test_narrow_signed_port_connection(expression: str, is_member: bool):
     assert any(row["o"] < 0 for row in silicon_results)
 
 
+class NumberStruct(Struct):
+    first = S(3)
+    second = U(5)
+
+@requires_iverilog
+@pytest.mark.parametrize("width", (3, 8))
+@pytest.mark.parametrize("implicit", (False, True))
+@pytest.mark.parametrize("kind", ("output", "wire", "register", "expression"))
+def test_number_to_struct(kind: str, implicit: bool, width: int):
+    """
+    Numbers can be assigned to a Struct with and without an explicit conversion
+    """
+    class StructOutput(Module):
+        clk = ClkPort()
+        i = Input(U(width))
+        o = Output(NumberStruct)
+        def body(self):
+            value = self.i ^ 5 if kind == "expression" else self.i
+            if not implicit:
+                value = explicit_adapt(value, NumberStruct)
+            if kind == "wire":
+                wire = Wire(NumberStruct)
+                wire <<= value
+                self.o <<= wire
+            elif kind == "register":
+                wire = Wire(NumberStruct)
+                wire <<= value
+                self.o <<= Reg(wire)
+            else:
+                self.o <<= value
+
+    inputs = {"clk": logic, "a": U(width)}
+    def body(s):
+        s.sub = StructOutput()
+        s.sub.i <<= s.a
+        s.o <<= s.sub.o.first
+        s.p <<= s.sub.o.second
+
+    name = f"number_to_struct_{kind}_{implicit}_{width}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vectors = [{"clk": clk, "a": a} for a in range(1 << width) for clk in (0, 1)]
+    dut = make_dut(name, inputs, ("o", "p"), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", "p"), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
+    expected = [step["a"] ^ (5 if kind == "expression" else 0) for step in vectors]
+    # Check after the clock edge: the register has the value by then
+    assert [(row["o"] & 7) << 5 | row["p"] for row in silicon_results[1::2]] == expected[1::2]
+    assert [row["o"] << 5 | row["p"] for row in verilog_results[1::2]] == expected[1::2]
+
+
+@pytest.mark.parametrize("implicit", (False, True))
+def test_wide_number_to_struct(implicit: bool):
+    class top(Module):
+        i = Input(U(9))
+        o = Output(NumberStruct)
+        def body(self):
+            self.o <<= self.i if implicit else explicit_adapt(self.i, NumberStruct)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "Can't convert a Number of 9 bits into NumberStruct, which has only 8 bits" in " ".join(str(error.value).split())
+
+
 class Color(enum.Enum):
     red = 0
     green = 1
