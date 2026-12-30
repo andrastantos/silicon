@@ -1546,11 +1546,11 @@ class ScopedPort(JunctionBase):
             super().__setattr__(name, value)
         else:
             if self._real_junction is None:
-                raise AttributeError
+                raise AttributeError(f"Can't set '{name}': the 'with' block of this net has ended", name=name, obj=self)
             self.get_underlying_junction().__setattr__(name, value)
     def __getattr__(self, name: str) -> Any:
         if self._real_junction is None:
-            raise AttributeError
+            raise AttributeError(f"Can't access '{name}': the 'with' block of this net has ended", name=name, obj=self)
         return self.get_underlying_junction().__getattribute__(name)
     def get_underlying_scoped_port(self) -> 'ScopedPort':
         """

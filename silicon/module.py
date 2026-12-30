@@ -339,12 +339,13 @@ class Module(object):
         #    my_module.dynamic_port <<= 42
         # where dynamic_port is something that normally would get created by create_named_port_callback.
         # TODO: what to do during simulation??
-        if Context.current() != Context.elaboration:
-            raise AttributeError
-        try:
-            return self._impl._create_named_port(name)
-        except InvalidPortError:
-            raise AttributeError
+        if Context.current() == Context.elaboration:
+            try:
+                return self._impl._create_named_port(name)
+            except InvalidPortError:
+                pass
+        # Python uses 'name' and 'obj' to suggest a similar name
+        raise AttributeError(f"Module '{type(self).__name__}' has no port or attribute '{name}'", name=name, obj=self)
 
     def create_named_port_callback(self, name: str, net_type: Optional['NetType'] = None) -> Optional[Port]:
         """

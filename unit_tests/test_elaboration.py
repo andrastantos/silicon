@@ -1140,6 +1140,74 @@ def test_replaced_instance():
     assert names == ["stage", "u"]
 
 
+class _HalfAdder(Module):
+    a = Input(logic)
+    b = Input(logic)
+    s = Output(logic)
+    def body(self):
+        self.s <<= self.a ^ self.b
+
+def _read_own_port(self): self.out_port <<= self.in_prot
+def _write_own_port(self): self.out_prot <<= self.in_port
+def _read_sub_module_port(self):
+    adder = _HalfAdder()
+    self.out_port <<= adder.sum
+def _write_sub_module_port(self):
+    adder = _HalfAdder()
+    adder.bb <<= self.in_port
+
+@pytest.mark.parametrize("body, message", (
+    (_read_own_port, "Module 'top' has no port or attribute 'in_prot'"),
+    (_write_own_port, "Module 'top' has no port or attribute 'out_prot'"),
+    (_read_sub_module_port, "Module '_HalfAdder' has no port or attribute 'sum'"),
+    (_write_sub_module_port, "Module '_HalfAdder' has no port or attribute 'bb'"),
+), ids=lambda param: param.__name__ if callable(param) else "")
+def test_misspelt_port(body, message):
+    top = type("top", (Module, ), {"in_port": Input(logic), "out_port": Output(logic), "body": body})
+    with pytest.raises(AttributeError) as error:
+        with Netlist().elaborate():
+            top()
+    assert str(error.value) == message
+    # This is all that's needed for a suggestion, such as "Did you mean: 'in_port'?"
+    assert error.value.name == message.split("'")[-2]
+    assert isinstance(error.value.obj, Module)
+
+def test_misspelt_port_in_simulation():
+    class top(_HalfAdder):
+        def simulate(self):
+            self.aa <<= 1
+            yield 1
+    with Netlist().elaborate() as netlist:
+        top()
+    with pytest.raises(AttributeError, match="Module 'top' has no port or attribute 'aa'"):
+        netlist.simulate(False)
+
+def test_missing_attribute_is_optional():
+    """
+    'hasattr' and a default value for 'getattr' have to work, because they depend on the type of the exception
+    """
+    results = []
+    class top(_HalfAdder):
+        def body(self):
+            super().body()
+            results.extend((hasattr(self, "a"), hasattr(self, "nothing"), getattr(self, "nothing", 42)))
+    with Netlist().elaborate():
+        top()
+    assert results == [True, False, 42]
+
+def test_net_after_with_block():
+    class top(Module):
+        clk_a = Input(logic)
+        in_port = Input(logic)
+        out_port = Output(logic)
+        def body(self):
+            with self.clk_a as clk:
+                self.out_port <<= Reg(self.in_port)
+            clk.get_net_type()
+    with pytest.raises(AttributeError, match="Can't access 'get_net_type': the 'with' block of this net has ended"):
+        with Netlist().elaborate():
+            top()
+
 if __name__ == "__main__":
     pytest.main([__file__])
 
