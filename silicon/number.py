@@ -1225,7 +1225,8 @@ class Number(NetTypeFactory):
 
             # The simulation must see the same value. Here, we need the bit-pattern of it, including the fractional bits.
             val = int(cls.get_default_sim_value()) << cls.precision
-            return f"{cls.get_num_bits()}'h{val & ((1 << cls.get_num_bits()) - 1):x}"
+            # The constant of a signed type has to be signed: an unsigned one would make the whole expression that it's used in unsigned
+            return f"{cls.get_num_bits()}'{'s' if cls.signed else ''}h{val & ((1 << cls.get_num_bits()) - 1):x}"
         @classmethod
         def get_unconnected_sim_value(cls) -> Any:
             return None

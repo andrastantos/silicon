@@ -2286,6 +2286,51 @@ def test_memory_same_address(registered_input: bool):
     assert results[1:] == ([(20, 20), (30, 30)] if registered_input else [(10, 10), (20, 20)])
 
 
+SIGNED_REG_EXPRESSIONS = {
+    "add": lambda s: s.a + s.b,
+    "negate": lambda s: -s.a,
+    "multiply": lambda s: s.a * s.b,
+    "wider": lambda s: S(8)(s.a),
+    "wider_fraction": lambda s: Number(length=8, signed=True, precision=2)(s.a),
+    "select": lambda s: Select(s.b > 0, s.a, s.a + s.b),
+    "no_zero": lambda s: Number(min_val=-100, max_val=-3)(Select(s.a < -2, -3, s.a)), # The default reset value isn't 0
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("ports", ("reset", "reset_and_enable", "reset_value"))
+@pytest.mark.parametrize("kind", ("Reg", "NegReg", "HighLatch"))
+@pytest.mark.parametrize("expression", list(SIGNED_REG_EXPRESSIONS))
+def test_signed_expression_in_register(expression: str, kind: str, ports: str):
+    """
+    A reset must not make the expression in front of the register unsigned: its operands would be extended with zeros
+    """
+    inputs = {"clk": logic, "r": logic, "en": logic, "a": S(4), "b": S(4)}
+    def body(s):
+        controls = {"reset_port": s.r}
+        if ports == "reset_value": controls["reset_value_port"] = -5
+        if kind == "HighLatch": controls["latch_port"] = s.clk
+        elif ports == "reset_and_enable": controls["clock_en"] = s.en
+        s.o <<= globals()[kind](SIGNED_REG_EXPRESSIONS[expression](s), **controls)
+
+    rnd = random.Random(1)
+    vectors = []
+    for idx in range(60):
+        step = {"r": int(idx < 2 or rnd.random() < 0.1), "en": int(idx < 2 or rnd.random() < 0.7), "a": rnd.randint(-8, 7), "b": rnd.randint(-8, 7)}
+        # The data changes at the other edge of the clock
+        first_clk = int(kind == "NegReg")
+        vectors += [{**step, "clk": first_clk}, {**step, "clk": 1 - first_clk}]
+    name = f"signed_register_{expression}_{kind}_{ports}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
+    mask = (1 << widths["o"]) - 1
+    results = [row["o"] & mask for row in silicon_results[4:]]
+    assert results == [row["o"] for row in verilog_results[4:]]
+    assert any(result >> (widths["o"] - 1) for result in results) # There are negative values
+
+
 @requires_iverilog
 @pytest.mark.parametrize("has_reset_value", (False, True))
 @pytest.mark.parametrize("ports", ("reset", "enable", "both"))
