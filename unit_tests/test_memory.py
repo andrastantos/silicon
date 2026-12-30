@@ -945,6 +945,96 @@ def _shared_clock_memory_rtl(separate_clocks: bool, init_content: Optional[str] 
     return match.group(0)
 
 
+class _States(Enum):
+    idle = 0
+    busy = -1
+    done = -2
+
+class _WordStruct(Struct):
+    state = EnumNet(_States)
+    value = Number(length=4, signed=True, precision=2)
+
+@pytest.mark.parametrize("data_type, values", (
+    (Unsigned(3), (0, 5, 7)),
+    (Signed(3), (-4, -1, 3)),
+    (Signed(1), (-1, 0)),
+    (Number(min_val=2, max_val=5), (2, 5)),
+    (Number(min_val=-3, max_val=2), (-3, 2)),
+    (Number(length=4, signed=False, precision=2), (0, 1.25, 3.75)),
+    (Number(length=4, signed=True, precision=2), (-2, -1.25, 1.75)),
+    (EnumNet(_States), tuple(_States)),
+), ids=str)
+def test_data_types(data_type, values):
+    """
+    Memories return every value the way it was written
+    """
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(2))
+        data_in = Input(data_type)
+        write_en = Input(logic)
+        data_out = Output(data_type)
+        struct_out = Output(data_type)
+        def body(self):
+            class Word(Struct):
+                value = data_type
+            config = lambda net_type: MemoryConfig((MemoryPortConfig(Unsigned(2), net_type, registered_input=True, registered_output=False), ))
+            self.number_mem = Memory(config(data_type))
+            self.struct_mem = Memory(config(Word))
+            for memory in (self.number_mem, self.struct_mem):
+                memory.addr <<= self.addr
+                memory.write_en <<= self.write_en
+            del memory
+            self.number_mem.data_in <<= self.data_in
+            self.struct_mem.data_in <<= Word(value=self.data_in)
+            self.data_out <<= self.number_mem.data_out
+            self.struct_out <<= self.struct_mem.data_out.value
+
+        def simulate(self):
+            self.clk <<= 0
+            for write_en in (1, 0):
+                self.write_en <<= write_en
+                for addr, value in enumerate(values):
+                    self.addr <<= addr
+                    self.data_in <<= value if write_en else None
+                    yield 5
+                    self.clk <<= 1
+                    yield 5
+                    if not write_en:
+                        expected = value.value if isinstance(value, Enum) else value
+                        for output in (self.data_out, self.struct_out):
+                            assert float(output.sim_value) == expected
+                            checked.append(value)
+                    self.clk <<= 0
+                    yield 1
+
+    checked = []
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert len(checked) == 2 * len(values)
+
+def test_memories_with_signed_data_share_module():
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(Unsigned(2))
+        data_in = Input(Signed(3))
+        out_a = Output(Signed(3))
+        out_b = Output(Signed(3))
+        def body(self):
+            config = MemoryConfig((MemoryPortConfig(Unsigned(2), Signed(3)), ))
+            self.mem_a = Memory(config)
+            self.mem_b = Memory(config)
+            for memory in (self.mem_a, self.mem_b):
+                memory.addr <<= self.addr
+                memory.data_in <<= self.data_in
+            del memory
+            self.out_a <<= self.mem_a.data_out
+            self.out_b <<= self.mem_b.data_out
+    with Netlist().elaborate() as netlist:
+        dut = top()
+    assert netlist.get_module_class_name(dut.mem_a) == netlist.get_module_class_name(dut.mem_b)
+
 def test_readmemh_filename():
     rtl = _shared_clock_memory_rtl(separate_clocks=False, init_content=r'C:\test\new folder\rom.hex')
     assert r'$readmemh("C:\\test\\new folder\\rom.hex", mem);' in rtl

@@ -101,7 +101,7 @@ which we never generate.
 from .module import GenericModule, has_port, Module, InlineBlock, InlineStatement
 from .port import Input, Output, Wire, Port, EdgeType, Junction
 from .auto_input import ClkPort
-from .net_type import NetType
+from .net_type import NetType, NetTypeFactory
 from collections import OrderedDict
 from dataclasses import dataclass
 from .memory_style import MemoryStyle
@@ -116,6 +116,7 @@ from .utils import TSimEvent, EdgeTrigger, explicit_adapt
 from textwrap import indent
 from .number import Unsigned, is_number
 from .primitives import Reg, Select
+from .sil_enum import is_enum
 from io import BytesIO
 from itertools import chain
 import re
@@ -932,6 +933,17 @@ class _Memory(GenericModule):
 
 
 
+class _Word(NetTypeFactory, net_type=Struct):
+    """
+    A Struct with a single member. The conversion between a Struct and an Unsigned keeps the bits of its members, whatever their type is.
+    The one between two Numbers keeps the value, so that's not possible if one of the types can't represent it.
+    """
+    @classmethod
+    def construct(cls, net_type: Optional[NetType], data_type: NetType):
+        if net_type is not None:
+            net_type.add_member("value", data_type)
+        return f"Word_{data_type.__name__}", data_type
+
 class Memory(GenericModule):
     INPUT = 1
     OUTPUT = 2
@@ -1043,14 +1055,24 @@ class Memory(GenericModule):
             port_config.data_type = Unsigned(port_config.data_type.get_num_bits()) if port_config.data_type is not None else None
         real_mem = _Memory(mem_config)
         # Hook up all of our ports to the internal one
+        def needs_word(data_type: NetType) -> bool:
+            # Only these are different from an Unsigned with the same number of bits
+            if not is_number(data_type) or data_type is Unsigned(data_type.get_num_bits()):
+                return False
+            return data_type.signed or not is_enum(data_type)
+
         for port_name, port in self.get_inputs().items():
             if port_name.endswith("data_in"):
+                if needs_word(port.get_net_type()):
+                    port = _Word(port.get_net_type())(value=port)
                 port = explicit_adapt(port, Unsigned(length=port.get_num_bits()))
             mem_port = getattr(real_mem, port_name)
             mem_port <<= port
             #setattr(real_mem, port_name, port)
         for port_name, port in self.get_outputs().items():
-            if port_name.endswith("data_out"):
+            if port_name.endswith("data_out") and needs_word(port.get_net_type()):
+                port <<= explicit_adapt(getattr(real_mem, port_name), _Word(port.get_net_type())).value
+            elif port_name.endswith("data_out"):
                 port <<= explicit_adapt(getattr(real_mem, port_name), port.get_net_type())
             else:
                 port <<= getattr(real_mem, port_name)
