@@ -8,7 +8,8 @@ The chapters build on each other, so if you're new here, start at the top:
 2. [Ports, wires and nets](nets.md): how modules are connected
 3. [Types](types.md): what the connections carry, and how Silicon figures it out for you
 4. [Numbers](numbers.md): ranges, operations, bits, gates with a lot of inputs, fractions and conversions
-5. [Enums](enums.md): how to give names to values
+5. [Registers, clocks and resets](registers.md): how to store values, and where the clock comes from
+6. [Enums](enums.md): how to give names to values
 
 You can read this one at any time:
 
