@@ -731,6 +731,20 @@ def _check_reset_value(module: Module) -> None:
 def _is_unknown(sim_value: Any) -> bool:
     return sim_value is None or getattr(sim_value, "value", sim_value) is None
 
+def _has_reversed_members(port: Junction) -> bool:
+    return port.is_composite() and any(reversed or _has_reversed_members(member) for member, reversed in port.get_member_junctions().values())
+
+def _check_no_reversed_members(input_port: Junction, kind: str) -> None:
+    """
+    Raises an exception if a register or latch is used for an interface with reversed members (or for something that contains one)
+    """
+    if _has_reversed_members(input_port):
+        raise SyntaxErrorException(
+            f"A {kind} can't store {input_port.get_net_type().__name__}: it has reversed members, which go from the output to the input. "
+            f"For ReadyValid interfaces, use a buffer, such as ForwardBuf, or CdcFifo between clock domains"
+        )
+
+
 class GenericReg(GenericModule):
     sim_expressions_describe = ("simulate", "_reset")
 
@@ -754,6 +768,7 @@ class GenericReg(GenericModule):
         new_net_type = self.input_port.get_net_type() if self.input_port.is_specialized() else None
         if new_net_type is None:
             raise SyntaxErrorException(f"Can't figure out output port type for Reg")
+        _check_no_reversed_members(self.input_port, "register")
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)
@@ -961,6 +976,7 @@ class GenericLatchReg(GenericModule):
         self.clk_edge = clk_edge
 
     def body(self):
+        _check_no_reversed_members(self.input_port, "register") # Otherwise, the error would be about the Select below
         r = GenericReg(self.clk_edge)
         r.input_port <<= self.input_port
         r.clock_port <<= self.clock_port
@@ -1029,6 +1045,7 @@ class GenericLatch(GenericModule):
         new_net_type = self.input_port.get_net_type() if self.input_port.is_specialized() else None
         if new_net_type is None:
             raise SyntaxErrorException(f"Can't figure out output port type for Reg")
+        _check_no_reversed_members(self.input_port, "latch")
         assert not self.output_port.is_specialized() or self.output_port.get_net_type() is new_net_type
         if not self.output_port.is_specialized():
             self.output_port.set_net_type(new_net_type)

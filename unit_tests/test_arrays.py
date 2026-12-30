@@ -342,6 +342,54 @@ def test_invalid_struct_select(net_type, select):
     assert "not supported on structs that contain interfaces with reversed members" in " ".join(str(error.value).split())
 
 
+def test_invalid_interface_in_generic_reg():
+    """The type of the struct doesn't tell that it has an interface in it"""
+    class generic_struct(Struct):
+        index = Unsigned(2)
+        data = GenericMember
+
+    class top(Module):
+        clk = ClkPort()
+        index = Input(Unsigned(2))
+        req = Input(_ArrReq)
+        out_index = Output(Unsigned(2))
+        def body(self):
+            value, stored = Wire(generic_struct), Wire(generic_struct)
+            value.index <<= self.index
+            value.data <<= self.req
+            stored <<= Reg(value)
+            self.out_index <<= stored.index
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "A register can't store" in " ".join(str(error.value).split())
+
+@pytest.mark.parametrize("store, message", (
+    (lambda s, value: Reg(value), "A register can't store"),
+    (lambda s, value: NegReg(value, clock_en=s.en), "A register can't store"),
+    (lambda s, value: LatchReg(value, enable=s.en), "A register can't store"),
+    (lambda s, value: CdcReg()(value), "A register can't store"),
+    (lambda s, value: HighLatch(value, latch_port=s.en), "A latch can't store"),
+    (lambda s, value: LowLatch(value, latch_port=s.en), "A latch can't store"),
+), ids=("Reg", "NegReg", "LatchReg", "CdcReg", "HighLatch", "LowLatch"))
+@pytest.mark.parametrize("net_type", (_ArrReq, _StructOfInterface, _StructOfInterfaces, Array(_ArrReq, 2)), ids=lambda net_type: net_type.__name__)
+def test_invalid_interface_reg(net_type, store, message):
+    """The reversed members would be driven in the wrong direction"""
+    class top(Module):
+        clk = ClkPort()
+        en = Input(logic)
+        in_port = Input(net_type)
+        out_port = Output(net_type)
+        def body(self):
+            self.out_port <<= store(self, self.in_port)
+
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(error.value).split())
+
+
 def _assign_out_of_range(self): self.out_port[4] <<= self.in1
 def _assign_negative(self): self.out_port[-1] <<= self.in1
 def _assign_element_twice(self):
