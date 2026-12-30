@@ -147,6 +147,88 @@ def test_enum_only_in_composite(support_enum, kind):
         assert text.count("`define States__busy 1'h1") == 1
         assert text.count("`define States_1__done 2'h2") == 1
 
+def _create_module(name):
+    def body(self):
+        self.o <<= self.i
+    return type(name, (Module,), {"i": Input(logic), "o": Output(logic), "body": body})
+
+@pytest.mark.parametrize("enum_names, module_name, top_name, name_prefix, expected", (
+    (("States", "States"), "States_1", "top", None, ("States", "States_2")),
+    (("States", ), "States", "top", None, ("States_1", )),
+    (("States", ), "Inner", "States", None, ("States_1", )),
+    (("my_States", ), "States", "top", "my", ("my_States_1", )), # The prefix counts as well
+    (("States", ), "States__busy", "top", None, ("States_1", )), # The values are global names too
+    (("buf", ), "Inner", "top", None, ("buf_1", )), # A keyword
+    (("wire_name", ), "Inner", "top", None, ("wire_name_1", )),
+    (("inst_name", ), "Inner", "top", None, ("inst_name_1", )),
+    (("States", ), "Inner", "top", None, ("States", )),
+), ids=("numbered", "module", "top", "prefix", "value", "keyword", "wire", "instance", "none"))
+def test_enum_name_collision(enum_names, module_name, top_name, name_prefix, expected):
+    """
+    Nothing else in the generated code can have the name of an enum
+    """
+    enums = [EnumNet(Enum(name, f"idle busy value_{idx}", start=0)) for idx, name in enumerate(enum_names)]
+    def body(self):
+        self.inst_name = _create_module(module_name)()
+        self.inst_name.i <<= self.i
+        self.wire_name = Wire(logic)
+        self.wire_name <<= ~self.inst_name.o
+        self.o <<= self.wire_name
+        for idx in range(len(enums)):
+            port = getattr(self, f"b{idx}")
+            port <<= getattr(self, f"a{idx}")
+    ports = {"i": Input(logic), "o": Output(logic)}
+    for idx, net_type in enumerate(enums):
+        ports.update({f"a{idx}": Input(net_type), f"b{idx}": Output(net_type)})
+    top = type(top_name, (Module,), {**ports, "body": body})
+
+    with Netlist().elaborate() as netlist:
+        top()
+
+    def generate(support_enum):
+        rtl = StrStream()
+        back_end = SystemVerilog(rtl)
+        back_end.support_enum = support_enum
+        netlist.generate(back_end, name_prefix=name_prefix)
+        return str(rtl)
+
+    text = generate(True)
+    for idx, name in enumerate(expected):
+        assert f"}} {name};" in text
+        assert f"{name}__busy=2'h1" in text
+        assert f"input {name} a{idx}," in text
+    # Macros have nothing to do with other names
+    text = generate(False)
+    assert f"`define {enum_names[0]}__busy 2'h1" in text
+
+@pytest.mark.parametrize("support_enum", [False, True])
+def test_enum_value_name_collision(support_enum):
+    """
+    The names of the values have the name of the enum in them, and these can be the same for different enums
+    """
+    first = Enum("A", "x b__c", start=0)
+    second = Enum("A__b", "c x", start=0)
+
+    class top(Module):
+        a = Output(EnumNet(first))
+        b = Output(EnumNet(second))
+        def body(self):
+            self.a <<= first.b__c
+            self.b <<= second.c
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    back_end = SystemVerilog(rtl)
+    back_end.support_enum = support_enum
+    netlist.generate(back_end)
+    text = str(rtl)
+    prefix, assign = ("", "=") if support_enum else ("`", " ")
+    assert text.count(f"A__b__c{assign}1'h1") == 1
+    assert text.count(f"A__b_1__c{assign}1'h0") == 1
+    assert f"assign a = {prefix}A__b__c;" in text
+    assert f"assign b = {prefix}A__b_1__c;" in text
+
 def test_local_enum_cast():
     first = EnumNet(Enum("States", "idle busy", start=0))
     second = EnumNet(Enum("States", "idle done", start=0))

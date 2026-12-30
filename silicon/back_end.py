@@ -41,18 +41,34 @@ class BackEnd(object):
     def _create_enum_names(self, netlist: 'Netlist') -> Dict['NetType', str]:
         """
         Returns the names of the enums in the generated code. Different Python enums can have the same name, if they are local to a class
-        or a function, but the generated definitions are global.
+        or a function, but the generated definitions are global. That's also why neither the enums nor their values can have the same name
+        as anything else.
         """
+        used_names = self._get_names_without_enums(netlist)
         # A numbered name must not be the same as the original name of another type
-        used_names = set(netlist.net_types)
+        unavailable_names = used_names.union(netlist.net_types)
         ret_val = {}
-        for name, net_types in netlist.net_types.items():
+        for original_name, net_types in netlist.net_types.items():
             for net_type in filter(is_enum, dict.fromkeys(net_types)):
-                if net_type is net_types[0]:
-                    ret_val[net_type] = name
-                else:
-                    ret_val[net_type] = get_numbered_name(name, 1, used_names)
-                    used_names.add(ret_val[net_type])
+                name = original_name if net_type is net_types[0] and original_name not in used_names else get_numbered_name(original_name, 1, unavailable_names)
+                while not used_names.isdisjoint(net_type.get_value_names(name)):
+                    unavailable_names.add(name)
+                    name = get_numbered_name(original_name, 1, unavailable_names)
+                ret_val[net_type] = name
+                new_names = {name, *net_type.get_value_names(name)}
+                used_names |= new_names
+                unavailable_names |= new_names
+        return ret_val
+
+    def _get_names_without_enums(self, netlist: 'Netlist') -> Set[str]:
+        """
+        Returns the names in the generated code that enums and their values can't have: keywords, modules, instances and nets
+        """
+        ret_val = {*self.get_reserved_names(), *self._module_names.values()}
+        ret_val.update(module._impl.get_name() for module in netlist.modules if module is not netlist.top_level)
+        for xnet in netlist.xnets:
+            for names in xnet.scoped_names.values():
+                ret_val.update(names)
         return ret_val
 
     def get_enum_name(self, net_type: 'NetType') -> str:
@@ -182,6 +198,10 @@ class SystemVerilog(BackEnd):
         self.support_cast = True
         self.yosys_fix = False
         self.indent_level = 0
+
+    def _get_names_without_enums(self, netlist: 'Netlist') -> Set[str]:
+        # Without 'support_enum', the values are macros: these have nothing to do with other names
+        return super()._get_names_without_enums(netlist) if self.support_enum else set()
 
     def _generate_file_name_for_module(self, module: 'Module', file_names: Optional[Union[Union[str, Path], Dict[type, Union[str, Path]]]] = None, out_dir: Optional[Union[str, Path]] = None) -> str:
         if file_names is not None:

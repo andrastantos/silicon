@@ -79,7 +79,18 @@ class EnumNet(Number):
         def generate_const_val(cls, value: Optional[Enum], back_end: 'BackEnd') -> str:
             assert back_end.language == "SystemVerilog"
             prefix = "" if back_end.support_enum else "`"
-            return f"{prefix}{back_end.get_enum_name(cls)}__{value.name}"
+            return f"{prefix}{cls._get_value_name(back_end.get_enum_name(cls), value)}"
+
+        @classmethod
+        def _get_value_name(cls, enum_name: str, value: Enum) -> str:
+            return f"{enum_name}__{value.name}"
+
+        @classmethod
+        def get_value_names(cls, enum_name: str) -> Sequence[str]:
+            """
+            Returns the names of all the values in the generated code, if the enum is called 'enum_name' there
+            """
+            return tuple(cls._get_value_name(enum_name, value) for value in cls.base_type)
 
         @classmethod
         def convert_to_vcd_type(cls, value: Optional[Union['EnumNet', 'EnumNet.NetValue']]) -> Any:
