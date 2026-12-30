@@ -1739,6 +1739,64 @@ def test_type_from_whole_floats():
     assert Number(min_val=0, max_val=510 / 2) is Unsigned(8)
     assert Unsigned(16 / 2) is Unsigned(8)
 
+_digit = Number(min_val=0, max_val=9)
+
+@pytest.mark.parametrize("function, input_type, expression, result_type, results", (
+    (increment, Unsigned(4), lambda a: a, Unsigned(4), {0: 1, 14: 15, 15: 0}),
+    (increment, Signed(4), lambda a: a, Signed(4), {-8: -7, -1: 0, 7: -8}),
+    (increment, logic, lambda a: a, logic, {0: 1, 1: 0}),
+    (increment, _digit, lambda a: a, Unsigned(4), {0: 1, 9: 10}),
+    (increment, Number(min_val=-3, max_val=5), lambda a: a, Signed(4), {-3: -2, 5: 6}),
+    (increment, Number(length=4, signed=False, precision=2), lambda a: a, Number(length=4, signed=False, precision=2), {1.25: 2.25, 3.25: 0.25}),
+    # The range of these is calculated by Silicon
+    (increment, Unsigned(8), lambda a: a & 0x55, Unsigned(7), {0x54: 0x55, 0x55: 0x56}),
+    (increment, Unsigned(8), lambda a: a + 1, Unsigned(9), {255: 257}),
+    (increment, logic, lambda a: Select(a, 3, 5), Unsigned(3), {0: 4, 1: 6}),
+    (decrement, Unsigned(4), lambda a: a, Unsigned(4), {15: 14, 1: 0, 0: 15}),
+    (decrement, Signed(4), lambda a: a, Signed(4), {7: 6, 0: -1, -8: 7}),
+    (decrement, _digit, lambda a: a, Unsigned(4), {9: 8, 0: 15}),
+    (decrement, Unsigned(8), lambda a: a | 1, Unsigned(8), {255: 254, 0: 0}),
+), ids=str)
+def test_increment_decrement(function, input_type, expression, result_type, results):
+    class Change(Module):
+        a = Input()
+        y = Output()
+        def body(self):
+            self.y <<= function(self.a)
+    sim_results = {}
+    class top(Module):
+        a = Input(input_type)
+        y = Output()
+        def body(self):
+            self.change = Change()
+            self.change.a <<= expression(self.a)
+            self.y <<= self.change.y
+        def simulate(self):
+            for value in results:
+                self.a <<= value
+                yield 1
+                sim_results[value] = float(self.y.sim_value)
+    with Netlist().elaborate() as netlist:
+        inst = top()
+    assert inst.y.get_net_type() is result_type
+    netlist.simulate(False)
+    assert sim_results == results
+
+def test_increment_needs_a_decision_at_the_end_of_the_range():
+    """
+    An incremented digit can be 10, which is not a digit
+    """
+    class top(Module):
+        clk = ClkPort()
+        y = Output(_digit)
+        def body(self):
+            count = Wire(_digit)
+            count <<= Reg(increment(count))
+            self.y <<= count
+    with pytest.raises(SyntaxErrorException, match="Can't generate adaptor"):
+        with Netlist().elaborate():
+            top()
+
 if __name__ == "__main__":
     #test_sim_value_fract()
     #test_sim_value_int()

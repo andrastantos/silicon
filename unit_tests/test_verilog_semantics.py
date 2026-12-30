@@ -954,6 +954,23 @@ def _(s): s.o <<= bool_gate(s.a)
 @case("abs_signed", {"a": S(4)})
 def _(s): s.o <<= abs(s.a)
 
+# These keep the number of bits
+_DIGIT = Number(min_val=0, max_val=9)
+@case("increment", {"a": U(4)})
+def _(s): s.o <<= increment(s.a)
+@case("increment_signed", {"a": S(4)})
+def _(s): s.o <<= increment(s.a)
+@case("increment_digit", {"a": _DIGIT})
+def _(s): s.o <<= increment(s.a)
+@case("increment_fractional", {"a": SF42})
+def _(s): s.o <<= increment(s.a)
+@case("decrement", {"a": U(4)})
+def _(s): s.o <<= decrement(s.a)
+@case("decrement_signed", {"a": S(4)})
+def _(s): s.o <<= decrement(s.a)
+@case("decrement_digit", {"a": _DIGIT})
+def _(s): s.o <<= decrement(s.a)
+
 # Self-determined contexts: these were always fine
 @case("concat_not", {"a": U(4), "b": U(4)})
 def _(s): s.o <<= concat(~s.a, s.b)
