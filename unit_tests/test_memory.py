@@ -1016,7 +1016,7 @@ def test_data_types(data_type, values):
 
 def test_array_data():
     """
-    Memories can store Arrays. The first element has the highest bits, just like the first member of a Struct
+    Memories can store Arrays. The first element has the lowest bits, just like the first member of a Struct
     """
     array = Array(Signed(4), 3)
     class top(Module):
@@ -1026,7 +1026,7 @@ def test_array_data():
         write_en = Input(logic)
         data_out = Output(array)
         def body(self):
-            config = MemoryConfig((MemoryPortConfig(Unsigned(1), array, registered_input=True, registered_output=False), ), init_content=lambda width, depth: (value for value in (0x12f, 0x456)))
+            config = MemoryConfig((MemoryPortConfig(Unsigned(1), array, registered_input=True, registered_output=False), ), init_content=lambda width, depth: (value for value in (0xf21, 0x654)))
             self.memory = Memory(config)
             self.memory.addr <<= self.addr
             self.memory.data_in <<= self.data_in

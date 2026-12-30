@@ -8,7 +8,7 @@ module Top (
 	output logic [7:0] outp_b
 );
 
-	assign {outp_r, outp_g, outp_b} = in1;
+	assign {outp_b, outp_g, outp_r} = in1;
 
 endmodule
 

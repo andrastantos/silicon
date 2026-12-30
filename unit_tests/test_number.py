@@ -1075,7 +1075,7 @@ def test_sim_values_are_integers():
                 (f > 2, 1), (f == a, 0), (f[2:0], 2), (f[-1:-2], 1),
                 (self.color == Color.green, 1), (self.color != Color.green, 0),
                 (a[2], 1), (s[3:1], 6), (concat(a, s), 0x5d), (Select(a[0], s, a), 5), (Reg(a, clock_port=self.f[-2]), None),
-                (Unsigned(2)(a), 1), (Signed(3)(a), -3), (self.pair.b, -3), (self.pair_bits, 0x5d),
+                (Unsigned(2)(a), 1), (Signed(3)(a), -3), (self.pair.b, -3), (self.pair_bits, 0x6d),
             ))
 
         def simulate(self):

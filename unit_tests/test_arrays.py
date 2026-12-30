@@ -411,20 +411,54 @@ def _convert(input_type, output_type, convert):
     netlist.generate(SystemVerilog(rtl))
     return str(rtl)
 
+def test_array_number_conversion_sim():
+    """
+    Every element is where a slice with its index is. The same goes for Arrays in Structs, which start with their first member.
+    """
+    class WithArray(Struct):
+        flags = Array(logic, 3)
+        numbers = Array(Signed(4), 2)
+        last = Unsigned(2)
+    class top(Module):
+        in1 = Input(Unsigned(13))
+        bits = Output(Array(logic, 13))
+        members = Output(WithArray)
+        back = Output(Unsigned(13))
+        def body(self):
+            self.bits <<= explicit_adapt(self.in1, Array(logic, 13))
+            self.members <<= explicit_adapt(self.in1, WithArray)
+            self.back <<= explicit_adapt(self.members, Unsigned(13))
+        def simulate(self):
+            for value in (0, 1, 0x1234, 0x0f0f, 0x1fff, 0x0aa9):
+                self.in1 <<= value
+                yield 10
+                signed = lambda bits: bits - 16 if bits > 7 else bits
+                assert [self.bits[idx].sim_value for idx in range(13)] == [value >> idx & 1 for idx in range(13)]
+                assert [self.members.flags[idx].sim_value for idx in range(3)] == [value >> idx & 1 for idx in range(3)]
+                assert [self.members.numbers[idx].sim_value for idx in range(2)] == [signed(value >> 3 & 15), signed(value >> 7 & 15)]
+                assert self.members.last.sim_value == value >> 11
+                assert self.back.sim_value == value
+                checked.append(value)
+    checked = []
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert len(checked) == 6
+
 def test_array_number_conversion():
     """
     Arrays are converted the same way as a Struct with the same members
     """
     array, number = Array(Signed(4), 3), Unsigned(12)
-    to_number = "assign out1 = {in1_element_0, in1_element_1, in1_element_2};"
-    from_number = "assign {out1_element_0, out1_element_1, out1_element_2} = in1;"
+    to_number = "assign out1 = {in1_element_2, in1_element_1, in1_element_0};"
+    from_number = "assign {out1_element_2, out1_element_1, out1_element_0} = in1;"
     assert to_number in _convert(array, number, lambda value: explicit_adapt(value, number))
     assert to_number in _convert(array, number, number)
     assert from_number in _convert(number, array, lambda value: explicit_adapt(value, array))
     assert from_number in _convert(number, array, array)
     assert from_number in _convert(number, array, lambda value: value)
     # Interfaces are fine as long as every member goes the same way
-    assert "{in1_element_0_data, in1_element_0_valid, in1_element_1_data, in1_element_1_valid}" in _convert(Array(_NoHandshake, 2), Unsigned(8), Unsigned(8))
+    assert "{in1_element_1_valid, in1_element_1_data, in1_element_0_valid, in1_element_0_data}" in _convert(Array(_NoHandshake, 2), Unsigned(8), Unsigned(8))
 
 @pytest.mark.parametrize("input_type, output_type, convert, message", (
     (Array(Unsigned(4), 2), Unsigned(8), lambda value: value, "Can't generate adaptor"),

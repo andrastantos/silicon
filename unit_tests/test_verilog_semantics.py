@@ -352,7 +352,7 @@ def _(s):
     s.structs[0] <<= s.structs.element_1
     s.p <<= concat(explicit_adapt(s.structs.element_1, U(7)), explicit_adapt(s.structs.element_0, U(7)))
 
-# Arrays from and to numbers: element_0 has the highest bits
+# Arrays from and to numbers: element_0 has the lowest bits
 @case("array_from_number", {"a": U(12), "b": U(7), "k": U(7)}, ("o", "p", "q"))
 def _(s):
     numbers = explicit_adapt(s.a, Array(S(4), 3))
@@ -2348,10 +2348,10 @@ def test_initial_value_without_reset(kind: str, data: str):
         elif data == "struct_from_number":
             initial_value = cast(U(7)(90))
         else:
-            # The same bits: 101 for 's', 1010 for 'f'
+            # The same bits: 1011 for 'f', 010 for 's'
             initial_value = Wire(InnerStruct)
-            initial_value.s <<= -3
-            initial_value.f <<= Number(length=4, signed=True, precision=2)(-1.5)
+            initial_value.s <<= 2
+            initial_value.f <<= Number(length=4, signed=True, precision=2)(-1.25)
         ports = {"reset_port": 0, "reset_value_port": initial_value}
         if kind == "reg":
             q = Reg(cast(s.a), clock_port=s.clk, clock_en=s.en, **ports)
@@ -2699,8 +2699,8 @@ def test_number_to_struct(kind: str, implicit: bool, width: int):
     verilog_results, _ = simulate_verilog(dut, inputs, ("o", "p"), vectors, widths, work_dir)
     expected = [step["a"] ^ {"expression": 5, "invert": (1 << width) - 1}.get(kind, 0) for step in vectors]
     # Check after the clock edge: the register has the value by then
-    assert [(row["o"] & 7) << 5 | row["p"] for row in silicon_results[1::2]] == expected[1::2]
-    assert [row["o"] << 5 | row["p"] for row in verilog_results[1::2]] == expected[1::2]
+    assert [row["o"] & 7 | row["p"] << 3 for row in silicon_results[1::2]] == expected[1::2]
+    assert [row["o"] | row["p"] << 3 for row in verilog_results[1::2]] == expected[1::2]
 
 
 @pytest.mark.parametrize("implicit", (False, True))

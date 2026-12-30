@@ -262,7 +262,7 @@ def test_struct_to_number(mode: str = "rtl"):
                 self.in1.g <<= g
                 self.in1.b <<= b
                 yield 0
-                expected = r << pixel_width * 2 | g << pixel_width | b
+                expected = b << pixel_width * 2 | g << pixel_width | r
                 actual = self.outp.sim_value
                 assert actual == expected, f"Expected {expected:x}, got {actual:x} for rgb: {r:x},{g:x},{b:x}"
 
@@ -289,7 +289,7 @@ def test_number_to_struct(mode: str = "rtl"):
 
         def simulate(self):
             def test(r,g,b):
-                self.in1 <<= r << pixel_width * 2 | g << pixel_width | b
+                self.in1 <<= b << pixel_width * 2 | g << pixel_width | r
                 yield 0
                 assert self.outp.r == r, f"Expected R {r:x}, got {self.outp.r.sim_value:x} for rgb: {r:x},{g:x},{b:x}"
                 assert self.outp.g == g, f"Expected G {g:x}, got {self.outp.g.sim_value:x} for rgb: {r:x},{g:x},{b:x}"
@@ -336,7 +336,7 @@ def test_struct_number_conversion_sim():
 
         def simulate(self) -> TSimEvent:
             for s, f, u in ((0, 0, 0), (7, 31, 31), (8, 32, 16), (15, 63, 1), (9, 5, 22), (3, 42, 7)):
-                bits = s << 11 | f << 5 | u # The first member has the highest bits
+                bits = u << 10 | f << 4 | s # The first member has the lowest bits
                 self.num_in <<= bits
                 yield 10
                 assert self.s_out.sim_value == (s if s < 8 else s - 16)
@@ -1186,7 +1186,7 @@ def test_member_order():
 
 def test_positional_values_in_declaration_order():
     """
-    Values without names go to the members in the order of their declaration, and the first member has the highest bits
+    Values without names go to the members in the order of their declaration, and the first member has the lowest bits
     """
     class Color(Struct):
         r = Unsigned(4)
@@ -1209,7 +1209,7 @@ def test_positional_values_in_declaration_order():
     with Netlist().elaborate() as netlist:
         top()
     netlist.simulate(False)
-    assert results == [7, 0x789, 0x123, 4]
+    assert results == [7, 0x987, 0x321, 6]
 
 @pytest.mark.parametrize("old_type, new_type, member_names", (
     (_Pixel, Unsigned(8), ("", )),

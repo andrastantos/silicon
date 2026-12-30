@@ -9,7 +9,7 @@ module Top (
 	output logic [23:0] outp
 );
 
-	assign outp = {in1_r, in1_g, in1_b};
+	assign outp = {in1_b, in1_g, in1_r};
 
 endmodule
 

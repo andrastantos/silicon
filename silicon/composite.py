@@ -52,7 +52,7 @@ class Composite(NetType):
     def _init_members(cls):
         cls.members = OrderedDict()
         # Members are in the order of their declaration, the ones of the base classes first. This is the order of the bits as well, the
-        # first member being the highest. (dir() would return the names in alphabetical order.)
+        # first member being the lowest. (dir() would return the names in alphabetical order.)
         # We need our own list of names, because add_member changes __dict__.
         names = OrderedDict.fromkeys(name for base in reversed(cls.__mro__) for name in vars(base))
         for name in names:
@@ -203,7 +203,8 @@ class _PackedComposite(Composite, support_reverse=False):
     """
     The base of the composites that can be converted to and from numbers: Structs and Arrays.
 
-    The bits of the number are the bits of the members, the first member being the highest. For Arrays, that's 'element_0'.
+    The bits of the number are the bits of the members, the first member being the lowest. For Arrays, that's 'element_0'.
+    This way, the index of an element tells where its bits are.
     """
     def __init_subclass__(cls):
         cls._init_members()
@@ -224,7 +225,8 @@ class _PackedComposite(Composite, support_reverse=False):
             ret_val = ""
             op_precedence = back_end.get_operator_precedence("{}")
             ret_val += "{"
-            members = self.input_port.get_leaf_member_junctions()
+            # The first member has the lowest bits, but Verilog starts with the highest ones
+            members = reversed(self.input_port.get_leaf_member_junctions())
             for idx, (member) in enumerate(members):
                 name, _ = member.get_rhs_expression(back_end, target_namespace)
                 if idx != 0:
@@ -239,7 +241,7 @@ class _PackedComposite(Composite, support_reverse=False):
                 yield inputs
                 xnets = self._impl.netlist.get_xnets_for_junction(self.input_port)
                 value = 0
-                for xnet, _ in xnets.values():
+                for xnet, _ in reversed(xnets.values()):
                     # We need the bit-pattern of the members and not their value: these are different for fractional and negative numbers.
                     bits = get_sim_bits(xnet.sim_value)
                     if bits is None:
@@ -309,7 +311,7 @@ class _PackedComposite(Composite, support_reverse=False):
             if value is None:
                 return None
             ret_val = []
-            for member in reversed(self.output_port.get_leaf_member_junctions()):
+            for member in self.output_port.get_leaf_member_junctions():
                 net_type = member.get_net_type()
                 num_bits = net_type.get_num_bits()
                 bits = value & ((1 << num_bits) - 1)
@@ -324,7 +326,6 @@ class _PackedComposite(Composite, support_reverse=False):
                         # Not one of the values of the enum, so there's no name for it
                         return None
                 ret_val.append((member, member_value))
-            ret_val.reverse()
             return ret_val
 
         def generate_inline_statement(self, back_end: 'BackEnd', target_namespace: Module) -> str:
@@ -333,7 +334,8 @@ class _PackedComposite(Composite, support_reverse=False):
             ret_val = "assign "
             ret_val += "{"
             xnets = self._impl.netlist.get_xnets_for_junction(self.output_port)
-            for idx, (xnet, _) in enumerate(xnets.values()):
+            # The first member has the lowest bits, but Verilog starts with the highest ones
+            for idx, (xnet, _) in enumerate(reversed(xnets.values())):
                 name = xnet.get_lhs_name(target_namespace, back_end, allow_implicit=True)
                 assert name is not None
                 if idx != 0:
@@ -352,7 +354,7 @@ class _PackedComposite(Composite, support_reverse=False):
                 yield inputs
                 members = self.output_port.get_leaf_member_junctions()
                 value = get_sim_bits(self.input_port.sim_value)
-                for member in reversed(members):
+                for member in members:
                     if value is None:
                         member <<= None
                     else:

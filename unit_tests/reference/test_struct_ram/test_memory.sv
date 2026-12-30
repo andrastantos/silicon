@@ -55,12 +55,12 @@ module Memory (
 	logic [7:0] addr_reg;
 	always @(posedge clk) begin
 		if (write_en) begin
-			mem[addr] <= {data_in_r, data_in_g, data_in_b};
+			mem[addr] <= {data_in_b, data_in_g, data_in_r};
 		end
 		addr_reg <= addr;
 	end
 	assign real_mem_data_out = mem[addr_reg];
-	assign {data_out_r, data_out_g, data_out_b} = real_mem_data_out;
+	assign {data_out_b, data_out_g, data_out_r} = real_mem_data_out;
 
 endmodule
 
