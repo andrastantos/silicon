@@ -2613,6 +2613,33 @@ def test_enum_assignments(name: str, is_member: bool, support_enum: bool):
     assert len(set(row["o"] for row in silicon_results[4:])) >= 4
 
 
+class SignedState(enum.Enum):
+    zero = 0
+    one = 1
+    minus_two = -2
+    minus_one = -1
+
+@requires_iverilog
+@pytest.mark.parametrize("support_enum", (False, True))
+def test_signed_enum_register(support_enum: bool):
+    """
+    A reset must not make the value of a signed enum unsigned: '>>>' would shift in zeros
+    """
+    inputs = {"clk": logic, "r": logic, "a": Number(length=2, signed=True, precision=1)}
+    def body(s):
+        s.o <<= S(2)(Reg(EnumNet(SignedState)(S(2)(s.a)), reset_port=s.r))
+
+    name = f"signed_enum_register_{support_enum}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vectors = [{"clk": clk, "r": r, "a": a / 2} for r in (1, 0) for a in range(-2, 2) for clk in (0, 1)]
+    dut = make_dut(name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir, support_enum)
+    assert [row["o"] for row in silicon_results[1::2]] == [0] * 4 + [-1, -1, 0, 0]
+    assert [row["o"] & 3 for row in silicon_results[1:]] == [row["o"] for row in verilog_results[1:]]
+
+
 class ColorPassThrough(Module):
     i = Input(EnumNet(Color))
     o = Output(EnumNet(Color))

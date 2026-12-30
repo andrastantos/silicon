@@ -202,7 +202,7 @@ class EnumNet(Number):
             if back_end.support_enum:
                 return cls.generate_const_val(cls.get_default_sim_value(), back_end)
             val = cls.get_default_sim_value().value
-            return f"{cls.get_num_bits()}'h{val & ((1 << cls.get_num_bits()) - 1):x}"
+            return f"{cls.get_num_bits()}'{'s' if cls.signed else ''}h{val & ((1 << cls.get_num_bits()) - 1):x}"
         @classmethod
         def get_default_sim_value(cls) -> Any:
             return first(cls.base_type)
