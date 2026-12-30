@@ -627,6 +627,23 @@ def test_enum_adapt2_sim():
     test_enum_adapt2("sim")
 
 
+@pytest.mark.parametrize("enum_type", (Enum, enum.Enum), ids=("silicon", "python"))
+@pytest.mark.parametrize("junction", (Input, Output, Wire))
+def test_enum_is_not_a_net_type(junction, enum_type):
+    class States(enum_type):
+        idle = 0
+        busy = 1
+    with pytest.raises(SyntaxErrorException, match="States is an enum, not a net type. Use EnumNet\\(States\\) instead"):
+        junction(States)
+    junction(EnumNet(States))
+
+@pytest.mark.parametrize("not_a_type", (8, "logic", int, Unsigned), ids=("number", "string", "class", "function"))
+@pytest.mark.parametrize("junction", (Input, Output, Wire))
+def test_junction_needs_a_net_type(junction, not_a_type):
+    with pytest.raises(SyntaxErrorException) as error:
+        junction(not_a_type)
+    assert "is not a net type. Use something like logic, Unsigned(8) or a Struct instead" in " ".join(str(error.value).split())
+
 if __name__ == "__main__":
     #test_enum1()
     #test_enum_const()
