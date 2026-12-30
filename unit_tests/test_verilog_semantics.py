@@ -1007,12 +1007,14 @@ def assert_no_self_assignment(sv_file: Path) -> None:
     assert not bad, f"nets assigned to themselves in {sv_file}: {bad[:3]}"
 
 
-def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path):
+def simulate_verilog(dut: type, inputs, outputs, vectors, widths, work_dir: Path, support_enum: bool = False):
     name = dut.__name__
     sv_file = work_dir / f"{name}.sv"
     with Netlist().elaborate() as netlist:
         dut()
-    netlist.generate(SystemVerilog(), file_names=str(sv_file))
+    back_end = SystemVerilog()
+    back_end.support_enum = support_enum
+    netlist.generate(back_end, file_names=str(sv_file))
     assert_quartus_compatible(sv_file)
     assert_no_self_assignment(sv_file)
 
@@ -2452,6 +2454,98 @@ def test_narrow_signed_port_connection(expression: str, is_member: bool):
     verilog_results, sv_file = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir)
     assert [row["o"] & 255 for row in silicon_results] == [row["o"] for row in verilog_results], sv_file
     assert any(row["o"] < 0 for row in silicon_results)
+
+
+class Color(enum.Enum):
+    red = 0
+    green = 1
+    blue = 2
+    pink = 3
+
+class ColorStruct(Struct):
+    color = EnumNet(Color)
+    data = U(2)
+
+class UnconnectedColor(Module):
+    o = Output(EnumNet(Color))
+    def body(self):
+        unconnected = Wire(EnumNet(Color))
+        self.o <<= unconnected
+
+ENUM_CASES = {
+    "reg": lambda s, a, b, c: Reg(a, reset_port=s.r),
+    "reg_enable": lambda s, a, b, c: Reg(a, clock_en=s.en),
+    "reg_reset_enable": lambda s, a, b, c: Reg(a, reset_port=s.r, clock_en=s.en),
+    "reg_reset_value": lambda s, a, b, c: Reg(a, reset_port=s.r, reset_value_port=b, clock_en=s.en),
+    "latch": lambda s, a, b, c: HighLatch(a, latch_port=s.en, reset_port=s.r),
+    "latch_reset_value": lambda s, a, b, c: HighLatch(a, latch_port=s.en, reset_port=s.r, reset_value_port=b),
+    "latch_reg": lambda s, a, b, c: LatchReg(a, enable=s.en, reset_port=s.r),
+    "select_2": lambda s, a, b, c: Select(s.en, a, b),
+    "select_3": lambda s, a, b, c: Select(Select(s.n == 3, s.n, 0), a, b, c),
+    "select_4": lambda s, a, b, c: Select(s.n, a, b, c, a),
+    "select_default": lambda s, a, b, c: Select(s.n, a, b, default_port=c),
+    "select_one": lambda s, a, b, c: SelectOne(s.n == 0, a, s.n == 1, b, default_port=c),
+    "select_first": lambda s, a, b, c: SelectFirst(s.n[0], a, s.en, b, default_port=c),
+    "select_first_unknown": lambda s, a, b, c: SelectFirst(s.n[0], a, s.en, b),
+    "select_none": lambda s, a, b, c: Select(s.en, a, None),
+    "nested": lambda s, a, b, c: Select(s.en, Select(s.n[0], a, b), Reg(SelectFirst(s.n[1], b, default_port=c), reset_port=s.r)),
+}
+
+@requires_iverilog
+@pytest.mark.parametrize("support_enum", (False, True))
+@pytest.mark.parametrize("is_member", (False, True))
+@pytest.mark.parametrize("name", list(ENUM_CASES))
+def test_enum_assignments(name: str, is_member: bool, support_enum: bool):
+    """
+    Only values of its own type can be assigned to an enum in the generated code. Numbers, and the results of most operations need a cast.
+    """
+    inputs = {"clk": logic, "r": logic, "en": logic, "n": U(2), "a": U(2), "b": U(2), "c": U(2)}
+    def body(s):
+        values = []
+        for port in (s.a, s.b, s.c):
+            value = EnumNet(Color)(port)
+            if is_member:
+                member = Wire(ColorStruct)
+                member.color <<= value
+                member.data <<= ~port
+                value = member
+            values.append(value)
+        result = Wire(ColorStruct if is_member else EnumNet(Color))
+        result <<= ENUM_CASES[name](s, *values)
+        s.o <<= U(2)(result.color) if is_member else U(2)(result)
+
+    rnd = random.Random(1)
+    vectors = []
+    for idx in range(60):
+        step = {port: rnd.randrange(1 << net_type.length) for port, net_type in inputs.items() if port != "clk"}
+        if idx < 2:
+            step.update({"r": 1, "en": 1})
+        vectors += [{**step, "clk": 0}, {**step, "clk": 1}]
+    dut_name = f"enum_{name}_{is_member}_{support_enum}"
+    work_dir = OUTPUT_DIR / dut_name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dut = make_dut(dut_name, inputs, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, inputs, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, inputs, ("o", ), vectors, widths, work_dir, support_enum)
+    assert silicon_results[4:] == verilog_results[4:]
+    assert len(set(row["o"] for row in silicon_results[4:])) >= 4
+
+
+@requires_iverilog
+@pytest.mark.parametrize("support_enum", (False, True))
+def test_unconnected_enum(support_enum: bool):
+    def body(s):
+        s.sub = UnconnectedColor()
+        s.o <<= Select(s.a, U(2)(s.sub.o), 3)
+
+    name = f"unconnected_enum_{support_enum}"
+    work_dir = OUTPUT_DIR / name
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vectors = [{"a": 0}, {"a": 1}]
+    dut = make_dut(name, {"a": logic}, ("o", ), body)
+    silicon_results, widths = simulate_silicon(dut, {"a": logic}, ("o", ), vectors, work_dir)
+    verilog_results, _ = simulate_verilog(dut, {"a": logic}, ("o", ), vectors, widths, work_dir, support_enum)
+    assert silicon_results == verilog_results == [{"o": None}, {"o": 3}]
 
 
 SIGNED_REG_EXPRESSIONS = {

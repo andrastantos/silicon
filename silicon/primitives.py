@@ -99,6 +99,17 @@ def _zero(output_port: Junction) -> str:
     """The all-0 filler of an and-or select: it must be signed for a signed output, or it makes the whole expression unsigned"""
     return f"{output_port.get_net_type().length}'{'s' if _is_signed(output_port) else ''}b0"
 
+def _cast_operation(expression: str, precedence: int, output_port: Junction, back_end: 'BackEnd') -> Tuple[str, int]:
+    """
+    Casts an expression with '?:' or '|' operators to the type of 'output_port', if that's an enum in the generated code.
+
+    The result of '|' is a number, which can't be assigned to an enum. The result of '?:' is an enum if both of its values are, but Icarus
+    Verilog doesn't accept that either.
+    """
+    if back_end.support_enum and is_enum(output_port.get_net_type()):
+        return f"{output_port.get_net_type().generate_type_ref(back_end)}'({expression})", back_end.cast_precedence()
+    return expression, precedence
+
 def _get_select_expression(choices: Sequence[Tuple[str, str]], default: str) -> str:
     """
     Returns a Python expression for simulation: the value from the first (condition, value) pair, where the condition is true
@@ -298,7 +309,7 @@ class Select(Module):
             #ret_val += default_expression
             back_end_width = _get_and_or_width(value_ports.values(), output_port)
 
-        return ret_val, final_precedence, back_end_width
+        return *_cast_operation(ret_val, final_precedence, output_port, back_end), back_end_width
 
     def is_combinational(self) -> bool:
         """
@@ -506,10 +517,6 @@ class SelectOne(_SelectOneHot):
         assert back_end.language == "SystemVerilog"
         ret_val = ""
         zero = _zero(output_port)
-        # We have to be careful here: we do a bunch of or-s, and selects to 0. That works with bit-vectors, but doesn't work
-        # with enums: those need a type-conversion.
-        # TODO: this is a really hacky way to solve the problem, but the issue is that the type-conversion happens *for this partuclar primitive*
-        #       and only *in RTL*. In essence, we don't generate valid RTL for enums as they don't support or-s in SystemVerilog.
         op_precedence = back_end.get_operator_precedence("?:",None)
         final_precedence = back_end.get_operator_precedence("|",False)
         prefix = "\n\t" if len(selector_to_value_map) >= self.outline_limit else ""
@@ -532,12 +539,8 @@ class SelectOne(_SelectOneHot):
         else:
             assert ret_val[-2:] == "| "
             ret_val = ret_val[:-2] # delete the last '|'
-        if back_end.support_enum:
-            if is_enum(output_port.get_net_type()):
-                ret_val = f"{output_port.get_net_type().generate_type_ref(back_end)}'({ret_val})"
-                final_precedence = back_end.cast_precedence()
         value_ports = tuple(selector_to_value_map.values()) + (() if default_member is None else (default_member, ))
-        return ret_val, final_precedence, _get_and_or_width(value_ports, output_port)
+        return *_cast_operation(ret_val, final_precedence, output_port, back_end), _get_and_or_width(value_ports, output_port)
 
 class SelectFirst(_SelectOneHot):
     """
@@ -614,7 +617,7 @@ class SelectFirst(_SelectOneHot):
             ret_val += f"{selector_expression} ? {value_expression} : "
         default_expression, _ = _get_value_expression(default_port, back_end, target_namespace, output_port.get_net_type(), op_precedence, output_port)
         ret_val += default_expression
-        return ret_val, op_precedence, _get_values_width((*value_ports.values(), default_port), output_port)
+        return *_cast_operation(ret_val, op_precedence, output_port, back_end), _get_values_width((*value_ports.values(), default_port), output_port)
 
 
 """
@@ -835,6 +838,8 @@ class GenericReg(GenericModule):
             input_expression = f"{enable_expression} ? {input_expression} : {output_name}"
             input_precedence = back_end.get_operator_precedence("?:")
         if not self.reset_port.has_driver():
+            if self.clock_en.has_driver():
+                input_expression, input_precedence = _cast_operation(input_expression, input_precedence, output_port, back_end)
             input_expression, _ = back_end.wrap_expression(input_expression, input_precedence, back_end.get_operator_precedence("<="))
             ret_val = f"{always} @({edge} {clk}) {output_name} <= {input_expression};\n"
         else:
@@ -850,7 +855,8 @@ class GenericReg(GenericModule):
                 ret_val = f"{always} @({edge} {clk})"
             else:
                 ret_val = f"{always} @({edge} {clk} or {rst_sensitivity_expression})"
-            ret_val += f" {output_name} <= {rst_test_expression} ? {rst_val_expression} : {input_expression};\n"
+            next_value, _ = _cast_operation(f"{rst_test_expression} ? {rst_val_expression} : {input_expression}", 0, output_port, back_end)
+            ret_val += f" {output_name} <= {next_value};\n"
         if self.reset_value_port.is_specialized():
             ret_val += f"initial {output_name} <= {rst_val_expression};\n"
         return ret_val

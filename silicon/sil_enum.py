@@ -191,9 +191,16 @@ class EnumNet(Number):
         #def resolve_key_sequence_for_get(self, keys: Sequence[Any]) -> Any:
         #    raise SyntaxErrorException("EnumNet doesn't support subscription or member accesses")
         @classmethod
+        def get_unconnected_value(cls, back_end: 'BackEnd') -> str:
+            assert back_end.language == "SystemVerilog"
+            value = super().get_unconnected_value(back_end)
+            return f"{cls.generate_type_ref(back_end)}'({value})" if back_end.support_enum else value
+        @classmethod
         def get_default_value(cls, back_end: 'BackEnd') -> str:
             assert back_end.language == "SystemVerilog"
             # The simulation must see the same value
+            if back_end.support_enum:
+                return cls.generate_const_val(cls.get_default_sim_value(), back_end)
             val = cls.get_default_sim_value().value
             return f"{cls.get_num_bits()}'h{val & ((1 << cls.get_num_bits()) - 1):x}"
         @classmethod
