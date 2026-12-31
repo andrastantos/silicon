@@ -11,6 +11,7 @@ The chapters build on each other, so if you're new here, start at the top:
 5. [Registers, clocks and resets](registers.md): how to store values, and where the clock comes from
 6. [Selects, enums and state machines](selects.md): how to make decisions, and how to give names to values
 7. [Structs, Arrays and interfaces](composites.md): how to keep values together that belong together
+8. [Generic modules](generics.md): parameters, optional ports, and types with parameters
 
 You can read this one at any time:
 
