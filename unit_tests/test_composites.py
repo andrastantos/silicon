@@ -238,6 +238,29 @@ def test_struct_iterate():
             top()
     assert "Can't iterate through a net of type Pixel" in " ".join(str(error.value).split())
 
+def test_struct_values_sim():
+    """Values in a test bench are tuples or dictionaries. The type can't be used for that, because it would create nets"""
+    class top(Module):
+        in_a = Input(Pixel)
+        out_a = Output(Pixel)
+        def body(self):
+            self.out_a <<= self.in_a
+        def simulate(self):
+            def check(*expected):
+                assert (self.out_a.r.sim_value, self.out_a.g.sim_value, self.out_a.b.sim_value) == expected
+            self.in_a <<= (1, 2, 3)
+            yield 10
+            check(1, 2, 3)
+            self.in_a <<= {"b": 4, "g": 5, "r": 6}
+            yield 10
+            check(6, 5, 4)
+            for args, kwargs in (((1, 2, 3), {}), ((), {"r": 1, "g": 2, "b": 3})):
+                with pytest.raises(SyntaxErrorException, match="Pixel can't be composed of its members during simulation"):
+                    self.in_a <<= Pixel(*args, **kwargs)
+            yield 10
+            check(6, 5, 4)
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+
 def test_struct_with_method():
     pixel_width = 12
 

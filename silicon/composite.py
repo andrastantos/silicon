@@ -445,6 +445,8 @@ class Struct(_PackedComposite):
             # This is te explicit type-conversion path
             return super().__new__(cls, *args)
         # We're in the element-wise assignment regime
+        if Context.current() == Context.simulation:
+            raise SyntaxErrorException(f"{cls.__name__} can't be composed of its members during simulation. Assign a tuple or a dictionary with the values instead")
         args_idx = 0
         assigned_names = set()
         # First assign positional arguments, only after exhausting that list, start looking at named ones
