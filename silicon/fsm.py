@@ -169,8 +169,9 @@ class FSM(GenericModule):
 
         local_next_state <<= self.fsm_logic(local_state)
 
-        # Create register
-        local_state <<= self._reg(local_next_state)
+        # Create register. Registers don't look for an enable called 'clock_en', so it has to be connected explicitly.
+        enable = {"clock_en": self.clock_en} if self.clock_en.has_driver() else {}
+        local_state <<= self._reg(local_next_state, **enable)
 
         # Hook up output ports
         self.next_state <<= local_next_state

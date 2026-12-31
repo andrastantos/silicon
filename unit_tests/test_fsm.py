@@ -155,6 +155,52 @@ def test_fsm_sim():
 
     test.simulation(UseFSM_tb, "test_fsm_sim")
 
+@pytest.mark.parametrize("connected_by_name", (False, True))
+def test_clock_en(connected_by_name):
+    """The state only changes if the clock is enabled. 'clock_en' used to be ignored."""
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        enable = Input(logic)
+        state = Output()
+
+        def body(self):
+            if connected_by_name:
+                clk_en = Wire(logic)
+                clk_en <<= self.enable
+            self.fsm = FSM()
+            self.fsm.reset_value <<= 0
+            for state in range(4):
+                self.fsm.add_transition(state, 1, (state + 1) % 4)
+            if not connected_by_name:
+                self.fsm.clock_en <<= self.enable
+            self.state <<= self.fsm.state
+
+        def simulate(self):
+            def clock():
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                yield 1
+            self.clk <<= 0
+            self.enable <<= 0
+            self.rst <<= 1
+            yield from clock()
+            self.rst <<= 0
+            expected = 0
+            for enable in (0, 1, 1, 0, 0, 1, 0, 1, 1):
+                self.enable <<= enable
+                yield from clock()
+                expected = (expected + enable) % 4
+                assert self.state.sim_value == expected
+    Build.simulation(top, False)
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "local_state <= reset_port ? reset_value : clock_en ? local_next_state : local_state;" in str(rtl)
+
 def test_const_fsm(mode="rtl"):
     class Top(Module):
         clk = ClkPort()
