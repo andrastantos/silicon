@@ -1,5 +1,5 @@
 from .module import GenericModule
-from .port import Input, Output, Wire
+from .port import Input, Output, Wire, Junction
 from .auto_input import ClkPort, RstPort
 from .exceptions import SyntaxErrorException
 from .number import logic, Unsigned, Number
@@ -11,6 +11,33 @@ class ArbiterGrantEncoding(Enum):
     one_hot = 0
     binary = 1
 
+
+def _is_requesting(requestors: Junction, grant: Junction, grant_encoding: ArbiterGrantEncoding) -> Junction:
+    """
+    Returns 1 if the requestor selected by 'grant' is active
+    """
+    if grant_encoding == ArbiterGrantEncoding.one_hot:
+        return (requestors & grant) != 0
+    return Select(grant, *requestors)
+
+def _get_grant_type(requestors: Junction, grant_encoding: ArbiterGrantEncoding) -> 'NetType':
+    requestor_cnt = requestors.get_num_bits()
+    if grant_encoding == ArbiterGrantEncoding.one_hot:
+        return Unsigned(requestor_cnt)
+    return Number(min_val=0, max_val=requestor_cnt-1)
+
+def _hold_grant(requestors: Junction, new_grant: Junction, advance: Junction, grant_encoding: ArbiterGrantEncoding) -> Junction:
+    """
+    Keeps the grant until 'advance' is 1, even if a more important requestor shows up.
+
+    There's nothing to keep if nobody was requesting, or if the selected requestor changed its mind: nobody would ever set 'advance' then.
+    """
+    grant = Wire(_get_grant_type(requestors, grant_encoding))
+    last_grant = Wire(grant.get_net_type())
+    last_grant <<= Reg(grant)
+    waiting = Reg((requestors != 0) & ~advance)
+    grant <<= Select(waiting & _is_requesting(requestors, last_grant, grant_encoding), new_grant, last_grant)
+    return grant
 
 class RoundRobinArbiter(GenericModule):
 
@@ -25,11 +52,13 @@ class RoundRobinArbiter(GenericModule):
           corresponds to the requestor winning the arbitration.
         - A binary number corresponding to the selected port
     - An additional 'advance' input is used to (on the rising edge of clock)
-      advance to the next round-robin scheduling decision
+      advance to the next round-robin scheduling decision. Until then, the
+      grant stays with the selected requestor, for as long as it's active.
+      If 'advance' is not connected, there's a new decision in every cycle.
     - Finally a 'restart' input can be used to reset the round-robin decision
       to it's primary state: straight priority selection. This pin is optional.
       If both 'advance' and 'restart' are asserted in the same clock cycle,
-      'restart' wins.
+      'restart' wins. It doesn't change the grant of a waiting requestor.
 
     Selection is asynchronous, the only sequential component is the state
     corresponding to the round-robin mask.
@@ -106,15 +135,25 @@ class RoundRobinArbiter(GenericModule):
             default_port = 0
         )
 
-        self.grant <<= Select(
+        new_grant = Select(
             use_masked_selector,
             unmasked_selector,
             masked_selector
         )
+        self.grant <<= _hold_grant(self.requestors, new_grant, self.advance, self.grant_encoding)
 
 class FixedPriorityArbiter(GenericModule):
+    """
+    Selects the most important requestor.
+
+    If 'advance' is connected, the grant stays with the selected requestor until 'advance' is 1. For a ready/valid stream, that should be the
+    cycle of the transfer. Otherwise, there's a new decision in every cycle, and there are no registers.
+    """
     requestors = Input()
     grant = Output()
+    advance = Input(logic, can_be_deleted=True)
+    clk = ClkPort(optional=True)
+    rst = RstPort()
 
     # self.arbitration_order contains requestor-indices in descending
     # priority order. So, for instnace, if we had 5 requestors, and
@@ -136,9 +175,17 @@ class FixedPriorityArbiter(GenericModule):
             grant_value = (1 << requestor_idx) if self.grant_encoding == ArbiterGrantEncoding.one_hot else requestor_idx
             selectors += [self.requestors[requestor_idx], grant_value]
         default_grant_value = (1 << self.arbitration_order[-1]) if self.grant_encoding == ArbiterGrantEncoding.one_hot else self.arbitration_order[-1]
-        self.grant <<= SelectFirst(*selectors, default_port = default_grant_value)
+        new_grant = SelectFirst(*selectors, default_port = default_grant_value)
+        if self.advance.has_driver():
+            if not self.clk.has_driver():
+                raise SyntaxErrorException("FixedPriorityArbiter needs a clock if 'advance' is connected")
+            new_grant = _hold_grant(self.requestors, new_grant, self.advance, self.grant_encoding)
+        self.grant <<= new_grant
 
 class StickyFixedPriorityArbiter(GenericModule):
+    """
+    Selects the most important requestor, and stays with it for as long as it keeps requesting.
+    """
     requestors = Input()
     grant = Output()
     clk = ClkPort()
@@ -156,20 +203,20 @@ class StickyFixedPriorityArbiter(GenericModule):
         self.grant_encoding = grant_encoding
 
     def body(self):
-        SelectorType = Number(min_val=0, max_val=self.requestors.get_num_bits()-1)
+        SelectorType = _get_grant_type(self.requestors, self.grant_encoding)
 
         # We will use the highest priority requestor as the 'nothing is selected'
         # value.
         last_requestor = Wire(SelectorType)
 
         selectors = []
-        for requestor_idx in self.arbitration_order[:-1]:
+        for requestor_idx in self.arbitration_order:
             grant_value = (1 << requestor_idx) if self.grant_encoding == ArbiterGrantEncoding.one_hot else requestor_idx
             selectors += [self.requestors[requestor_idx], grant_value]
-        default_grant_value = (1 << self.arbitration_order[-1]) if self.grant_encoding == ArbiterGrantEncoding.one_hot else self.arbitration_order[-1]
-        current_requestor = SelectFirst(*selectors, default_port = default_grant_value)
-        sticky_request = Select(last_requestor, *self.requestors) # contains the current request state of the previously selected requestor
+        first_grant_value = selectors[1]
+        current_requestor = SelectFirst(*selectors, default_port = first_grant_value)
+        sticky_request = _is_requesting(self.requestors, last_requestor, self.grant_encoding) # contains the current request state of the previously selected requestor
         grant = Select(sticky_request, current_requestor, last_requestor) # select the previously selected requestor if it keeps requesting
-        last_requestor <<= Reg(grant, reset_value_port=self.arbitration_order[0])
+        last_requestor <<= Reg(grant, reset_value_port=first_grant_value)
         self.grant <<= grant
 

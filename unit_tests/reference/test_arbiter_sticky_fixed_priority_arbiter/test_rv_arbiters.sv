@@ -289,7 +289,7 @@ module StickyFixedPriorityArbiter (
 			default: sticky_request = 1'hx;
 		endcase
 	end
-	assign current_requestor = requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : requestors[3] ? 2'h3 : 2'h2;
+	assign current_requestor = requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : requestors[3] ? 2'h3 : requestors[2] ? 2'h2 : 1'h1;
 	assign grant_1 = sticky_request ? last_requestor : current_requestor;
 	always @(posedge clk) last_requestor <= rst ? 1'h1 : grant_1;
 	initial last_requestor <= 1'h1;

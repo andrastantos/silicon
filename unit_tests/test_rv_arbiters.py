@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-from random import randint, random
+from random import randint, random, Random
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
@@ -10,6 +10,7 @@ from silicon import *
 from test_utils import *
 
 import inspect
+import pytest
 
 class Request(ReadyValid):
     data = Unsigned(16)
@@ -211,6 +212,168 @@ def test_arbiter(mode: str, arbitration_algorithm):
     else:
         test.simulation(sim_top, test_name=test_name)
 
+@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, SitckyFixedPriorityRVArbiter, RoundRobinRVArbiter))
+@pytest.mark.parametrize("first", (0, 1))
+def test_waiting_request_stays(arbiter, first):
+    """A request on the output stays there until it's taken, even if another one arrives in the meantime"""
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        request_0 = Input(Request)
+        request_1 = Input(Request)
+        response_0 = Output(Response)
+        response_1 = Output(Response)
+        output_request = Output(Request)
+        output_response = Input(Response)
+
+        def body(self):
+            self.dut = arbiter(Request, Response, 4)
+            self.dut.get_client("client_0", 0).request <<= self.request_0
+            self.dut.get_client("client_1", 1).request <<= self.request_1
+            self.response_0 <<= self.dut.get_client("client_0", 0).response
+            self.response_1 <<= self.dut.get_client("client_1", 1).response
+            self.output_request <<= self.dut.output_request
+            self.dut.output_response <<= self.output_response
+
+        def simulate(self):
+            def clock():
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                yield 1
+            requests = (self.request_0, self.request_1)
+            for idx, request in enumerate(requests):
+                request.valid <<= 0
+                request.data <<= 100 + idx
+            self.response_0.ready <<= 1
+            self.response_1.ready <<= 1
+            self.output_request.ready <<= 0
+            self.output_response.valid <<= 0
+            self.output_response.data <<= 0
+            self.clk <<= 0
+            self.rst <<= 1
+            yield from clock()
+            yield from clock()
+            self.rst <<= 0
+            requests[first].valid <<= 1
+            for cycle in range(6):
+                if cycle == 2:
+                    requests[1 - first].valid <<= 1
+                yield 1
+                assert (self.output_request.valid.sim_value, self.output_request.data.sim_value) == (1, 100 + first), f"cycle {cycle}"
+                assert (self.request_0.ready.sim_value, self.request_1.ready.sim_value) == (0, 0)
+                yield from clock()
+            self.output_request.ready <<= 1
+            yield 1
+            assert self.output_request.data.sim_value == 100 + first
+            assert (requests[first].ready.sim_value, requests[1 - first].ready.sim_value) == (1, 0)
+            yield from clock()
+            requests[first].valid <<= 0
+            yield 1
+            assert (self.output_request.valid.sim_value, self.output_request.data.sim_value) == (1, 101 - first)
+    Build.simulation(top, False)
+
+@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, SitckyFixedPriorityRVArbiter, RoundRobinRVArbiter))
+@pytest.mark.parametrize("max_requests", (1, 2, 4))
+def test_arbiter_contract(arbiter, max_requests):
+    """
+    Random traffic, with these checks in every cycle:
+    - no 'valid' (or the data next to it) depends on any 'ready', not even on the one of another stream;
+    - they don't change while they are waiting;
+    - the requests come out in order, and the responses go to where the request came from.
+    """
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        request_0 = Input(Request)
+        request_1 = Input(Request)
+        output_response = Input(Response)
+        output_request = Output(Request)
+        response_0 = Output(Response)
+        response_1 = Output(Response)
+
+        def body(self):
+            self.dut = arbiter(Request, Response, max_requests)
+            self.dut.get_client("client_0", 0).request <<= self.request_0
+            self.dut.get_client("client_1", 1).request <<= self.request_1
+            self.response_0 <<= self.dut.get_client("client_0", 0).response
+            self.response_1 <<= self.dut.get_client("client_1", 1).response
+            self.output_request <<= self.dut.output_request
+            self.dut.output_response <<= self.output_response
+
+        def simulate(self):
+            rnd = Random(1)
+            inputs = (self.request_0, self.request_1, self.output_response)
+            outputs = (self.output_request, self.response_0, self.response_1)
+            def get_outputs():
+                return tuple((output.valid.sim_value, output.data.sim_value if output.valid.sim_value else None) for output in outputs)
+            self.clk <<= 0
+            self.rst <<= 1
+            for port in inputs:
+                port.valid <<= 0
+                port.data <<= 0
+            for port in outputs:
+                port.ready <<= 0
+            yield 5
+            self.clk <<= 1
+            yield 5
+            self.clk <<= 0
+            self.rst <<= 0
+
+            next_requests = [0, 1000]
+            waiting_requests = [False, False]
+            expected_responses = []
+            response_waits = False
+            pending = [None] * 3
+            count = [0] * 3
+            for cycle in range(600):
+                sink_waits = cycle >= 300 # Sinks are allowed to wait for 'valid'
+                for idx in range(2):
+                    waiting_requests[idx] |= rnd.random() < 0.5
+                    inputs[idx].valid <<= int(waiting_requests[idx])
+                    inputs[idx].data <<= next_requests[idx]
+                response_waits |= len(expected_responses) > 0 and rnd.random() < 0.6
+                self.output_response.valid <<= int(response_waits)
+                self.output_response.data <<= expected_responses[0] if response_waits else 0
+                for output in outputs:
+                    output.ready <<= 0
+                yield 1
+                values = get_outputs()
+                for output in outputs:
+                    output.ready <<= 1
+                    yield 1
+                    assert get_outputs() == values, f"cycle {cycle}: an output depends on ready"
+                    output.ready <<= 0
+                ready = [int(rnd.random() < 0.5 and (not sink_waits or bool(value[0]))) for value in values]
+                for output, output_ready in zip(outputs, ready):
+                    output.ready <<= output_ready
+                yield 1
+                assert get_outputs() == values
+                for idx, value in enumerate(values):
+                    assert pending[idx] in (None, value), f"cycle {cycle}: output {idx} changed while waiting"
+                    pending[idx] = value if value[0] and not ready[idx] else None
+                    count[idx] += value[0] & ready[idx]
+                if response_waits:
+                    assert values[1 + expected_responses[0] // 1000] == (1, expected_responses[0])
+                    if self.output_response.ready.sim_value:
+                        expected_responses.pop(0)
+                        response_waits = False
+                accepted = [idx for idx in range(2) if waiting_requests[idx] and inputs[idx].ready.sim_value]
+                if values[0][0] and ready[0]:
+                    assert accepted == [values[0][1] // 1000] and values[0][1] == next_requests[accepted[0]]
+                    expected_responses.append(values[0][1])
+                    next_requests[accepted[0]] += 1
+                    waiting_requests[accepted[0]] = False
+                else:
+                    assert accepted == []
+                assert len(expected_responses) <= max_requests
+                yield 1
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+            assert min(count) > 10 and count[0] - sum(count[1:]) <= max_requests
+    Build.simulation(top, False)
 
 if __name__ == "__main__":
     test_arbiter("sim", FixedPriorityArbiter)

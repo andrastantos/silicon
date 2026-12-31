@@ -161,6 +161,7 @@ module GenericRVArbiter (
 	logic [1:0] selected_port;
 	logic [3:0] binary_requestors;
 
+	assign request_progress = output_request_ready & output_request_valid & selector_fifo_input_ready;
 	assign response_progress = output_response_ready & output_response_valid;
 	always @(*) begin
 		unique case (selected_port)
@@ -208,7 +209,6 @@ module GenericRVArbiter (
 			default: output_response_ready = 1'hx;
 		endcase
 	end
-	assign request_progress = output_request_ready & output_request_valid & selector_fifo_input_ready;
 	assign binary_requestors = {req4_request_valid, req3_request_valid, req2_request_valid, req1_request_valid};
 	assign req1_response_data = output_response_data;
 	assign req2_response_data = output_response_data;
@@ -231,7 +231,10 @@ module GenericRVArbiter (
 
 	FixedPriorityArbiter arbiter_logic (
 		.requestors(binary_requestors),
-		.grant(selected_port)
+		.grant(selected_port),
+		.advance(request_progress),
+		.clk(clk),
+		.rst(rst)
 	);
 
 	GenericAssertOnClk u52 (
@@ -268,11 +271,31 @@ endmodule
 ////////////////////////////////////////////////////////////////////////////////
 module FixedPriorityArbiter (
 	input logic [3:0] requestors,
-	output logic [1:0] grant
+	output logic [1:0] grant,
+	input logic advance,
+	input logic clk,
+	input logic rst
 );
 
-	assign grant = requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : requestors[3] ? 2'h3 : 2'h2;
+	logic [1:0] last_grant;
+	logic waiting;
+	logic u14_output_port;
+	logic [1:0] new_grant;
 
+	always_ff @(posedge clk) last_grant <= rst ? 2'h0 : new_grant;
+	always_ff @(posedge clk) waiting <= rst ? 1'h0 : requestors != 1'h0 &  ~ advance;
+	always @(*) begin
+		unique case (last_grant)
+			2'd0: u14_output_port = requestors[0];
+			2'd1: u14_output_port = requestors[1];
+			2'd2: u14_output_port = requestors[2];
+			2'd3: u14_output_port = requestors[3];
+			default: u14_output_port = 1'hx;
+		endcase
+	end
+	assign new_grant = (waiting & u14_output_port) ? last_grant : requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : requestors[3] ? 2'h3 : 2'h2;
+
+	assign grant = new_grant;
 endmodule
 
 

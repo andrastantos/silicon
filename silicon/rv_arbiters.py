@@ -121,6 +121,10 @@ class GenericRVArbiter(GenericModule):
         selector_fifo_input = Wire(SelectorFifoIf)
         selector_fifo_output <<= Fifo(depth=self.max_oustanding_responses)(selector_fifo_input)
 
+        # A Fifo with a depth of 1 can accept an item while the previous one is leaving. That would make 'valid' of the request depend on
+        # 'ready' of the responses.
+        can_request = selector_fifo_input.ready if self.max_oustanding_responses > 1 else ~selector_fifo_output.valid
+
         response_port = Wire(SelectorType)
 
         binary_requestors = Wire(Unsigned(len(self.clients)))
@@ -141,7 +145,7 @@ class GenericRVArbiter(GenericModule):
         selected_port = arbiter_logic(binary_requestors)
         self.grant <<= selected_port
 
-        request_progress = self.output_request.ready & self.output_request.valid & selector_fifo_input.ready
+        request_progress = self.output_request.ready & self.output_request.valid & can_request
         response_progress = self.output_response.ready & self.output_response.valid if self.response_has_back_pressure else self.output_response.valid
 
         if has_port(arbiter_logic, "advance"):
@@ -169,15 +173,16 @@ class GenericRVArbiter(GenericModule):
 
         for output_member, req_selector in req_selectors.items():
             if output_member is req_valid_port:
-                output_member <<= Select(selected_port, *req_selector) & selector_fifo_input.ready
-                selector_fifo_input.valid <<= Select(selected_port, *req_selector) & self.output_request.ready
+                output_member <<= Select(selected_port, *req_selector) & can_request
+                fifo_valid = Select(selected_port, *req_selector) & self.output_request.ready
+                selector_fifo_input.valid <<= fifo_valid if self.max_oustanding_responses > 1 else fifo_valid & can_request
             else:
                 output_member <<= Select(selected_port, *req_selector)
 
         for output_member, req_distributor in req_distributors.items():
             if output_member is req_ready_port:
                 for idx, req_wire in enumerate(req_distributor):
-                    req_wire <<= Select(selected_port == idx, 0, output_member & selector_fifo_input.ready)
+                    req_wire <<= Select(selected_port == idx, 0, output_member & can_request)
             else:
                 for idx, req_wire in enumerate(req_distributor):
                     req_wire <<= Select(selected_port == idx, 0, output_member)
@@ -209,6 +214,10 @@ class GenericRVArbiter(GenericModule):
 
         for output_member, rsp_selector in rsp_selectors.items():
             output_member <<= Select(response_port, *rsp_selector)
+
+        # Clean up the namespace
+        del can_request
+        del fifo_valid
 
         # Make sure the response fifo is never empty if we do get a response
         AssertOnPosClk(selector_fifo_output.valid | ~self.output_response.valid, "Response FIFO is empty while response is received")

@@ -287,6 +287,11 @@ module RoundRobinArbiter (
 	logic [1:0] masked_selector;
 	logic use_masked_selector;
 	logic [1:0] unmasked_selector;
+	logic [1:0] new_grant;
+	logic [1:0] last_grant;
+	logic waiting;
+	logic u52_output_port;
+	logic [1:0] grant_1;
 
 	assign next_mask = mask[0] ? 1'h0 : {mask >> 1'h1} | 3'h4;
 	always_ff @(posedge clk) mask <= rst ? 3'h0 : restart ? 1'h0 : advance ? next_mask : mask;
@@ -294,8 +299,21 @@ module RoundRobinArbiter (
 	assign use_masked_selector = masked_requestors[3] ? 1'h1 : masked_requestors[2] ? 1'h1 : masked_requestors[1] ? 1'h1 : masked_requestors[0] ? 1'h1 : 1'h0;
 	assign unmasked_selector = requestors[3] ? 2'h3 : requestors[2] ? 2'h2 : requestors[1] ? 1'h1 : requestors[0] ? 1'h0 : 1'h0;
 	assign masked_selector = masked_requestors[3] ? 2'h3 : masked_requestors[2] ? 2'h2 : masked_requestors[1] ? 1'h1 : masked_requestors[0] ? 1'h0 : 1'h0;
-	assign grant = use_masked_selector ? masked_selector : unmasked_selector;
+	always_ff @(posedge clk) last_grant <= rst ? 2'h0 : grant_1;
+	always_ff @(posedge clk) waiting <= rst ? 1'h0 : requestors != 1'h0 &  ~ advance;
+	always @(*) begin
+		unique case (last_grant)
+			2'd0: u52_output_port = requestors[0];
+			2'd1: u52_output_port = requestors[1];
+			2'd2: u52_output_port = requestors[2];
+			2'd3: u52_output_port = requestors[3];
+			default: u52_output_port = 1'hx;
+		endcase
+	end
+	assign new_grant = use_masked_selector ? masked_selector : unmasked_selector;
+	assign grant_1 = (waiting & u52_output_port) ? last_grant : new_grant;
 
+	assign grant = grant_1;
 endmodule
 
 
