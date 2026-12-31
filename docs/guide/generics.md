@@ -221,6 +221,45 @@ The interesting part is the argument of the `or_gate`. The expression in the par
 
 Why not use an `Array` for this? You could, if all the values had the same type. Here, each input has a type of its own.
 
+# Functions as modules
+
+For something small, a class with all its ports is a lot to write. If you put `@si.module` in front of a function, it becomes a module. The number in the parentheses says how many outputs it has:
+
+```python
+@si.module(1)
+def average(a, b):
+    return (a + b) >> 1
+
+@si.module(1)
+def delay(value, clk, stages=1):
+    for _ in range(stages):
+        value = si.Reg(value)
+    return value
+
+class SmoothInput(si.Module):
+    clk = si.ClkPort()
+    sample = si.Input(si.Unsigned(8))
+    smooth = si.Output(si.Unsigned(8))
+
+    def body(self):
+        self.smooth <<= average(self.sample, delay(self.sample, self.clk))
+```
+
+```verilog
+module average (
+	output logic [7:0] output_port,
+	input logic [7:0] a,
+	input logic [7:0] b
+);
+
+	assign output_port = a + b + 9'b0 >> 1'h1;
+endmodule
+```
+
+The nets that you pass in become the inputs, and what you return is the output. Everything else, such as `stages`, is a parameter, so there's only one pair of parentheses here. A clock isn't connected automatically though: a function doesn't have any ports besides its arguments, so `delay` needs one called `clk`.
+
+Without the `@si.module`, `average` would work just as well. The difference is in the generated code: a normal function creates its gates right where it's called, but this one gets a module of its own. That's nice if you want to find it again in the reports of your synthesis tool.
+
 # Generic types
 
 Types can have parameters too. In fact, we've been using them all along: `Unsigned(8)` and `Array(si.logic, 4)` are types with parameters. To create your own, you need a `NetTypeFactory`:
@@ -337,4 +376,5 @@ As with typeless ports, the inputs of the top level can't have any of these.
 2. Create ports in `construct` and logic in `body`. Only `body` knows the types of the inputs.
 3. Don't use a parameter for something that you can find out from the inputs.
 4. An input with a `default_value` can be left unconnected. One with `can_be_deleted` disappears, and `has_driver` tells `body` about it.
-5. Use a `NetTypeFactory` for types with parameters. A function that returns a new class every time creates types that don't match each other.
+5. `@si.module` turns a function into a module. Nets become inputs, everything else is a parameter.
+6. Use a `NetTypeFactory` for types with parameters. A function that returns a new class every time creates types that don't match each other.

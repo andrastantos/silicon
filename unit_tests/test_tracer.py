@@ -133,7 +133,7 @@ def test_local_names_modularized():
         outside = decorated(self.a, self.b)
         self.y <<= outside
     rtl = _generate(body)
-    top, decorated_rtl = rtl.split("module DecoratorModule")
+    top, decorated_rtl = rtl.split("module decorated")
     assert "outside" in top and "decorated_wire" not in top
     assert "decorated_wire" in decorated_rtl and "_Leaf leaf (" in decorated_rtl
 

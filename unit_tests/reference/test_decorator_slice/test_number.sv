@@ -14,12 +14,12 @@ module Top (
 	assign out_a = u_output_port;
 	assign out_b = u1_output_port;
 
-	DecoratorModule u (
+	return_slice u (
 		.output_port(u_output_port),
 		.a(in_a)
 	);
 
-	DecoratorModule_2 u1 (
+	get_slice u1 (
 		.output_port(u1_output_port),
 		.a(in_a[2:0]),
 		.b(in_b[1])
@@ -29,9 +29,9 @@ endmodule
 
 
 ////////////////////////////////////////////////////////////////////////////////
-// DecoratorModule_2
+// get_slice
 ////////////////////////////////////////////////////////////////////////////////
-module DecoratorModule_2 (
+module get_slice (
 	output logic [3:0] output_port,
 	input logic [2:0] a,
 	input logic b
@@ -43,9 +43,9 @@ endmodule
 
 
 ////////////////////////////////////////////////////////////////////////////////
-// DecoratorModule
+// return_slice
 ////////////////////////////////////////////////////////////////////////////////
-module DecoratorModule (
+module return_slice (
 	output logic output_port,
 	input logic [2:0] a
 );

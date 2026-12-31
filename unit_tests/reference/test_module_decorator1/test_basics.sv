@@ -11,7 +11,7 @@ module Top (
 
 	assign out_a = u_output_port;
 
-	DecoratorModule u (
+	function_as_module u (
 		.output_port(u_output_port),
 		.a(in_a),
 		.b(in_b)
@@ -21,9 +21,9 @@ endmodule
 
 
 ////////////////////////////////////////////////////////////////////////////////
-// DecoratorModule
+// function_as_module
 ////////////////////////////////////////////////////////////////////////////////
-module DecoratorModule (
+module function_as_module (
 	output logic signed [3:0] output_port,
 	input logic signed [2:0] a,
 	input logic signed [2:0] b

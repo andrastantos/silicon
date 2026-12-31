@@ -13,12 +13,13 @@ from .ordered_set import OrderedSet
 from .memory_style import MemoryStyle
 from .exceptions import SimulationException, SyntaxErrorException, InvalidPortError
 from threading import RLock
-from functools import lru_cache
+from functools import lru_cache, update_wrapper
 from pathlib import Path
 from itertools import chain
 from .utils import is_input_port, is_output_port, is_wire, is_module, fill_arg_names, is_iterable, MEMBER_DELIMITER, first, implicit_adapt, convert_to_junction
 from .utils import ScopedAttr
 from .state_stack import StateStackElement
+from inspect import Parameter, signature
 import inspect
 
 def has_port(module: 'Module', name: str) -> bool:
@@ -2224,97 +2225,72 @@ class DecoratorModule(GenericModule):
                 raise SyntaxErrorException(f"Modularized function must return output ports or at least things that can be turned into output ports")
 
     def __call__(self, *args, **kwargs) -> Union[Port, Tuple[Port]]:
-        # For any port argument, we'll create an input port (yet unnamed and not added to the interface)
-        # For all other arguments, we simply pass them on as-is
-        self._impl._kwargs = dict()
+        """
+        Every argument that is a net gets an input port, which has the name of the parameter. All other arguments are passed on to the
+        function as they are.
+
+        The elements of lists, tuples, dictionaries and '*args' parameters get ports as well. These are called 'args_0', 'args_1' and so on,
+        after their position or key.
+        """
         scope = self._impl.parent
-        # Named arguments are easy: we know what to bind them to and we know their name as well, so we need no magic
-        for name, arg in kwargs.items():
-            if scope is None:
-                raise SyntaxErrorException("Can't instantiate top level module with call-syntax and port-bindings")
-            if is_junction_base(arg):
-                with ScopedAttr(self, "_allow_port_creation", True):
-                    my_arg = self.create_named_port(name)
-                my_arg.set_source(arg, scope)
-            else:
-                my_arg = arg
-            self._impl._kwargs[name] = my_arg
+        if scope is None and len(args) + len(kwargs) > 0:
+            raise SyntaxErrorException("Can't instantiate top level module with call-syntax and port-bindings")
 
-        # This is a bit tricky here:
-        # We need to create ports for all of by positional arguments, or at least the ones that are ports.
-        # We will end up storing all of them (port so otherwise) in self._impl._args so that we can
-        # pass then to the actual function that defines the module once we're in 'body()'.
-        # However, in order to get the right port names for positional arguments, we'll have to
-        # bind them to the actual signature of the implementation function. What's even more complicated
-        # is that we can't really create the port before such binding, because we don't know its name.
-        # So, what we'll do here is to create placeholder objects for each port that we intend to create
-        # and put them into a map to their actual arguments. Then we mock-bind them all (placeholders and others)
-        # to the signature. Finally, we'll go through the binding results, extract our placeholders, create
-        # the real ports (now we have names), hook them up to the incoming arguments, and replace them in
-        # self._impl._args.
-        # All of this logic will fail if the underlying function also has *args or **kwargs arguments. In those
-        # cases we won't be able to create nice names for positional argument ports, so we'll just create
-        # some name and move on.
-        self._impl._args = []
-        ports_needing_name = set()
-        arg_to_port_map = {}
-        for idx, arg in enumerate(args):
-
-            class PlaceHolder(object):
-                def __init__(self, arg, idx):
-                    self.arg = arg
-                    self.idx = idx
-
-            if scope is None:
-                raise SyntaxErrorException("Can't instantiate top level module with call-syntax and port-bindings")
-            if is_junction_base(arg):
-                placeholder = PlaceHolder(arg, idx)
-                ports_needing_name.add(placeholder)
-                my_arg = placeholder
-            else:
-                my_arg = arg
-            self._impl._args.append(my_arg)
-        # mock-bind the now created invocation arguments to the signature of the function
-        # and attempt to locate the ports that need a name. This might fail if 'function' itself
-        # has *args or **kwargs arguments
-        from inspect import signature
-        sig = signature(self._impl.function)
-        bound_args = sig.bind(*self._impl._args, **self._impl._kwargs).arguments
-        for name, my_arg in bound_args.items():
-            if my_arg in ports_needing_name:
-                with ScopedAttr(self, "_allow_port_creation", True):
-                    port = self.create_named_port(name)
-                port.set_source(my_arg.arg, scope) # Now that we have our port, we can bind it to the actual port, that's passed int
-                self._impl._args[my_arg.idx] = port # replace the placeholder with the real port, now that we have it
-                ports_needing_name.remove(my_arg)
-        # Work through the remaining inputs and simply name them consecutively
-        for idx, placeholder in enumerate(ports_needing_name):
-            port_name = f"intput_{idx}"
+        def replace_with_port(name: str, arg: Any) -> Any:
+            if type(arg) is list or type(arg) is tuple:
+                return type(arg)(replace_with_port(f"{name}_{idx}", element) for idx, element in enumerate(arg))
+            if type(arg) is dict:
+                return {key: replace_with_port(f"{name}_{key}", element) for key, element in arg.items()}
+            if not is_junction_base(arg):
+                return arg
+            if not name.isidentifier():
+                raise SyntaxErrorException(f"Can't add port '{name}' to modularized function: it's not a valid name")
             if name in self.__dict__:
-                raise SyntaxErrorException("Can't add port {port_name} to modularized function: the attribute already exists")
+                raise SyntaxErrorException(f"Can't add port {name} to modularized function: the attribute already exists")
             with ScopedAttr(self, "_allow_port_creation", True):
-                port = self.create_named_port(port_name)
-            port.set_source(placeholder.arg, scope)
-            self._impl._args[placeholder.idx] = port
+                port = self.create_named_port(name)
+            port.set_source(arg, scope)
+            return port
 
-        # Check that we don't have any placeholders left
-        assert not any(isinstance(arg, PlaceHolder) for arg in self._impl._args)
+        # The arguments are in the order of the parameters here, no matter how the function was called, and so are the ports.
+        bound_args = signature(self._impl.function).bind(*args, **kwargs)
+        for name, arg in tuple(bound_args.arguments.items()):
+            if bound_args.signature.parameters[name].kind == Parameter.VAR_KEYWORD:
+                # These have their own names
+                bound_args.arguments[name] = {element_name: replace_with_port(element_name, element) for element_name, element in arg.items()}
+            else:
+                bound_args.arguments[name] = replace_with_port(name, arg)
+        self._impl._args = bound_args.args
+        self._impl._kwargs = bound_args.kwargs
 
         ret_val = tuple(self._impl.get_outputs().values())
         if len(ret_val) == 1:
             return ret_val[0]
         return ret_val
 
+@lru_cache(maxsize=None)
+def _create_decorator_module_class(module_name: str, qualified_name: str, name: str) -> type:
+    return type(name, (DecoratorModule, ), {"__module__": module_name, "__qualname__": qualified_name})
+
 def modularize(callable, ret_val_cnt) -> 'Module':
-    return DecoratorModule(callable, ret_val_cnt)
+    """
+    Creates an instance of a module with 'callable' as its body. The module has the name of the function.
+    """
+    name = getattr(callable, "__name__", "")
+    if not name.isidentifier():
+        # Lambda expressions don't have a usable name, and other callable objects might not have any
+        return DecoratorModule(callable, ret_val_cnt)
+    # The class is only there for the name. Functions with the same name can share it: modules are compared by their content.
+    return _create_decorator_module_class(callable.__module__ or "", callable.__qualname__, name)(callable, ret_val_cnt)
 
 def module(ret_val_cnt) -> Callable:
     class DecoratedFunction(object):
         def __init__(self, callable, ret_val_cnt):
+            update_wrapper(self, callable) # Keeps the name and the documentation of the function
             self.callable = callable
             self.ret_val_cnt = ret_val_cnt
         def __call__(self, *args, **kwargs):
-            return DecoratorModule(self.callable, self.ret_val_cnt)(*args, **kwargs)
+            return modularize(self.callable, self.ret_val_cnt)(*args, **kwargs)
     def inner(callable) -> 'Module':
         return DecoratedFunction(callable, ret_val_cnt)
 

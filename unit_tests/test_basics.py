@@ -5,6 +5,9 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent / ".."))
 import silicon as si
 from silicon.utils import ScopedAttr, VerbosityLevels
+from typing import List
+import functools
+import re
 import test_utils as t
 import inspect
 import pytest
@@ -216,6 +219,75 @@ def test_module_decorator1():
             self.out_a <<= function_as_module(self.in_a, self.in_b)
 
     t.test.rtl_generation(Top, inspect.currentframe().f_code.co_name)
+
+def _get_decorated_rtl(create_result) -> str:
+    class Top(si.Module):
+        in_a = si.Input(si.Unsigned(8))
+        in_b = si.Input(si.Unsigned(4))
+        in_c = si.Input(si.Unsigned(3))
+        out_a = si.Output()
+        def body(self):
+            self.out_a <<= create_result(self)
+
+    with si.Netlist().elaborate() as netlist:
+        Top()
+    rtl = si.StrStream()
+    netlist.generate(si.SystemVerilog(rtl))
+    return str(rtl)
+
+def _get_input_names(rtl: str, module_name: str) -> List[str]:
+    header, = re.findall(rf"^module {module_name} \((.*?)\);", rtl, re.DOTALL | re.MULTILINE)
+    return re.findall(r"input logic (?:\[\d+:0\] )?(\w+)", header)
+
+_ALL_INPUTS = lambda top: (top.in_a, top.in_b, top.in_c)
+
+@pytest.mark.parametrize("function, call, expected", (
+    (lambda a, b: a + b, lambda f, top: f(top.in_a, top.in_b), ["a", "b"]),
+    (lambda a, b: a + b, lambda f, top: f(b=top.in_a, a=top.in_b), ["a", "b"]),
+    (lambda *values: si.sum_gate(*values), lambda f, top: f(*_ALL_INPUTS(top)), ["values_0", "values_1", "values_2"]),
+    # The names are the positions, even if some of the values are not nets
+    (lambda a, *rest, scale=2: (a + si.sum_gate(*rest)) * scale, lambda f, top: f(top.in_a, 1, top.in_b, scale=3), ["a", "rest_1"]),
+    (lambda **values: values["x"] + values["y"], lambda f, top: f(x=top.in_a, y=top.in_b), ["x", "y"]),
+    (lambda value, bits: si.or_gate(*(value[bit] for bit in bits)), lambda f, top: f(top.in_a, [0, 2]), ["value"]),
+    (lambda values: si.sum_gate(*values), lambda f, top: f([*_ALL_INPUTS(top)]), ["values_0", "values_1", "values_2"]),
+    (lambda values: si.sum_gate(*values), lambda f, top: f(_ALL_INPUTS(top)), ["values_0", "values_1", "values_2"]),
+    (lambda values: values["x"] + values["y"], lambda f, top: f({"x": top.in_a, "y": top.in_b}), ["values_x", "values_y"]),
+    (lambda values: si.sum_gate(values[0][0], *values[1]), lambda f, top: f([[top.in_a], (top.in_b, top.in_c)]), ["values_0_0", "values_1_0", "values_1_1"]),
+))
+def test_module_decorator_ports(function, call, expected):
+    """The ports are named after the parameters and are in their order. Everything that's not a net is passed on as it is"""
+    function.__name__ = function.__qualname__ = "decorated"
+    rtl = _get_decorated_rtl(lambda top: call(si.module(1)(function), top))
+    assert _get_input_names(rtl, "decorated") == expected
+    # All of these have to be used in there
+    body = rtl[rtl.index("\nmodule decorated"):].split(");", 1)[1]
+    assert all(re.search(rf"\b{name}\b", body) for name in expected) and "input_port" not in body
+
+def test_module_decorator_names():
+    """Modules are named after the function. The ones with the same content are the same module"""
+    @si.module(1)
+    def add(a, b):
+        """Adds two numbers"""
+        return a + b
+    @si.module(1)
+    def subtract(a, b):
+        return a - b
+    def add_scaled(top):
+        return add(top.in_a, top.in_b) + add(b=top.in_b, a=top.in_a) + add(top.in_a, b=top.in_b) + add(top.in_a, 3) + subtract(top.in_a, top.in_b)
+    rtl = _get_decorated_rtl(add_scaled)
+    assert sorted(re.findall(r"^module (\w+)", rtl, re.MULTILINE)) == ["Top", "add", "add_2", "subtract"]
+    assert add.__name__ == "add" and add.__doc__ == "Adds two numbers"
+    # These don't have a usable name
+    assert "\nmodule DecoratorModule (" in _get_decorated_rtl(lambda top: si.modularize(lambda a: a + 1, 1)(top.in_a))
+    assert "\nmodule DecoratorModule (" in _get_decorated_rtl(lambda top: si.modularize(functools.partial(lambda a, b: a + b, b=1), 1)(top.in_a))
+
+@pytest.mark.parametrize("function, call, message", (
+    (lambda output_port: output_port + 1, lambda f, top: f(top.in_a), "attribute already exists"),
+    (lambda values: values["a b"] + 1, lambda f, top: f({"a b": top.in_a}), "not a valid name"),
+))
+def test_module_decorator_port_errors(function, call, message):
+    with pytest.raises(si.SyntaxErrorException, match=message.replace(" ", r"\s+")):
+        _get_decorated_rtl(lambda top: call(si.module(1)(function), top))
 
 def test_double_port_assign():
     class and_gate(si.Module):
