@@ -469,6 +469,8 @@ class Struct(_PackedComposite):
             raise SyntaxErrorException("Too many positional arguments for Struct composition")
         # Go through all named arguments
         for member_name, value in kwargs.items():
+            if member_name not in members:
+                raise SyntaxErrorException(f"{cls.__name__} has no member called '{member_name}'. It has {', '.join(members)}")
             if member_name in assigned_names:
                 raise SyntaxErrorException(f"Struct member {member_name} is already assigned")
             member, reversed = members[member_name]
@@ -477,6 +479,11 @@ class Struct(_PackedComposite):
             member = getattr(output_junction, member_name)
             member <<= value
             assigned_names.add(member_name)
+        missing_names = tuple(name for name in members if name not in assigned_names)
+        if len(missing_names) > 0:
+            raise SyntaxErrorException(
+                f"There's no value for member{'s' if len(missing_names) > 1 else ''} {', '.join(missing_names)} of {cls.__name__}. Use None if it doesn't matter"
+            )
         return suppress_init(output_junction)
 
     @classmethod

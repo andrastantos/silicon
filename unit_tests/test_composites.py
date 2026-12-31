@@ -14,6 +14,7 @@ import inspect
 import operator
 import re
 import pytest
+from contextlib import nullcontext
 
 class Pixel(Struct):
     r = Unsigned(8)
@@ -340,6 +341,46 @@ def test_struct_iterate():
         with Netlist().elaborate():
             top()
     assert "Can't iterate through a net of type Pixel" in " ".join(str(error.value).split())
+
+@pytest.mark.parametrize("args, kwargs, message", (
+    (2, ("b", ), None),
+    (0, ("b", "g", "r"), None),
+    (2, (), "There's no value for member b of Pixel. Use None if it doesn't matter"),
+    (0, ("g", ), "There's no value for members r, b of Pixel"),
+    (1, ("b", ), "There's no value for member g of Pixel"),
+    (2, ("b", "x"), "Pixel has no member called 'x'. It has r, g, b"),
+    (2, ("g", "b"), "Struct member g is already assigned"),
+    (4, (), "Too many positional arguments"),
+))
+def test_struct_compose(args, kwargs, message):
+    """All members need a value, and there can't be any others"""
+    class top(Module):
+        in_a = Input(Unsigned(8))
+        out_a = Output(Pixel)
+        def body(self):
+            self.out_a <<= Pixel(*((self.in_a, ) * args), **{name: self.in_a for name in kwargs})
+    with (nullcontext() if message is None else pytest.raises(SyntaxErrorException)) as error:
+        with Netlist().elaborate():
+            top()
+    if message is not None:
+        assert message in " ".join(str(error.value).split())
+
+def test_struct_compose_unknown_member():
+    class top(Module):
+        in_a = Input(Unsigned(8))
+        out_a = Output(Pixel)
+        def body(self):
+            self.out_a <<= Pixel(r=self.in_a, g=None, b=3)
+        def simulate(self):
+            self.in_a <<= 42
+            yield 10
+            assert (self.out_a.r.sim_value, self.out_a.g.sim_value, self.out_a.b.sim_value) == (42, None, 3)
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    assert re.search(r"assign out_a_g = 8'h[xX]+;", str(rtl))
 
 @pytest.mark.parametrize("by_index", (False, True))
 def test_local_composite_names(by_index, capsys):
