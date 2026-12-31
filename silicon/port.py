@@ -58,6 +58,9 @@ class CompositeSimValue(object):
         is_equal = self._is_equal(other)
         return None if is_equal is None else 1 - is_equal
 
+    def __repr__(self) -> str:
+        return f"({', '.join(f'{name}={value}' for name, value in vars(self).items())})"
+
 _COMPARISONS = {"__eq__": "__eq__", "__ne__": "__ne__", "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__"}
 _BINARY_OPERATORS = ("__add__", "__sub__", "__mul__", "__lshift__", "__rshift__", "__and__", "__xor__", "__or__")
 

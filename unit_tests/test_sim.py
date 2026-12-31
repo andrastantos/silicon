@@ -1016,6 +1016,34 @@ def test_sim_parameter_name():
     Build.simulation(top, False)
     assert values == [1, 0]
 
+def test_sim_print_composite():
+    class Pixel(Struct):
+        r = Unsigned(8)
+        g = Unsigned(8)
+
+    class Pair(Struct):
+        first = Pixel
+        valid = logic
+
+    values = []
+    class top(Module):
+        a = Input(Pair)
+        b = Output(Pair)
+
+        def body(self):
+            self.b <<= self.a
+
+        def simulate(self):
+            self.a.first <<= (1, 2)
+            yield 5
+            values.append(str(self.b.sim_value))
+            self.a.valid <<= 1
+            yield 5
+            values.append(f"{self.b.sim_value}")
+
+    Build.simulation(top, False)
+    assert values == ["(first=(r=1, g=2), valid=None)", "(first=(r=1, g=2), valid=1)"]
+
 if __name__ == "__main__":
     #test_sim_gates()
     test_sim_counter()
