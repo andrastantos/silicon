@@ -258,7 +258,6 @@ class Simulator(object):
         def __init__(self, when: int, sim_context: 'SimulatorContext'):
             self.value_changes: Dict[XNet, Any] = OrderedDict()
             self.when = when
-            self.rank_map = sim_context.simulator.netlist.rank_map
             self.generator_ranks = sim_context.generator_ranks
 
             # The generators to be called for each rank. Only contains ranks that have any: usually, that's just a few of them.
@@ -268,11 +267,7 @@ class Simulator(object):
             self.next_ranks: List[float] = [] # A heap of all the ranks in the two above that are higher than current_rank
 
         def add_generator(self, generator: Generator) -> None:
-            try:
-                module_rank = self.generator_ranks[generator]
-            except KeyError:
-                module = generator.gi_frame.f_locals['self'] # Limitation: We must have a 'self' in the generator params. Else: KeyError is raised
-                module_rank = self.generator_ranks[generator] = self.rank_map[module]
+            module_rank = self.generator_ranks[generator]
             # Disabling assert for perf reasons...
             #assert module_rank == 0 or module.is_combinational()
             try:
@@ -413,6 +408,7 @@ class Simulator(object):
                             sensitivity_list = generator.send(None)
                         except StopIteration:
                             continue
+                        self.generator_ranks[generator] = self.netlist.rank_map[module]
                         Simulator._process_yield(generator, sensitivity_list, self, 0)
 
             for (clock_state, edge, rank, _), modules in clocked_modules.items():

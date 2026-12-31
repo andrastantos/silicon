@@ -995,6 +995,27 @@ def test_sim_zero_delay():
         top()
     netlist.simulate(os.devnull)
 
+def test_sim_parameter_name():
+    """The first parameter of 'simulate' can have any name, and it can return a generator that belongs to something else"""
+    values = []
+    class top(Module):
+        a = Input(logic)
+        b = Output(logic)
+
+        def body(self):
+            self.b <<= ~self.a
+
+        def simulate(this):
+            def run():
+                for value in (0, 1):
+                    this.a <<= value
+                    yield 5
+                    values.append(this.b.sim_value)
+            return run()
+
+    Build.simulation(top, False)
+    assert values == [1, 0]
+
 if __name__ == "__main__":
     #test_sim_gates()
     test_sim_counter()
