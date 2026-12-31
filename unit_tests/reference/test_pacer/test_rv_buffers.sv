@@ -50,6 +50,7 @@ module Pacer (
 	logic transfer;
 	logic [1:0] next_wait_cnt;
 	logic [1:0] wait_cnt;
+	logic [7:0] input_data_data;
 
 	assign wait_done = wait_cnt == 2'h2;
 	assign input_port_ready = wait_done & output_port_ready;
@@ -57,8 +58,9 @@ module Pacer (
 	assign transfer = input_port_valid & output_port_ready & wait_done;
 	assign next_wait_cnt = transfer ? 1'h0 : wait_done ? 2'h2 : wait_cnt + 1'h1;
 	always_ff @(posedge clock_port) wait_cnt <= reset_port ? 2'h0 : next_wait_cnt;
-	assign output_port_data = input_port_data;
+	assign input_data_data = input_port_data;
 
+	assign output_port_data = input_data_data;
 endmodule
 
 

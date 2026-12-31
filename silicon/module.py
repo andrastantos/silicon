@@ -1315,10 +1315,12 @@ class Module(object):
 
             remaining_local_wires = dict()
             for wire in self._local_wires.values():
-                if not wire.has_sinks() and not wire.has_source():
-                    print(f"WARNING: deleting unused local wire: {wire}")
-                else:
+                # The members of composites can be connected on their own
+                if any(junction.has_sinks() or junction.has_source() for junction in wire.get_all_member_junctions(add_self=True)):
                     remaining_local_wires[id(wire)] = wire
+                elif not wire.is_member():
+                    # Not needed for the members: either the whole composite is unused, or the other members are the ones that are needed
+                    print(f"WARNING: deleting unused local wire: {wire}")
             self._local_wires = remaining_local_wires
 
             # Go through each sub-module in a loop, and finalize their interface until everything every Input port type is known

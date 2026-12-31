@@ -341,6 +341,37 @@ def test_struct_iterate():
             top()
     assert "Can't iterate through a net of type Pixel" in " ".join(str(error.value).split())
 
+@pytest.mark.parametrize("by_index", (False, True))
+def test_local_composite_names(by_index, capsys):
+    """Local wires keep their names if only their members are connected, and there's no warning about them"""
+    net_type = Array(Unsigned(8), 3) if by_index else Pixel
+    names = ("element_0", "element_1", "element_2") if by_index else ("r", "g", "b")
+    class top(Module):
+        clk = ClkPort()
+        in_a = Input(Unsigned(8))
+        out_a = Output(Unsigned(8))
+        def body(self):
+            stages = Wire(net_type)
+            unused = Wire(net_type)
+            # The last one is unused
+            if by_index:
+                stages[0] <<= Reg(self.in_a)
+                stages[1] <<= Reg(stages[0])
+                self.out_a <<= stages[1]
+            else:
+                stages.r <<= Reg(self.in_a)
+                stages.g <<= Reg(stages.r)
+                self.out_a <<= stages.g
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    assert f"always_ff @(posedge clk) stages_{names[0]} <= in_a;" in str(rtl)
+    assert f"stages_{names[1]}" in str(rtl)
+    assert "unnamed_wire" not in str(rtl)
+    warnings = [line for line in capsys.readouterr().out.splitlines() if "WARNING" in line]
+    assert len(warnings) == 1 and "deleting unused local wire: top.unused" in warnings[0]
+
 def test_struct_values_sim():
     """Values in a test bench are tuples or dictionaries. The type can't be used for that, because it would create nets"""
     class top(Module):
