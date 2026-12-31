@@ -6,8 +6,9 @@ from .back_end import BackEnd
 from .exceptions import SimulationException, SyntaxErrorException
 from .module import Module, GenericModule, InlineExpression, InlineBlock, InlineStatement, InlineComposite
 from .port import Input, Output, Junction
-from .utils import TSimEvent, adapt, Context, first, is_net_type, get_sim_bits
+from .utils import TSimEvent, adapt, Context, first, is_net_type, check_net_type, get_sim_bits
 from collections import OrderedDict
+from enum import EnumMeta
 from .number import Unsigned, Number, has_exact_width, is_number
 from .port import Wire
 from .exceptions import AdaptTypeError
@@ -25,8 +26,8 @@ class Reverse(object):
     If added to an interface member, it reverses the direction of the member. Useful for handshake signals.
     """
     def __init__(self, net_type: NetType):
-        if not is_net_type(net_type) and not is_generic_member(net_type):
-            raise SyntaxErrorException(f"Can only reverse Net types. {net_type} is of type {type(net_type)}.")
+        if not is_generic_member(net_type):
+            check_net_type(net_type)
         self.net_type = net_type if not is_generic_member(net_type) else None
 
 def is_reverse(thing: Any) -> bool:
@@ -67,6 +68,9 @@ class Composite(NetType):
                 continue
             if is_composite_member(val):
                 cls.add_member(name, val)
+            elif isinstance(val, EnumMeta) and name in vars(cls) and val.__qualname__ != f"{cls.__qualname__}.{name}":
+                # This is legal, but it was probably meant to be a member. (Enums that are defined inside the composite are not.)
+                print(f"WARNING: '{name}' is not a member of {cls.__name__}: {val.__name__} is an enum, not a net type. Use EnumNet({val.__name__}) for a member")
 
     @classmethod
     def add_member(cls, name: str, member: Union[type, Reverse]) -> None:
@@ -89,7 +93,7 @@ class Composite(NetType):
             else:
                 raise SyntaxErrorException(f"Composite type {cls} doesn't support reverse members")
         else:
-            raise SyntaxErrorException(f"Composite type members must be either NetTypes or Reverse(NetType)-s. {member} is of type {type(member)}")
+            check_net_type(member)
 
     @classmethod
     def get_members(cls) -> Dict[str, Tuple[Union[NetType, bool]]]:

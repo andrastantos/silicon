@@ -644,6 +644,49 @@ def test_junction_needs_a_net_type(junction, not_a_type):
         junction(not_a_type)
     assert "is not a net type. Use something like logic, Unsigned(8) or a Struct instead" in " ".join(str(error.value).split())
 
+@pytest.mark.parametrize("enum_type", (Enum, enum.Enum), ids=("silicon", "python"))
+@pytest.mark.parametrize("composite", (Struct, Interface, ReadyValid), ids=lambda t: t.__name__)
+def test_enum_is_not_a_member(composite, enum_type, capsys):
+    """It's legal to have an enum in a composite, but it's not a member. There's a single warning, for the class that has it"""
+    class States(enum_type):
+        idle = 0
+        busy = 1
+    class Item(composite):
+        count = Unsigned(8)
+        state = States
+    class Derived(Item):
+        pass
+    Input(Item)
+    Output(Derived)
+    assert "state" not in Item.get_members() and "count" in Item.get_members()
+    assert Item.state is States
+    assert capsys.readouterr().out == "WARNING: 'state' is not a member of Item: States is an enum, not a net type. Use EnumNet(States) for a member\n"
+
+@pytest.mark.parametrize("enum_type", (Enum, enum.Enum), ids=("silicon", "python"))
+@pytest.mark.parametrize("composite", (Struct, Interface), ids=lambda t: t.__name__)
+def test_enum_defined_in_composite(composite, enum_type, capsys):
+    """The definition of an enum is not a member, but it's not a mistake either"""
+    class Base(composite):
+        count = Unsigned(8)
+        class Color(enum_type):
+            red = 0
+            green = 1
+        color = EnumNet(Color)
+    class Derived(Base):
+        other_color = EnumNet(Base.Color)
+    assert list(Derived.get_members()) == ["count", "color", "other_color"]
+    Input(Derived)
+    assert capsys.readouterr().out == ""
+
+@pytest.mark.parametrize("create", (Reverse, lambda net_type: Array(net_type, 2)), ids=("Reverse", "Array"))
+def test_enum_needs_a_net_type(create):
+    class States(Enum):
+        idle = 0
+        busy = 1
+    with pytest.raises(SyntaxErrorException, match="States is an enum, not a net type. Use EnumNet\\(States\\) instead"):
+        create(States)
+    create(EnumNet(States))
+
 if __name__ == "__main__":
     #test_enum1()
     #test_enum_const()

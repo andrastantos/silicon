@@ -4,8 +4,7 @@ import inspect
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
 from .exceptions import SyntaxErrorException, SimulationException
-from enum import EnumMeta
-from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, first, adapt, NetValue, get_sim_bits
+from .utils import convert_to_junction, is_iterable, is_input_port, is_output_port, get_caller_local_junctions, is_module, MEMBER_DELIMITER, Context, is_net_type, check_net_type, first, adapt, NetValue, get_sim_bits
 from .port import KeyKind
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -1651,10 +1650,8 @@ def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTy
             return _JunctionInstances[(junction_type, net_type)]
         except KeyError:
             pass
-    if net_type is not None and not is_net_type(net_type):
-        if isinstance(net_type, EnumMeta):
-            raise SyntaxErrorException(f"{net_type.__name__} is an enum, not a net type. Use EnumNet({net_type.__name__}) instead")
-        raise SyntaxErrorException(f"{net_type!r} is not a net type. Use something like logic, Unsigned(8) or a Struct instead")
+    if net_type is not None:
+        check_net_type(net_type)
     if net_type is None:
         bases = (junction_type, )
         type_name = f"None.{junction_type.__name__}"

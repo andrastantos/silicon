@@ -4,6 +4,7 @@ from threading import RLock
 from inspect import Parameter, Signature, signature
 from types import FunctionType, MethodType
 from weakref import WeakKeyDictionary
+from enum import EnumMeta
 import sys
 
 TSimEvent = Generator[Union[int, Sequence['Port']], int, int]
@@ -98,6 +99,16 @@ def is_net_type(thing: Any) -> bool:
         return issubclass(thing, NetType)
     except TypeError:
         return False
+
+def check_net_type(thing: Any) -> None:
+    """
+    Raises an exception if 'thing' is not a net type
+    """
+    if is_net_type(thing):
+        return
+    if isinstance(thing, EnumMeta):
+        raise SyntaxErrorException(f"{thing.__name__} is an enum, not a net type. Use EnumNet({thing.__name__}) instead")
+    raise SyntaxErrorException(f"{thing!r} is not a net type. Use something like logic, Unsigned(8) or a Struct instead")
 
 def is_net_value(thing: Any) -> bool:
     return isinstance(thing, NetValue)
