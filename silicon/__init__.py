@@ -22,7 +22,7 @@ from .memory_style import MemoryStyle
 from .rv_interface import ReadyValid, RvSimSource, RvSimSink
 from .rv_buffers import ForwardBuf, ReverseBuf, Fifo, ZeroDelayFifo, CdcFifo, FifoFlagLogic, DelayLine, Pacer, ForwardBufLogic, Stage
 from .cdc import CdcReg, CdcCounter
-from .rv_arbiters import GenericRVArbiter, FixedPriorityRVArbiter, SitckyFixedPriorityRVArbiter, RoundRobinRVArbiter
+from .rv_arbiters import GenericRVArbiter, FixedPriorityRVArbiter, StickyFixedPriorityRVArbiter, RoundRobinRVArbiter, RVMerge
 from .common_constructs import trigger
 from .build_utils import Build, skip_iverilog
 from .auto_input import AutoInput, ClkPort, ClkEnPort, RstPort, RstValPort

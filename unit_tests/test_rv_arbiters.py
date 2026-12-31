@@ -212,7 +212,7 @@ def test_arbiter(mode: str, arbitration_algorithm):
     else:
         test.simulation(sim_top, test_name=test_name)
 
-@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, SitckyFixedPriorityRVArbiter, RoundRobinRVArbiter))
+@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, StickyFixedPriorityRVArbiter, RoundRobinRVArbiter))
 @pytest.mark.parametrize("first", (0, 1))
 def test_waiting_request_stays(arbiter, first):
     """A request on the output stays there until it's taken, even if another one arrives in the meantime"""
@@ -274,7 +274,7 @@ def test_waiting_request_stays(arbiter, first):
             assert (self.output_request.valid.sim_value, self.output_request.data.sim_value) == (1, 101 - first)
     Build.simulation(top, False)
 
-@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, SitckyFixedPriorityRVArbiter, RoundRobinRVArbiter))
+@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, StickyFixedPriorityRVArbiter, RoundRobinRVArbiter))
 @pytest.mark.parametrize("max_requests", (1, 2, 4))
 def test_arbiter_contract(arbiter, max_requests):
     """
@@ -374,6 +374,150 @@ def test_arbiter_contract(arbiter, max_requests):
                 self.clk <<= 0
             assert min(count) > 10 and count[0] - sum(count[1:]) <= max_requests
     Build.simulation(top, False)
+
+def _merge(count: int, connect: Callable, stream_type=Request, first_type=None):
+    """Creates a module where 'connect' merges 'count' streams"""
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        output_port = Output(stream_type)
+        grant = Output()
+        def construct(self):
+            self.streams = []
+            for idx in range(count):
+                port = Input(first_type if first_type is not None and idx == 0 else stream_type)
+                setattr(self, f"stream_{idx}", port)
+                self.streams.append(port)
+        def body(self):
+            self.merge = connect(self.streams)
+            self.output_port <<= self.merge.output_port
+            self.grant <<= self.merge.grant
+    return top
+
+def _connect_by_position(arbiter=None):
+    def connect(streams):
+        merge = RVMerge() if arbiter is None else RVMerge(arbiter)
+        merge(*streams)
+        return merge
+    return connect
+
+def _connect_by_name(streams):
+    merge = RVMerge(FixedPriorityArbiter)
+    for idx, stream in enumerate(streams):
+        port = getattr(merge, f"input_name{idx}")
+        port <<= stream
+    return merge
+
+@pytest.mark.parametrize("count", (1, 2, 3, 5))
+@pytest.mark.parametrize("connect, arbiter", (
+    (_connect_by_position(), FixedPriorityArbiter),
+    (_connect_by_name, FixedPriorityArbiter),
+    (_connect_by_position(StickyFixedPriorityArbiter), StickyFixedPriorityArbiter),
+    (_connect_by_position(RoundRobinArbiter), RoundRobinArbiter),
+), ids=("fixed", "by_name", "sticky", "round_robin"))
+def test_merge(connect, arbiter, count):
+    """
+    Random traffic. Nothing can get lost or change while it's waiting, 'valid' must not depend on 'ready', and new decisions must be right.
+    """
+    class top(_merge(count, connect)):
+        def simulate(self):
+            rnd = Random(1)
+            def get_output():
+                return (1, self.output_port.data.sim_value, self.grant.sim_value) if self.output_port.valid.sim_value else None
+            self.clk <<= 0
+            self.rst <<= 1
+            self.output_port.ready <<= 0
+            for stream in self.streams:
+                stream.valid <<= 0
+                stream.data <<= 0
+            yield 5
+            self.clk <<= 1
+            yield 5
+            self.clk <<= 0
+            self.rst <<= 0
+            next_items = [idx * 1000 for idx in range(count)]
+            active = [False] * count
+            waiting = None
+            last_winner = None
+            transfers = [0] * count
+            for cycle in range(1200):
+                # Everybody wants to send something in the last part
+                activity = 0.2 if cycle < 600 else 1
+                for idx, stream in enumerate(self.streams):
+                    active[idx] = active[idx] or rnd.random() < activity
+                    stream.valid <<= int(active[idx])
+                    stream.data <<= next_items[idx]
+                self.output_port.ready <<= 0
+                yield 1
+                output = get_output()
+                self.output_port.ready <<= 1
+                yield 1
+                assert get_output() == output, "The output depends on ready"
+                ready = int(rnd.random() < 0.6 and (cycle % 100 < 50 or output is not None)) # Sinks can wait for 'valid'
+                self.output_port.ready <<= ready
+                yield 1
+                accepted = [idx for idx, stream in enumerate(self.streams) if active[idx] and stream.ready.sim_value]
+                assert (output is not None) == any(active)
+                assert waiting in (None, output), f"cycle {cycle}: the output changed from {waiting} to {output}"
+                waiting = None
+                if output is not None:
+                    _, data, winner = output
+                    assert active[winner] and data == next_items[winner]
+                    if arbiter is FixedPriorityArbiter and last_winner is None:
+                        assert winner == active.index(True)
+                    if arbiter is StickyFixedPriorityArbiter and last_winner is not None:
+                        assert winner == last_winner
+                    if ready:
+                        assert accepted == [winner]
+                        next_items[winner] += 1
+                        active[winner] = False
+                        if cycle >= 620: # Earlier winners are gone
+                            transfers[winner] += 1
+                    else:
+                        assert accepted == []
+                        waiting = output
+                    last_winner = winner if waiting is not None else None
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+            assert sum(transfers) > 250
+            if arbiter is RoundRobinArbiter:
+                assert max(transfers) - min(transfers) <= 1
+            else:
+                # The most important one never stops. The sticky one stays with whoever was first.
+                assert max(transfers) == sum(transfers)
+                assert arbiter is StickyFixedPriorityArbiter or transfers[0] == sum(transfers)
+    Build.simulation(top, False)
+
+def test_merge_nested_members():
+    class Pair(Struct):
+        first = Signed(4)
+        second = Unsigned(3)
+    class Nested(ReadyValid):
+        pair = Pair
+        values = Array(Unsigned(2), 2)
+    class Empty(ReadyValid):
+        pass
+    for stream_type, assignment in (
+        (Nested, "assign data_pair_first = grant ? input_1_pair_first : input_0_pair_first;"),
+        (Empty, "assign output_port_valid = grant ? input_1_valid : input_0_valid;"),
+    ):
+        with Netlist().elaborate() as netlist:
+            _merge(2, _connect_by_position(), stream_type)()
+        rtl = StrStream()
+        netlist.generate(SystemVerilog(rtl))
+        assert assignment in str(rtl)
+
+@pytest.mark.parametrize("count, stream_type, first_type, message", (
+    (0, Request, None, "needs at least one input"),
+    (2, Request, Response, "All inputs of RVMerge must have the same type"),
+    (2, logic, None, "only works with ReadyValid streams"),
+))
+def test_merge_errors(count, stream_type, first_type, message):
+    with pytest.raises(SyntaxErrorException) as exception:
+        with Netlist().elaborate():
+            _merge(count, _connect_by_position(), stream_type, first_type)()
+    assert message in " ".join(str(exception.value).split())
 
 if __name__ == "__main__":
     test_arbiter("sim", FixedPriorityArbiter)

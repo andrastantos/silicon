@@ -1,9 +1,9 @@
-from typing import List, Dict, Optional, Sequence
+from typing import List, Dict, Optional, Sequence, Tuple
 from .module import GenericModule, Module,has_port
 from .port import JunctionBase, Input, Output, Wire, Port
 from .net_type import NetType
 from .auto_input import ClkPort, RstPort
-from .primitives import Select, Reg, SelectFirst
+from .primitives import Select, Reg, SelectFirst, concat
 from .exceptions import SyntaxErrorException, InvalidPortError
 from .rv_interface import ReadyValid
 from .rv_buffers import Fifo
@@ -226,10 +226,83 @@ class FixedPriorityRVArbiter(GenericRVArbiter):
     def construct(self, request_if, response_if, max_oustanding_responses):
         return super().construct(request_if, response_if, max_oustanding_responses, FixedPriorityArbiter)
 
-class SitckyFixedPriorityRVArbiter(GenericRVArbiter):
+class StickyFixedPriorityRVArbiter(GenericRVArbiter):
     def construct(self, request_if, response_if, max_oustanding_responses):
         return super().construct(request_if, response_if, max_oustanding_responses, StickyFixedPriorityArbiter)
 
 class RoundRobinRVArbiter(GenericRVArbiter):
     def construct(self, request_if, response_if, max_oustanding_responses):
         return super().construct(request_if, response_if, max_oustanding_responses, RoundRobinArbiter)
+
+class RVMerge(GenericModule):
+    """
+    Merges any number of ready/valid streams of the same type into one.
+
+    'arbiter' decides which stream is next, if several of them have something to send: FixedPriorityArbiter, RoundRobinArbiter or
+    StickyFixedPriorityArbiter. The first input is the most important one for those that have priorities.
+
+    The inputs can be connected by position, or by any name that starts with 'input_'. There's no delay, and an item stays on the output
+    until it's taken.
+
+    'grant' is the index of the stream that the item on the output comes from, starting with 0 for the first input.
+
+    For requests that need a response, use one of the RV arbiters instead.
+    """
+    clk = ClkPort()
+    rst = RstPort()
+    output_port = Output()
+    grant = Output(keyword_only=True)
+
+    def construct(self, arbiter: type = FixedPriorityArbiter) -> None:
+        self.arbiter_type = arbiter
+        self.streams: List[Port] = []
+
+    def create_named_port_callback(self, name: str, net_type: Optional[NetType] = None) -> Optional[Port]:
+        if not name.startswith("input_"):
+            raise InvalidPortError()
+        port = Input(net_type)
+        self.streams.append(port)
+        return port
+
+    def create_positional_port_callback(self, idx: int, net_type: Optional[NetType] = None) -> Tuple[str, Port]:
+        name = f"input_{idx}"
+        return name, self.create_named_port_callback(name, net_type)
+
+    def body(self) -> None:
+        if len(self.streams) == 0:
+            raise SyntaxErrorException("RVMerge needs at least one input")
+        stream_type = self.streams[0].get_net_type()
+        for stream in self.streams:
+            if stream.get_net_type() is not stream_type:
+                raise SyntaxErrorException(f"All inputs of RVMerge must have the same type. There's {stream_type.__name__} and {stream.get_net_type().__name__}")
+            if not (isinstance(stream_type, type) and issubclass(stream_type, ReadyValid)):
+                raise SyntaxErrorException(f"RVMerge only works with ReadyValid streams, not with {stream_type.__name__}")
+        self.output_port.set_net_type(stream_type)
+
+        if len(self.streams) == 1:
+            self.output_port <<= self.streams[0]
+            self.grant <<= 0
+            return
+
+        requestors = Wire(Unsigned(len(self.streams)))
+        requestors <<= concat(*(stream.valid for stream in reversed(self.streams)))
+        self.arbiter = self.arbiter_type(arbitration_order=tuple(range(len(self.streams))), grant_encoding=ArbiterGrantEncoding.binary)
+        self.arbiter.requestors <<= requestors
+        if has_port(self.arbiter, "advance"):
+            self.arbiter.advance <<= self.output_port.valid & self.output_port.ready
+        selected = self.arbiter.grant
+        self.grant <<= selected
+
+        self.output_port.valid <<= Select(selected, *(stream.valid for stream in self.streams))
+        for idx, stream in enumerate(self.streams):
+            stream.ready <<= self.output_port.ready & (selected == idx)
+
+        data_type = self.output_port.get_data_member_type()
+        if len(data_type.get_members()) > 0:
+            data = Wire(data_type)
+            data <<= Select(selected, *(stream.get_data_members() for stream in self.streams))
+            self.output_port.set_data_members(data)
+
+        # Clean up the namespace
+        del stream
+        del selected
