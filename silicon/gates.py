@@ -794,6 +794,9 @@ class ComparisonGate(BinaryGate):
         from .number import logic
         self.output_port.set_net_type(logic)
     def generate_output_type(self) -> Optional['NumberMeta']:
+        for input in self.get_inputs().values():
+            if input.is_composite():
+                raise SyntaxErrorException(f"{input.get_net_type().get_type_name()} can't be compared. Compare its members, or convert it to a number first")
         return None
     def get_operand_precision(self) -> Optional[int]:
         return max(input.precision for input in self.get_inputs().values())

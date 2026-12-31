@@ -11,6 +11,7 @@ from test_utils import *
 
 import copy
 import inspect
+import operator
 import re
 import pytest
 
@@ -211,6 +212,20 @@ def test_generic_struct():
             self.outp.b <<= blend_mono(self.in1.b, self.in2.b)
 
     test.rtl_generation(AlphaBender, inspect.currentframe().f_code.co_name)
+
+@pytest.mark.parametrize("net_type", (Pixel, Array(Unsigned(8), 2)), ids=("struct", "array"))
+@pytest.mark.parametrize("compare", (operator.eq, operator.ne, operator.lt, lambda a, b: a == 3), ids=("eq", "ne", "lt", "number"))
+def test_composite_compare(net_type, compare):
+    class top(Module):
+        in_a = Input(net_type)
+        in_b = Input(net_type)
+        out_port = Output(logic)
+        def body(self):
+            self.out_port <<= compare(self.in_a, self.in_b)
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert f"{net_type.get_type_name()} can't be compared" in " ".join(str(error.value).split())
 
 def test_struct_iterate():
     class top(Module):
