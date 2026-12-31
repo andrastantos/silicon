@@ -172,7 +172,7 @@ Adding a reset to a module therefore gives one to every `Reg` in it. If you don'
 
 Sooner or later, you'll run into this. You put a `Struct` into a register, and want to use one of its members:
 
-<!-- error: 'None.OutputPort' object has no attribute 'r' -->
+<!-- error: Can't access 'r': the type of this net isn't known yet. -->
 ```python
 class RedOnly(si.Module):
     clk = si.ClkPort()
@@ -183,7 +183,7 @@ class RedOnly(si.Module):
         self.red <<= si.Reg(self.pixel).r
 ```
 
-This doesn't work, Silicon complains. But it's obvious that a register for a `Pixel` contains a `Pixel`! To you, yes. Silicon however only finds the types of the nets *after* `body` is done, when it knows how everything is connected. While `body` is running, the result of a `Reg` is a net without a type. It could turn out to be a number, and those have no `r`. That's what `None` means in the error message.
+This doesn't work, Silicon complains. But it's obvious that a register for a `Pixel` contains a `Pixel`! To you, yes. Silicon however only finds the types of the nets *after* `body` is done, when it knows how everything is connected. While `body` is running, the result of a `Reg` is a net without a type. It could turn out to be a number, and those have no `r`.
 
 These have a type in `body`, so you can use their members right away:
 

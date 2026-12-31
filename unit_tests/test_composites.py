@@ -1637,6 +1637,60 @@ def test_cast_interface_to_same_type():
         assert f"assign {assignment};" in top_rtl
     Build.simulation(top, False)
 
+class _UnknownTypePair(Struct):
+    first = Unsigned(8)
+    second = Unsigned(8)
+    _enable = logic
+
+def _elaborate_unknown_type(expression):
+    class top(Module):
+        clk = ClkPort()
+        pair = Input(_UnknownTypePair)
+        pairs = Input(Array(_UnknownTypePair, 2))
+        number = Input(Unsigned(8))
+        y = Output()
+        def body(self):
+            expression(self)
+            self.y <<= self.number
+    with Netlist().elaborate():
+        top()
+
+def _member_in_with_block(self):
+    with self.y as net:
+        net.first
+
+@pytest.mark.parametrize("expression, action", (
+    (lambda s: Reg(s.pair).first, "access 'first'"),
+    (lambda s: Reg(s.pair)._enable, "access '_enable'"),
+    (lambda s: Wire().first, "access 'first'"),
+    (lambda s: s.y.first.second, "access 'first'"),
+    (lambda s: Reg(s.pairs)[0].first, "access 'first'"),
+    (lambda s: Reg(s.pairs)[0][1].first, "access 'first'"),
+    (_member_in_with_block, "access 'first'"),
+    (lambda s: list(Reg(s.pairs)), "iterate through the elements"),
+    (lambda s: len(Reg(s.pairs)), "get the length"),
+    (lambda s: (s.number + 1).get_num_bits(), "get the number of bits"),
+))
+def test_unknown_type_message(expression, action):
+    with pytest.raises((AttributeError, SyntaxErrorException)) as exception:
+        _elaborate_unknown_type(expression)
+    assert f"Can't {action}: the type of this net isn't known yet." in " ".join(str(exception.value).split())
+
+@pytest.mark.parametrize("expression", (lambda s: s.pair.third, lambda s: s.number.first, lambda s: s.number[3:0].first))
+def test_known_type_message(expression):
+    with pytest.raises(AttributeError, match="has no attribute"):
+        _elaborate_unknown_type(expression)
+
+def test_unknown_type_hasattr():
+    """'hasattr' and the default value of 'getattr' work on nets without a type"""
+    def check(self):
+        assert not hasattr(Reg(self.pair), "first")
+        assert getattr(Reg(self.pair), "first", None) is None
+        assert not hasattr(Reg(self.pairs)[0], "first")
+        with pytest.raises(AttributeError, match="has no attribute"):
+            Reg(self.pair).__some_name__
+    _elaborate_unknown_type(check)
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()

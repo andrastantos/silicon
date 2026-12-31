@@ -70,6 +70,12 @@ def _get_reflected_name(name: str) -> str:
 # The operators of junctions that net types can replace with their own
 _REPLACEABLE_OPERATORS = (*_COMPARISONS, *_BINARY_OPERATORS, *map(_get_reflected_name, _BINARY_OPERATORS), "__neg__", "__pos__", "__abs__", "__invert__")
 
+def _get_unknown_type_message(action: str, advice: str = "Use") -> str:
+    return (
+        f"Can't {action}: the type of this net isn't known yet. Silicon only works out the types after 'body' is done. "
+        f"{advice} a net that has a type, such as 'typed_net = Wire(SomeType)' with 'typed_net <<= ...'."
+    )
+
 class JunctionBase(object):
     """
     Pretty much same as Junction, but allows for wrappers, such as ScopedPort.
@@ -151,6 +157,20 @@ class JunctionBase(object):
 
     def get_parent_module(self) -> Optional['Module']:
         return self._parent_module
+
+    def _is_type_unknown(self) -> bool:
+        """
+        Returns True if the type of the net isn't known (yet). This is the normal state of most nets inside 'body'.
+        """
+        return False
+
+    def __getattr__(self, name: str) -> Any:
+        # Only called if the normal lookup failed. If that's because a property raised an AttributeError, 'name' is found in the class:
+        # the original exception is the interesting one then. Python looks for many '__names__' by itself. Members can start with a
+        # single '_' though: that's a common way to mark active-low signals.
+        if name.startswith("__") or hasattr(type(self), name) or not self._is_type_unknown():
+            return object.__getattribute__(self, name)
+        raise AttributeError(_get_unknown_type_message(f"access '{name}'", f"If '{name}' belongs to the type of the net, use"))
 
     @staticmethod
     def _safe_call_by_name(obj, name, *kargs, **kwargs):
@@ -798,6 +818,8 @@ class Junction(JunctionBase):
         if "_net_type" not in self.__dict__:
             return False
         return self._net_type is not None
+    def _is_type_unknown(self) -> bool:
+        return not self.is_specialized()
 
     def connect_composite_members(self):
         # If called on an untyped port or on an edge with not yet resolved type incompatibilities, bail out
@@ -1076,12 +1098,12 @@ class Junction(JunctionBase):
 
     def __iter__(self) -> Any:
         if not self.is_specialized():
-            raise SyntaxErrorException(f"Can only iterate through the elements of a specialized port.")
+            raise SyntaxErrorException(_get_unknown_type_message("iterate through the elements"))
         return self.get_net_type().get_iterator(self)
 
     def __len__(self) -> int:
         if not self.is_specialized():
-            raise SyntaxErrorException(f"Can only determine the length of a specialized port.")
+            raise SyntaxErrorException(_get_unknown_type_message("get the length"))
         net_type = self.get_net_type()
         if not hasattr(net_type, "get_length"):
             raise SyntaxErrorException(f"Net {self} of type {net_type} doesn't support 'len'")
@@ -1141,6 +1163,8 @@ class Junction(JunctionBase):
         assert not self.is_composite(), "Simulator should never ask for the vcd type of compound types"
         return self.get_net_type().vcd_type
     def get_num_bits(self) -> int:
+        if not self.is_specialized():
+            raise SyntaxErrorException(_get_unknown_type_message("get the number of bits"))
         return self.get_net_type().get_num_bits()
     def get_diagnostic_name(self, add_location: bool = True) -> str:
         """
@@ -1603,7 +1627,7 @@ class ScopedPort(JunctionBase):
     def __getattr__(self, name: str) -> Any:
         if self._real_junction is None:
             raise AttributeError(f"Can't access '{name}': the 'with' block of this net has ended", name=name, obj=self)
-        return self.get_underlying_junction().__getattribute__(name)
+        return getattr(self.get_underlying_junction(), name)
     def get_underlying_scoped_port(self) -> 'ScopedPort':
         """
         Recurses through the scoped port hierarchy and returns the bottom-most scoped port

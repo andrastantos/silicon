@@ -116,6 +116,11 @@ class UniSlicer(JunctionBase):
         self.key_kind = key_kind
         self._slice = None
 
+    def _is_type_unknown(self) -> bool:
+        # The parent can be a UniSlicer as well
+        parent = self.__dict__.get("parent")
+        return parent is not None and parent._is_type_unknown()
+
     def convert_to_junction(self, type_hint: Optional['NetType']=None) -> Optional[Junction]:
         # If this is called, we're in a RHS context, that is, we're binding to another port as its source.
         # We can create a Slice object with the proper key even without knowing the net-types of anything.
