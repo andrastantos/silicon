@@ -18,8 +18,46 @@ class IgnoreMeAfterIlShift(object):
 class CompositeSimValue(object):
     """
     The simulation value of a composite: the values of the members are attributes of it
+
+    It can be compared to another one, and to anything that can be assigned to a composite during simulation: a tuple or a dictionary with the
+    values of the members. As for numbers, the result is None if it's not known: that's if some members are X, but the others are all equal.
     """
-    pass
+    def _is_equal(self, other: Any) -> Optional[int]:
+        members = vars(self)
+        if is_junction_base(other):
+            other = other.sim_value
+        if other is None:
+            return None
+        if isinstance(other, CompositeSimValue):
+            other = vars(other)
+        elif not isinstance(other, Mapping):
+            if not is_iterable(other):
+                raise SimulationException(f"The value of a composite can't be compared to {other}")
+            other = tuple(other)
+            if len(other) != len(members):
+                raise SimulationException(f"The value of a composite with {len(members)} members can't be compared to {len(other)} values")
+            other = dict(zip(members, other))
+        if members.keys() != other.keys():
+            raise SimulationException(f"The value of a composite with the members {', '.join(members)} can't be compared to one with {', '.join(other)}")
+        ret_val = 1
+        for name, value in members.items():
+            other_value = other[name]
+            if any(v is None or (isinstance(v, NetValue) and v.value is None) for v in (value, other_value)):
+                is_equal = None
+            else:
+                is_equal = JunctionBase._safe_call_by_name(value, "__eq__", other_value)
+            if is_equal == 0:
+                return 0
+            if is_equal is None:
+                ret_val = None
+        return ret_val
+
+    def __eq__(self, other: Any) -> Optional[int]:
+        return self._is_equal(other)
+
+    def __ne__(self, other: Any) -> Optional[int]:
+        is_equal = self._is_equal(other)
+        return None if is_equal is None else 1 - is_equal
 
 class JunctionBase(object):
     """

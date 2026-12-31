@@ -191,13 +191,13 @@ class Composite(NetType):
         else:
             assert False, f"Unknown context: {context}"
 
-def _has_reversed_members(net_type: NetTypeMeta) -> bool:
+def has_reversed_members(net_type: NetTypeMeta) -> bool:
     """
     Returns True if any member of 'net_type' is reversed, including the members of its members
     """
     if not (is_net_type(net_type) and issubclass(net_type, Composite)):
         return False
-    return any(reversed or _has_reversed_members(member) for member, reversed in net_type.get_members().values())
+    return any(reversed or has_reversed_members(member) for member, reversed in net_type.get_members().values())
 
 class _PackedComposite(Composite, support_reverse=False):
     """
@@ -377,7 +377,7 @@ class _PackedComposite(Composite, support_reverse=False):
         if output_type is cls:
             return input
         # We don't support implicit conversion
-        if implicit or _has_reversed_members(cls):
+        if implicit or has_reversed_members(cls):
             raise AdaptTypeError
         # We only support conversion to Numbers
         raw_number = cls.ToNumber(input.get_net_type())(input)
@@ -397,7 +397,7 @@ class _PackedComposite(Composite, support_reverse=False):
             if implicit and input.is_composite():
                 raise
             # A number can't drive the members that go the other way
-            if _has_reversed_members(cls):
+            if has_reversed_members(cls):
                 raise
             # We support anything that can convert to a number
             input_type = input.get_net_type()
@@ -508,7 +508,7 @@ class Struct(_PackedComposite):
             for net_type in net_types[1:]:
                 if first_type is not net_type:
                     raise SyntaxErrorException("SELECT is only supported on structs of the same type")
-            if _has_reversed_members(first_type):
+            if has_reversed_members(first_type):
                 raise SyntaxErrorException("SELECT is not supported on structs that contain interfaces with reversed members")
             return first_type
         else:
@@ -569,7 +569,7 @@ class _ArrayType(_PackedComposite):
         first_type = net_types[0]
         if any(net_type is not first_type for net_type in net_types[1:]):
             raise SyntaxErrorException("SELECT is only supported on Arrays of the same type")
-        if _has_reversed_members(first_type):
+        if has_reversed_members(first_type):
             raise SyntaxErrorException("SELECT is not supported on Arrays of interfaces with reversed members")
         return first_type
 

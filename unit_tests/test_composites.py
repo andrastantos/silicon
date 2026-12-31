@@ -213,19 +213,122 @@ def test_generic_struct():
 
     test.rtl_generation(AlphaBender, inspect.currentframe().f_code.co_name)
 
-@pytest.mark.parametrize("net_type", (Pixel, Array(Unsigned(8), 2)), ids=("struct", "array"))
-@pytest.mark.parametrize("compare", (operator.eq, operator.ne, operator.lt, lambda a, b: a == 3), ids=("eq", "ne", "lt", "number"))
-def test_composite_compare(net_type, compare):
+class _ComparedStates(Enum):
+    idle = 0
+    busy = 1
+    done = 2
+
+class _ComparedPoint(Struct):
+    x = Signed(3)
+    y = Unsigned(2)
+
+class _ComparedItem(Struct):
+    value = _ComparedPoint
+    state = EnumNet(_ComparedStates)
+    ratio = Number(length=3, signed=True, precision=1)
+    items = Array(_ComparedPoint, 2)
+
+class _ComparedBus(Interface):
+    data = Unsigned(8)
+    ready = Reverse(logic)
+
+@pytest.mark.parametrize("first, second, compare, message", (
+    (Pixel, Pixel, operator.lt, "can only be compared with '==' and '!='"),
+    (Array(logic, 2), Array(logic, 2), operator.ge, "can only be compared with '==' and '!='"),
+    (Pixel, Unsigned(24), operator.eq, "These are Pixel and "),
+    (Unsigned(24), Pixel, operator.ne, "can only be compared to ones of the same type"),
+    (Pixel, _ComparedPoint, operator.eq, "These are Pixel and _ComparedPoint"),
+    (Array(logic, 2), Array(logic, 3), operator.ne, "can only be compared to ones of the same type"),
+    (_ComparedBus, _ComparedBus, operator.eq, "_ComparedBus can't be compared: it has reversed members"),
+))
+def test_invalid_composite_compare(first, second, compare, message):
     class top(Module):
-        in_a = Input(net_type)
-        in_b = Input(net_type)
+        in_a = Input(first)
+        in_b = Input(second)
         out_port = Output(logic)
         def body(self):
             self.out_port <<= compare(self.in_a, self.in_b)
     with pytest.raises(SyntaxErrorException) as error:
         with Netlist().elaborate():
             top()
-    assert f"{net_type.get_type_name()} can't be compared" in " ".join(str(error.value).split())
+    assert message in " ".join(str(error.value).split())
+
+def test_composite_compare_rtl():
+    class top(Module):
+        in_a = Input(Pixel)
+        in_b = Input(Pixel)
+        in_c = Input(Array(logic, 1))
+        is_equal = Output(logic)
+        is_different = Output(logic)
+        is_blue = Output(logic)
+        is_set = Output(logic)
+        def body(self):
+            self.is_equal <<= self.in_a == self.in_b
+            self.is_different <<= (self.in_a != self.in_b) & self.in_c[0]
+            self.is_blue <<= self.in_a == Pixel(0, 0, 255)
+            self.is_set <<= self.in_c == explicit_adapt(self.in_a.r[0], Array(logic, 1))
+    rtl = StrStream()
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.generate(SystemVerilog(rtl))
+    assigns = {line.split()[1]: line.split(" = ")[1] for line in str(rtl).splitlines() if line.strip().startswith("assign ")}
+    assert assigns["is_equal"] == "in_a_r == in_b_r && in_a_g == in_b_g && in_a_b == in_b_b;"
+    assert assigns["is_different"] == "(in_a_r != in_b_r || in_a_g != in_b_g || in_a_b != in_b_b) & in_c_element_0;"
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_composite_compare_sim(compiled):
+    """The result is known if any two members are different, even if others are X. The comparison in the test bench gives the same result"""
+    base = ((-3, 2), _ComparedStates.busy, 1.5, ((1, 2), (3, 0)))
+    others = {
+        base: 1,
+        ((-3, 1), *base[1:]): 0,
+        ((None, 2), *base[1:]): None,
+        ((None, 1), *base[1:]): 0,
+        (base[0], _ComparedStates.idle, *base[2:]): 0,
+        (base[0], None, *base[2:]): None,
+        (*base[:2], -1.5, base[3]): 0,
+        (*base[:2], None, base[3]): None,
+        (*base[:3], ((1, 2), (3, 1))): 0,
+        (*base[:3], ((1, None), (3, 1))): 0,
+        (*base[:3], ((1, None), (3, 0))): None,
+        (*base[:3], None): None,
+    }
+    class top(Module):
+        a = Input(_ComparedItem)
+        b = Input(_ComparedItem)
+        # Fractional numbers are not compiled, so have some without them as well
+        array_equal = Output(logic)
+        array_different = Output(logic)
+        equal = Output(logic)
+        different = Output(logic)
+        def body(self):
+            self.equal <<= self.a == self.b
+            self.different <<= self.a != self.b
+            self.array_equal <<= self.a.items == self.b.items
+            self.array_different <<= self.a.items != self.b.items
+        def simulate(self):
+            def invert(value):
+                return None if value is None else 1 - value
+            self.a <<= base
+            for other, expected in others.items():
+                self.b <<= other
+                yield 10
+                assert self.equal.sim_value == expected, other
+                assert self.different.sim_value == invert(expected), other
+                assert (self.a == self.b) == expected
+                assert (self.a != self.b) == invert(expected)
+                assert (self.a == other) == expected
+                array_expected = (self.a.items == other[3])
+                assert self.array_equal.sim_value == array_expected
+                assert self.array_different.sim_value == invert(array_expected)
+            assert self.a.value == (-3, 2) and self.a.value == {"y": 2, "x": -3} and (-3, 2) == self.a.value
+            assert self.a.value != (-3, 3) and self.a.value.sim_value == (-3, 2)
+            for wrong in ((1, 2, 3), {"x": -3}, {"x": -3, "z": 2}, 5):
+                with pytest.raises(SimulationException, match="can't be compared to"):
+                    self.a.value == wrong
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False, compiled=compiled)
 
 def test_struct_iterate():
     class top(Module):

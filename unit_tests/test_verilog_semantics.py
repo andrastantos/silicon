@@ -57,6 +57,36 @@ def _(s): s.o <<= ~s.a + s.b
 def _(s): s.o <<= ~s.a == s.b
 @case("not_lt_wider", {"a": U(4), "b": U(8)})
 def _(s): s.o <<= ~s.a < s.b
+
+# Structs and Arrays are compared member by member
+class ComparedPoint(Struct):
+    x = S(4)
+    y = U(3)
+@case("struct_compare", {"a": S(4), "b": U(3), "c": S(4), "d": U(3)}, ("eq", "ne", "eq_not"))
+def _(s):
+    first, second = ComparedPoint(s.a, s.b), ComparedPoint(s.c, s.d)
+    s.eq <<= first == second
+    s.ne <<= first != second
+    s.eq_not <<= ~(first == second)
+@case("struct_compare_narrow", {"a": S(2), "b": U(2), "c": U(2), "d": S(2)}, ("eq", "ne", "neg", "mix"))
+def _(s):
+    # Both x members are signed, but the values that drive them don't have the same sign and width
+    first, second = ComparedPoint(s.a, s.b), ComparedPoint(s.c, s.b)
+    s.eq <<= first == second
+    s.ne <<= first != second
+    s.neg <<= ComparedPoint(-s.a, ~s.b) == ComparedPoint(s.d, s.c)
+    s.mix <<= (first == second) + (first != ComparedPoint(s.d, s.c))
+@case("struct_compare_constant", {"a": S(4), "b": U(3)}, ("pos", "neg", "constants"))
+def _(s):
+    s.pos <<= ComparedPoint(s.a, s.b) == ComparedPoint(3, 1)
+    s.neg <<= ComparedPoint(-1, 7) != ComparedPoint(s.a, s.b)
+    s.constants <<= ComparedPoint(-1, s.b) == ComparedPoint(3, s.b)
+@case("array_compare", {"a": U(4), "b": U(4)}, ("eq", "ne"))
+def _(s):
+    first, second = (explicit_adapt(x, Array(U(2), 2)) for x in (s.a, s.b))
+    s.eq <<= first == second
+    s.ne <<= first != second
+
 @case("not_mul", {"a": U(4), "b": U(4)})
 def _(s): s.o <<= ~s.a * s.b
 @case("not_shl_wider", {"a": U(4), "b": U(8)})

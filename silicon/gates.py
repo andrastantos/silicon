@@ -794,10 +794,14 @@ class ComparisonGate(BinaryGate):
         from .number import logic
         self.output_port.set_net_type(logic)
     def generate_output_type(self) -> Optional['NumberMeta']:
-        for input in self.get_inputs().values():
-            if input.is_composite():
-                raise SyntaxErrorException(f"{input.get_net_type().get_type_name()} can't be compared. Compare its members, or convert it to a number first")
+        if any(input.is_composite() for input in self.get_inputs().values()):
+            self.check_composite_types()
         return None
+    def check_composite_types(self) -> None:
+        """
+        Raises an exception if the inputs can't be compared. Only called if at least one of them is a composite.
+        """
+        raise SyntaxErrorException("Structs and Arrays can only be compared with '==' and '!='. Compare their members, or convert them to numbers first")
     def get_operand_precision(self) -> Optional[int]:
         return max(input.precision for input in self.get_inputs().values())
     def get_back_end_width(self, back_end: 'BackEnd') -> int:
@@ -835,31 +839,71 @@ class le_gate(ComparisonGate):
         assert back_end.language == "SystemVerilog"
         return "<=", back_end.get_operator_precedence("<=", back_end.BINARY)
 
-class eq_gate(ComparisonGate):
-    def sim_op(cls, input_0: Port, input_1: Any) -> Any:
-        input_0 = _sim_value(input_0)
-        input_1 = _sim_value(input_1)
-        if input_0 is None or input_1 is None:
-            return None
-        return Number.NetValue.eq(input_0, input_1)
-    def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
-        return {self.output_port: f"1 if {value_of(self.input_port_0)} == {value_of(self.input_port_1)} else 0"}
-    def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
-        assert back_end.language == "SystemVerilog"
-        return "==", back_end.get_operator_precedence("==", back_end.BINARY)
+class EqualityGate(ComparisonGate):
+    """
+    Compares numbers, or two composites of the same type: those are equal if all of their members are.
+    """
+    operator = None
+    combine_operator = None # Combines the results for the members of composites
 
-class ne_gate(ComparisonGate):
-    def sim_op(cls, input_0: Port, input_1: Any) -> Any:
+    def check_composite_types(self) -> None:
+        from .composite import has_reversed_members
+        first_type, second_type = (input.get_net_type() for input in self.get_inputs().values())
+        if first_type is not second_type:
+            raise SyntaxErrorException(f"Structs and Arrays can only be compared to ones of the same type. These are {first_type.get_type_name()} and {second_type.get_type_name()}")
+        if has_reversed_members(first_type):
+            raise SyntaxErrorException(f"{first_type.get_type_name()} can't be compared: it has reversed members, which go in the other direction")
+    def _get_member_pairs(self) -> Iterable[Tuple['Junction', 'Junction']]:
+        return tuple(zip(self.input_port_0.get_leaf_member_junctions(), self.input_port_1.get_leaf_member_junctions()))
+    def compare_values(self, value_0: Any, value_1: Any) -> Any:
+        raise NotImplementedError
+    def compare_composite_values(self, value_0: 'CompositeSimValue', value_1: 'CompositeSimValue') -> Any:
+        raise NotImplementedError
+    def sim_op(self, input_0: Port, input_1: Any) -> Any:
+        if self.input_port_0.is_composite():
+            return self.compare_composite_values(input_0.sim_value, input_1.sim_value)
         input_0 = _sim_value(input_0)
         input_1 = _sim_value(input_1)
         if input_0 is None or input_1 is None:
             return None
-        return Number.NetValue.ne(input_0, input_1)
+        return self.compare_values(input_0, input_1)
+    def get_unknown_sim_value(self, output: 'Junction') -> Any:
+        # Composites are different if any of their members are, even if others are unknown
+        return self.sim_op(self.input_port_0, self.input_port_1)
     def get_sim_expressions(self, value_of: Callable) -> Dict['Junction', str]:
-        return {self.output_port: f"1 if {value_of(self.input_port_0)} != {value_of(self.input_port_1)} else 0"}
+        pairs = self._get_member_pairs() if self.input_port_0.is_composite() else ((self.input_port_0, self.input_port_1), )
+        combine_operator = {"&&": " and ", "||": " or "}[self.combine_operator]
+        condition = combine_operator.join(f"{value_of(first)} {self.operator} {value_of(second)}" for first, second in pairs)
+        return {self.output_port: f"1 if {condition} else 0"}
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         assert back_end.language == "SystemVerilog"
-        return "!=", back_end.get_operator_precedence("!=", back_end.BINARY)
+        return self.operator, back_end.get_operator_precedence(self.operator, back_end.BINARY)
+    def generate_inline_expression(self, back_end: 'BackEnd', target_namespace: Module) -> Tuple[str, int]:
+        if not self.input_port_0.is_composite():
+            return super().generate_inline_expression(back_end, target_namespace)
+        op, precedence = self.generate_op(back_end)
+        def get_operand(member: 'Junction', outer_precedence: int) -> str:
+            return get_operand_expression(member, back_end, target_namespace, None, outer_precedence, member.get_num_bits(), _is_signed(member))[0]
+        comparisons = tuple(f"{get_operand(first, precedence)} {op} {get_operand(second, precedence - 1)}" for first, second in self._get_member_pairs())
+        if len(comparisons) == 1:
+            return comparisons[0], precedence
+        return f" {self.combine_operator} ".join(comparisons), back_end.get_operator_precedence(self.combine_operator, back_end.BINARY)
+
+class eq_gate(EqualityGate):
+    operator = "=="
+    combine_operator = "&&"
+    def compare_values(self, value_0: Any, value_1: Any) -> Any:
+        return Number.NetValue.eq(value_0, value_1)
+    def compare_composite_values(self, value_0: Any, value_1: Any) -> Any:
+        return value_0 == value_1
+
+class ne_gate(EqualityGate):
+    operator = "!="
+    combine_operator = "||"
+    def compare_values(self, value_0: Any, value_1: Any) -> Any:
+        return Number.NetValue.ne(value_0, value_1)
+    def compare_composite_values(self, value_0: Any, value_1: Any) -> Any:
+        return value_0 != value_1
 
 class gt_gate(ComparisonGate):
     def sim_op(cls, input_0: Port, input_1: Any) -> Any:
