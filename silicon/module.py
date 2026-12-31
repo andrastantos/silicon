@@ -118,13 +118,12 @@ class InlineComposite(InlineBlock):
         ret_val = ""
         for member in self.member_inlines:
             member_inline = member.inline(scope, netlist, back_end)
-            if member_inline is None:
-                ret_val = None
-            if ret_val != None:
+            # Members without a name don't need an assignment: their expression is used directly, or they aren't used at all
+            if member_inline is not None:
                 ret_val += member_inline
                 if ret_val[-1] != "\n":
                     ret_val += "\n"
-        return ret_val
+        return ret_val if ret_val != "" else None
 
 class GlobalSymbolTable(object):
     def __init__(self):

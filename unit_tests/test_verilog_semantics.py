@@ -62,6 +62,40 @@ def _(s): s.o <<= ~s.a < s.b
 class ComparedPoint(Struct):
     x = S(4)
     y = U(3)
+class _CastPair(Struct):
+    first = U(4)
+    second = S(3)
+    def swap(self):
+        return _CastPair(U(4)(self.second), S(3)(self.first))
+class _CastNested(Struct):
+    pair = _CastPair
+    flag = logic
+# The type of a Select isn't known in 'body', so there's nothing to convert in the end
+@case("struct_cast_same_type", {"sel": logic, "a": U(4), "b": S(3), "c": U(4), "d": S(3)}, ("first", "swapped_first", "swapped_second", "nested", "element"))
+def _(s):
+    pairs = _CastPair(s.a, s.b), _CastPair(s.c, s.d)
+    s.first <<= _CastPair(Select(s.sel, *pairs)).first
+    swapped = _CastPair(Select(s.sel, *pairs)).swap()
+    s.swapped_first <<= swapped.first
+    s.swapped_second <<= swapped.second
+    s.nested <<= _CastNested(Select(s.sel, _CastNested(pairs[0], s.sel), _CastNested(pairs[1], s.sel))).pair.second
+    pair_array = Array(_CastPair, 2)
+    first_array, second_array = Wire(pair_array), Wire(pair_array)
+    for idx in range(2):
+        first_array[idx] <<= pairs[idx]
+        second_array[idx] <<= pairs[1 - idx]
+    s.element <<= pair_array(Select(s.sel, first_array, second_array))[1].second
+# Some of the members have a name, and others are not used at all
+@case("struct_partly_used", {"sel": logic, "a": U(4), "b": S(3), "c": U(4), "d": S(3)}, ("o", "p", "q"))
+def _(s):
+    pairs = _CastPair(s.a, s.b), _CastPair(s.c, s.d)
+    wires = [Wire(_CastPair) for _ in range(3)]
+    for wire, value in zip(wires, (Select(s.sel, *pairs), SelectOne(s.sel, pairs[0], ~s.sel, pairs[1]), SelectFirst(s.sel, pairs[0], default_port=pairs[1]))):
+        wire <<= value
+    del wire
+    s.o <<= wires[0].first
+    s.p <<= wires[1].second
+    s.q <<= wires[2].first
 @case("struct_compare", {"a": S(4), "b": U(3), "c": S(4), "d": U(3)}, ("eq", "ne", "eq_not"))
 def _(s):
     first, second = ComparedPoint(s.a, s.b), ComparedPoint(s.c, s.d)

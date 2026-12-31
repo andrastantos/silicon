@@ -1606,6 +1606,37 @@ def test_struct_lhs_name():
     netlist.generate(SystemVerilog(rtl))
     assert re.search(r"assign \{\w*_r, \w*_g\} = i;", str(rtl)) is not None, str(rtl)
 
+def test_cast_interface_to_same_type():
+    """The type of 'data_out' isn't known when the cast is made. Reversed members still have to go in the other direction."""
+    class Stream(ReadyValid):
+        data = Unsigned(8)
+    class PassThrough(Module):
+        data_in = Input()
+        data_out = Output()
+        def body(self):
+            self.data_out <<= self.data_in
+    class top(Module):
+        data_in = Input(Stream)
+        data_out = Output(Stream)
+        def body(self):
+            self.data_out <<= Stream(PassThrough(self.data_in))
+        def simulate(self):
+            for value in range(8):
+                self.data_in.data <<= value * 3
+                self.data_in.valid <<= value & 1
+                self.data_out.ready <<= (value >> 1) & 1
+                yield 10
+                assert (self.data_out.data.sim_value, self.data_out.valid.sim_value) == (value * 3, value & 1)
+                assert self.data_in.ready.sim_value == (value >> 1) & 1
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    top_rtl = str(rtl).split("endmodule")[0]
+    for assignment in ("data_out_valid = u_data_out_valid", "data_out_data = u_data_out_data", "u_data_out_ready = data_out_ready"):
+        assert f"assign {assignment};" in top_rtl
+    Build.simulation(top, False)
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()
