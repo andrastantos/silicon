@@ -6,10 +6,10 @@ from .utils import EdgeTrigger
 
 from inspect import getframeinfo, stack
 
-def _fail(message: str, value, now: int) -> None:
+def _fail(assertion: GenericModule, value, now: int) -> None:
     # X is either None or a NetValue that contains None
     unknown = " (the value is X)" if getattr(value, "value", value) is None else ""
-    raise SimulationException(f"{message} at {now}{unknown}")
+    raise SimulationException(f"{assertion.message} at {now}{unknown}", assertion._impl)
 
 class GenericAssertOnClk(GenericModule):
     clk = ClkPort()
@@ -31,7 +31,7 @@ class GenericAssertOnClk(GenericModule):
             if self.clk.get_sim_edge() == self.edge:
                 value = self.input_port.sim_value
                 if not (value == 1): # Not the same as '!= 1': that's not true for X
-                    _fail(self.message, value, now)
+                    _fail(self, value, now)
 
 def AssertOnPosClk(assert_wire, message=None):
     if message is None:
@@ -71,7 +71,7 @@ class GenericAssertAlways(GenericModule):
                 continue
             value = self.input_port.sim_value
             if not value: # Also true for X
-                _fail(self.message, value, now)
+                _fail(self, value, now)
 
 def AssertAlways(assert_wire, message=None):
     if message is None:

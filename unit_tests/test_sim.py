@@ -771,6 +771,40 @@ def test_sim_assert_unknown(assert_type, rst, values, fails, expression):
             netlist.simulate(os.devnull)
         assert " ".join(str(ex.value).split()).endswith(f"condition failed at {fails}")
 
+@pytest.mark.parametrize("assert_type", (AssertOnClk, AssertOnNegClk, AssertAlways))
+def test_sim_assert_location(assert_type):
+    """The message has the instance that failed, and the line of the assertion"""
+    class Checked(Module):
+        clk = ClkPort()
+        a = Input(logic)
+        def body(self):
+            assert_type(self.a, "a is low")
+            self.line = inspect.currentframe().f_lineno - 1
+
+    class top(Module):
+        clk = ClkPort()
+        a = Input(logic)
+        def body(self):
+            self.good = Checked()
+            self.bad = Checked()
+            self.good.a <<= 1
+            self.bad.a <<= self.a
+            lines.append(self)
+        def simulate(self):
+            self.a <<= 0
+            for _ in range(2):
+                self.clk <<= 0
+                yield 5
+                self.clk <<= 1
+                yield 5
+
+    lines = []
+    with pytest.raises(SimulationException) as ex:
+        Build.simulation(top, False)
+    message = " ".join(str(ex.value).split())
+    assert "top.bad." in message
+    assert f"{__file__}:{lines[0].bad.line} a is low at" in message
+
 def test_sim_assert_always_reset_logic():
     """The end of reset can change the condition through some logic. The assert must only see the final value"""
     class top(Module):
