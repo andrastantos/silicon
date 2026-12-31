@@ -58,6 +58,18 @@ class CompositeSimValue(object):
         is_equal = self._is_equal(other)
         return None if is_equal is None else 1 - is_equal
 
+_COMPARISONS = {"__eq__": "__eq__", "__ne__": "__ne__", "__lt__": "__gt__", "__gt__": "__lt__", "__le__": "__ge__", "__ge__": "__le__"}
+_BINARY_OPERATORS = ("__add__", "__sub__", "__mul__", "__lshift__", "__rshift__", "__and__", "__xor__", "__or__")
+
+def _get_reflected_name(name: str) -> str:
+    """
+    Returns the name of the operator that Python calls on the right-hand side, if the one on the left-hand side doesn't support it
+    """
+    return _COMPARISONS.get(name) or f"__r{name[2:]}"
+
+# The operators of junctions that net types can replace with their own
+_REPLACEABLE_OPERATORS = (*_COMPARISONS, *_BINARY_OPERATORS, *map(_get_reflected_name, _BINARY_OPERATORS), "__neg__", "__pos__", "__abs__", "__invert__")
+
 class JunctionBase(object):
     """
     Pretty much same as Junction, but allows for wrappers, such as ScopedPort.
@@ -150,6 +162,8 @@ class JunctionBase(object):
         return getattr(type(obj), name)(obj, *kargs, **kwargs)
 
     def _binary_op(self, other: Any, gate: 'Module', name: str) -> Any:
+        if _get_reflected_name(name) in getattr(type(other), "_type_operators", ()):
+            return NotImplemented # Python continues with the operator of the other operand
         context = Context.current()
         if context == Context.simulation:
             my_val = self.sim_value
@@ -183,6 +197,8 @@ class JunctionBase(object):
             return getattr(sup, name)()
 
     def _ninput_op(self, other: Any, gate: 'Module', name: str) -> Any:
+        if _get_reflected_name(name) in getattr(type(other), "_type_operators", ()):
+            return NotImplemented # Python continues with the operator of the other operand
         context = Context.current()
         if context == Context.simulation:
             my_val = self.sim_value
@@ -1643,6 +1659,15 @@ def junction_ref(junction: Optional[Junction]) -> Optional[JunctionRef]:
 
 _JunctionInstances = {}
 
+def _not_equal(self, other: Any) -> Any:
+    """
+    The '!=' of the net types that define '==', but not '!='. As for any Python class, it's the opposite.
+    """
+    is_equal = self.__eq__(other)
+    if is_equal is None or is_equal is NotImplemented:
+        return is_equal
+    return ~is_equal if is_junction_base(is_equal) and Context.current() == Context.elaboration else int(not is_equal)
+
 def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTypeMeta] = None, extra_bases: Optional[Sequence[type]] = None, extra_dict: Optional[Dict] = None) -> 'type':
     # We never cache types with extra dictionaries.
     if extra_dict is None:
@@ -1661,7 +1686,24 @@ def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTy
     if extra_bases is not None:
         bases += extra_bases
 
-    typed_junction_type = type(type_name, bases, {} if extra_dict is None else extra_dict)
+    # Junctions come first in the inheritance order, but the operators that a net type defines are more specific than theirs.
+    # NOTE: 'getattr' would find the operators of the metaclass as well, such as the '|' in 'int | str'.
+    type_operators = {}
+    for base in bases[1:]:
+        for cls in inspect.getmro(base):
+            if cls is not object:
+                for name in _REPLACEABLE_OPERATORS:
+                    if name in vars(cls):
+                        type_operators.setdefault(name, vars(cls)[name])
+    if "__eq__" in type_operators:
+        type_operators.setdefault("__ne__", _not_equal)
+    type_dict = {} if extra_dict is None else dict(extra_dict)
+    if len(type_operators) > 0:
+        type_dict.update(type_operators)
+        type_dict["_type_operators"] = frozenset(type_operators)
+        # Python removes this from classes with an '__eq__'
+        type_dict["__hash__"] = junction_type.__hash__
+    typed_junction_type = type(type_name, bases, type_dict)
 
     if extra_dict is None:
         _JunctionInstances[(junction_type, net_type)] = typed_junction_type

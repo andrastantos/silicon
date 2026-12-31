@@ -110,7 +110,7 @@ class IsTransparent(si.Module):
         self.result <<= self.pixel == Pixel(r=255, g=0, b=255)
 ```
 
-There's no `<` or `>` though, and no arithmetic either: what would the product of two pixels be? If you know the answer for your own type, you can write a method for it, as we'll see below.
+There's no `<` or `>` though, and no arithmetic either: what would the product of two pixels be? If you know the answer for your own type, you can define the operator yourself, as we'll see below.
 
 Selecting and comparing only works with values of the same type. Two `Struct`s are different types, even if they have the same members. Connecting them with `<<=` is more relaxed: that's allowed if the members have the same names and types. So you can't connect a color to a position by accident, even if both have three 8-bit members.
 
@@ -148,7 +148,7 @@ class PixelWithAlpha(Pixel):
 
 This has four members, starting with `r`, `g` and `b`. It's a type of its own though, and since it has one more member, you can't connect it to a `Pixel` directly.
 
-## Methods
+## Methods and operators
 
 A `Struct` is a class, so it can have methods too. They work on the nets of that type, which makes them a nice place for the things that you do with your type all the time:
 
@@ -160,7 +160,7 @@ class Vector(si.Struct):
     def dot_product(self, other):
         return self.x * other.x + self.y * other.y
 
-    def plus(self, other):
+    def __add__(self, other):
         return Vector((self.x + other.x)[7:0], (self.y + other.y)[7:0])
 
 class VectorMath(si.Module):
@@ -170,7 +170,7 @@ class VectorMath(si.Module):
     product = si.Output()
 
     def body(self):
-        self.total <<= self.a.plus(self.b)
+        self.total <<= self.a + self.b
         self.product <<= self.a.dot_product(self.b)
 ```
 
@@ -180,9 +180,9 @@ class VectorMath(si.Module):
 
 A method is only a shorter way to write the same expressions: when `body` calls it, it creates the gates as if they were written there. There's no trace of it in the generated code.
 
-This doesn't work for operators, I'm afraid: `a + b` always creates an adder for numbers, even if your type has an `__add__`. Use a method with a name instead, such as `plus` above.
+The operators work the same way as in any other Python class. `a + b` calls `__add__`, and it's up to you what that means for your type. If you also want to write `3 * vector` and not only `vector * 3`, you need `__rmul__` as well as `__mul__`. And if you define your own `==`, `!=` becomes the opposite of it.
 
-> Side-bar: The [type](types.md) of a net isn't always known inside of `body`. If it's not, Silicon doesn't know about its methods either. Give the net a type, with a `Wire` for example, if you run into this.
+> Side-bar: The [type](types.md) of a net isn't always known inside of `body`. If it's not, Silicon doesn't know about its methods and operators either. Give the net a type, with a `Wire` for example, if you run into this.
 
 ## Structs in a test-bench
 

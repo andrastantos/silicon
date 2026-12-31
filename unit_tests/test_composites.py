@@ -413,6 +413,118 @@ def test_local_composite_names(by_index, capsys):
     warnings = [line for line in capsys.readouterr().out.splitlines() if "WARNING" in line]
     assert len(warnings) == 1 and "deleting unused local wire: top.unused" in warnings[0]
 
+class _OperatorVector(Struct):
+    x = Unsigned(4)
+    y = Unsigned(4)
+    def __add__(self, other):
+        return type(self)._create(self.x + other.x, self.y + other.y)
+    def __mul__(self, scale):
+        return type(self)._create(self.x * scale, self.y * scale)
+    __rmul__ = __mul__
+    def __neg__(self):
+        return type(self)._create(self.y, self.x)
+    def __and__(self, other):
+        # Can be anything, even a number
+        return self.x * other.x + self.y * other.y
+    def __eq__(self, other):
+        return self.x == other.x
+    def __lt__(self, other):
+        return self.x < other.x
+    @staticmethod
+    def _create(x, y):
+        return _OperatorVector(x[3:0], y[3:0])
+
+class _DerivedOperatorVector(_OperatorVector):
+    z = logic
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_struct_operators(compiled):
+    """The operators of a type replace the ones of the ports. The ones that it doesn't have don't change"""
+    class top(Module):
+        a = Input(_OperatorVector)
+        b = Input(_OperatorVector)
+        vectors = Input(Array(_OperatorVector, 2))
+        scale = Input(Unsigned(4))
+        derived = Input(_DerivedOperatorVector)
+        total = Output(_OperatorVector)
+        array_total = Output(_OperatorVector)
+        scaled = Output(_OperatorVector)
+        scaled_left = Output(_OperatorVector)
+        tripled = Output(_OperatorVector)
+        swapped = Output(_OperatorVector)
+        dot_product = Output()
+        equal = Output(logic)
+        different = Output(logic)
+        less = Output(logic)
+        greater = Output(logic)
+        derived_equal = Output(logic)
+        number = Output()
+        def body(self):
+            wire = Wire(_OperatorVector)
+            wire <<= self.b
+            self.total <<= self.a + wire
+            self.array_total <<= self.vectors[0] + self.vectors[1] + self.a
+            self.scaled <<= self.a * self.scale
+            self.scaled_left <<= self.scale * self.a
+            self.tripled <<= 3 * self.a
+            self.swapped <<= -self.a
+            self.dot_product <<= self.a & self.b
+            self.equal <<= self.a == self.b
+            self.different <<= self.a != self.b
+            self.less <<= self.a < self.b
+            self.greater <<= self.a > self.b
+            self.derived_equal <<= self.derived == self.a
+            self.number <<= self.scale + self.scale
+        def simulate(self):
+            self.vectors <<= ((1, 2), (3, 4))
+            self.scale <<= 2
+            for a, b in (((1, 2), (3, 4)), ((3, 5), (3, 4)), ((7, 0), (3, 15)), ((None, 1), (3, 1))):
+                self.a <<= a
+                self.b <<= b
+                self.derived <<= (3, 9, 1)
+                yield 10
+                x = a[0]
+                def value(expression):
+                    return None if x is None else int(expression())
+                assert self.number.sim_value == 4
+                assert (self.total.x.sim_value, self.total.y.sim_value) == (value(lambda: x + b[0]), (a[1] + b[1]) & 15)
+                assert (self.array_total.x.sim_value, self.array_total.y.sim_value) == (value(lambda: x + 4), a[1] + 6)
+                assert (self.scaled.x.sim_value, self.scaled.y.sim_value) == (value(lambda: x * 2), a[1] * 2)
+                assert (self.scaled_left.x.sim_value, self.scaled_left.y.sim_value) == (value(lambda: x * 2), a[1] * 2)
+                assert (self.tripled.x.sim_value, self.tripled.y.sim_value) == (value(lambda: (x * 3) & 15), a[1] * 3)
+                assert (self.swapped.x.sim_value, self.swapped.y.sim_value) == (a[1], x)
+                assert self.dot_product.sim_value == value(lambda: x * b[0] + a[1] * b[1])
+                assert self.equal.sim_value == value(lambda: x == b[0])
+                assert self.different.sim_value == value(lambda: x != b[0])
+                assert self.less.sim_value == value(lambda: x < b[0])
+                assert self.greater.sim_value == value(lambda: x > b[0])
+                assert self.derived_equal.sim_value == value(lambda: x == 3)
+                # These are the same operators in a test bench
+                assert (self.a == self.b) == value(lambda: x == b[0])
+                assert (self.a != self.b) == value(lambda: x != b[0])
+                if x is not None:
+                    assert (self.a & self.b) == x * b[0] + a[1] * b[1]
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False, compiled=compiled)
+
+def test_struct_operators_of_ports():
+    """Everything else about the ports stays the same"""
+    port = Input(_OperatorVector)
+    other = Input(_OperatorVector)
+    assert hash(port) != hash(other) and {port: 1, other: 2}[port] == 1
+    assert type(port) is type(other)
+    # Only types with their own operators are different
+    assert not hasattr(Input(logic), "_type_operators") and not hasattr(Input(Pixel), "_type_operators")
+    class top(Module):
+        in_a = Input(_OperatorVector)
+        out_a = Output(_OperatorVector)
+        def body(self):
+            self.out_a <<= self.in_a - self.in_a
+    with pytest.raises(SyntaxErrorException, match="No result type can be found"):
+        with Netlist().elaborate():
+            top()
+
 def test_struct_values_sim():
     """Values in a test bench are tuples or dictionaries. The type can't be used for that, because it would create nets"""
     class top(Module):
