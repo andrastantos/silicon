@@ -49,7 +49,9 @@ class GenericRVArbiter(GenericModule):
     output_response = Input()
     grant = Output()
 
-    def construct(self, request_if, response_if, max_oustanding_responses, arbitration_algorithm):
+    def construct(self, request_if, response_if, max_outstanding_responses, arbitration_algorithm):
+        if type(max_outstanding_responses) is not int or max_outstanding_responses < 1:
+            raise SyntaxErrorException(f"The number of outstanding responses must be a positive integer. It is {max_outstanding_responses}")
         self.request_if = request_if
         self.response_if = response_if
         # See if response port supports back-pressure
@@ -58,7 +60,7 @@ class GenericRVArbiter(GenericModule):
 
         self.output_request.set_net_type(self.request_if)
         self.output_response.set_net_type(self.response_if)
-        self.max_oustanding_responses = max_oustanding_responses
+        self.max_outstanding_responses = max_outstanding_responses
         self.in_get_client = False
 
         # Request/response ports are dynamically created using the 'get_client'
@@ -105,6 +107,8 @@ class GenericRVArbiter(GenericModule):
         raise InvalidPortError()
 
     def body(self):
+        if len(self.clients) == 0:
+            raise SyntaxErrorException("The arbiter has no clients. Use 'get_client' to add them")
         for client in self.clients.values():
             if client.priority is None:
                 raise SyntaxErrorException(f"Client {client.base_name} has no priority assigned to it")
@@ -113,17 +117,17 @@ class GenericRVArbiter(GenericModule):
         arbitration_order = [client.base_name for client in ordered_clients]
 
         SelectorType = Number(min_val=0, max_val=len(self.clients)-1)
-        SelectorFifoIf = type(f"SelectorFifoIf_{self.max_oustanding_responses}", (ReadyValid,), {})
+        SelectorFifoIf = type(f"SelectorFifoIf_{self.max_outstanding_responses}", (ReadyValid,), {})
         SelectorFifoIf.add_member("data", SelectorType)
 
         # Create a FIFO for the replies
         selector_fifo_output = Wire(SelectorFifoIf)
         selector_fifo_input = Wire(SelectorFifoIf)
-        selector_fifo_output <<= Fifo(depth=self.max_oustanding_responses)(selector_fifo_input)
+        selector_fifo_output <<= Fifo(depth=self.max_outstanding_responses)(selector_fifo_input)
 
         # A Fifo with a depth of 1 can accept an item while the previous one is leaving. That would make 'valid' of the request depend on
         # 'ready' of the responses.
-        can_request = selector_fifo_input.ready if self.max_oustanding_responses > 1 else ~selector_fifo_output.valid
+        can_request = selector_fifo_input.ready if self.max_outstanding_responses > 1 else ~selector_fifo_output.valid
 
         response_port = Wire(SelectorType)
 
@@ -175,7 +179,7 @@ class GenericRVArbiter(GenericModule):
             if output_member is req_valid_port:
                 output_member <<= Select(selected_port, *req_selector) & can_request
                 fifo_valid = Select(selected_port, *req_selector) & self.output_request.ready
-                selector_fifo_input.valid <<= fifo_valid if self.max_oustanding_responses > 1 else fifo_valid & can_request
+                selector_fifo_input.valid <<= fifo_valid if self.max_outstanding_responses > 1 else fifo_valid & can_request
             else:
                 output_member <<= Select(selected_port, *req_selector)
 
@@ -223,16 +227,16 @@ class GenericRVArbiter(GenericModule):
         AssertOnPosClk(selector_fifo_output.valid | ~self.output_response.valid, "Response FIFO is empty while response is received")
 
 class FixedPriorityRVArbiter(GenericRVArbiter):
-    def construct(self, request_if, response_if, max_oustanding_responses):
-        return super().construct(request_if, response_if, max_oustanding_responses, FixedPriorityArbiter)
+    def construct(self, request_if, response_if, max_outstanding_responses):
+        return super().construct(request_if, response_if, max_outstanding_responses, FixedPriorityArbiter)
 
 class StickyFixedPriorityRVArbiter(GenericRVArbiter):
-    def construct(self, request_if, response_if, max_oustanding_responses):
-        return super().construct(request_if, response_if, max_oustanding_responses, StickyFixedPriorityArbiter)
+    def construct(self, request_if, response_if, max_outstanding_responses):
+        return super().construct(request_if, response_if, max_outstanding_responses, StickyFixedPriorityArbiter)
 
 class RoundRobinRVArbiter(GenericRVArbiter):
-    def construct(self, request_if, response_if, max_oustanding_responses):
-        return super().construct(request_if, response_if, max_oustanding_responses, RoundRobinArbiter)
+    def construct(self, request_if, response_if, max_outstanding_responses):
+        return super().construct(request_if, response_if, max_outstanding_responses, RoundRobinArbiter)
 
 class RVMerge(GenericModule):
     """

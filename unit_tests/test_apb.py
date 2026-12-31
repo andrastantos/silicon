@@ -123,7 +123,7 @@ def test_apb_reg(mode: str):
             reg.apb_bus <<= self.apb
 
     def create_arbiter():
-        return GenericRVArbiter(request_if=Request, response_if=Response, max_oustanding_responses=10, arbitration_algorithm=arbitration_algorithm)
+        return GenericRVArbiter(request_if=Request, response_if=Response, max_outstanding_responses=10, arbitration_algorithm=arbitration_algorithm)
     class sim_top(Module):
         clk = ClkPort()
         rst = RstPort()

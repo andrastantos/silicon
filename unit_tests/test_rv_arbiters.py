@@ -89,7 +89,7 @@ class RspChecker(RvSimSink):
 def test_arbiter(mode: str, arbitration_algorithm):
 
     def create_arbiter():
-        return GenericRVArbiter(request_if=Request, response_if=Response, max_oustanding_responses=10, arbitration_algorithm=arbitration_algorithm)
+        return GenericRVArbiter(request_if=Request, response_if=Response, max_outstanding_responses=10, arbitration_algorithm=arbitration_algorithm)
     class sim_top(Module):
         clk = ClkPort()
         rst = RstPort()
@@ -374,6 +374,77 @@ def test_arbiter_contract(arbiter, max_requests):
                 self.clk <<= 0
             assert min(count) > 10 and count[0] - sum(count[1:]) <= max_requests
     Build.simulation(top, False)
+
+@pytest.mark.parametrize("arbiter", (FixedPriorityRVArbiter, StickyFixedPriorityRVArbiter, RoundRobinRVArbiter))
+@pytest.mark.parametrize("max_requests", (1, 3))
+def test_single_client(arbiter, max_requests):
+    """There's nothing to decide, but the number of outstanding requests is still limited"""
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        request = Input(Request)
+        response = Output(Response)
+        output_request = Output(Request)
+        output_response = Input(Response)
+        def body(self):
+            self.dut = arbiter(Request, Response, max_requests)
+            client = self.dut.get_client("client", 0)
+            client.request <<= self.request
+            self.response <<= client.response
+            self.output_request <<= self.dut.output_request
+            self.dut.output_response <<= self.output_response
+        def simulate(self):
+            def clock():
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                yield 1
+            self.clk <<= 0
+            self.rst <<= 1
+            self.request.valid <<= 0
+            self.request.data <<= 0
+            self.output_response.valid <<= 0
+            self.output_response.data <<= 0
+            self.output_request.ready <<= 1
+            self.response.ready <<= 1
+            yield from clock()
+            self.rst <<= 0
+            self.request.valid <<= 1
+            for idx in range(max_requests):
+                self.request.data <<= idx
+                yield 1
+                assert (self.output_request.valid.sim_value, self.output_request.data.sim_value, self.request.ready.sim_value) == (1, idx, 1)
+                yield from clock()
+            assert (self.output_request.valid.sim_value, self.request.ready.sim_value) == (0, 0)
+            self.request.valid <<= 0
+            self.output_response.valid <<= 1
+            for idx in range(max_requests):
+                self.output_response.data <<= 100 + idx
+                yield 1
+                assert (self.response.valid.sim_value, self.response.data.sim_value, self.output_response.ready.sim_value) == (1, 100 + idx, 1)
+                yield from clock()
+            self.output_response.valid <<= 0
+            self.request.valid <<= 1
+            yield 1
+            assert (self.output_request.valid.sim_value, self.request.ready.sim_value) == (1, 1)
+    Build.simulation(top, False)
+
+@pytest.mark.parametrize("max_requests, message", ((4, "has no clients"), (0, "must be a positive integer")))
+def test_arbiter_errors(max_requests, message):
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        output_request = Output(Request)
+        output_response = Input(Response)
+        def body(self):
+            self.dut = FixedPriorityRVArbiter(Request, Response, max_requests)
+            self.output_request <<= self.dut.output_request
+            self.dut.output_response <<= self.output_response
+    with pytest.raises(SyntaxErrorException) as exception:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(exception.value).split())
 
 def _merge(count: int, connect: Callable, stream_type=Request, first_type=None):
     """Creates a module where 'connect' merges 'count' streams"""

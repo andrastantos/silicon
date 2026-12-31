@@ -722,7 +722,7 @@ def test_nested_struct_storage_sim(stage: str):
                 self.rsp = Wire(Stream)
                 self.rsp.valid <<= 0
                 self.rsp.data <<= self.s_in.data
-                self.arbiter = GenericRVArbiter(request_if=Stream, response_if=Stream, max_oustanding_responses=100, arbitration_algorithm=FixedPriorityArbiter)
+                self.arbiter = GenericRVArbiter(request_if=Stream, response_if=Stream, max_outstanding_responses=100, arbitration_algorithm=FixedPriorityArbiter)
                 self.arbiter.get_client("a", 0).request <<= self.s_in
                 self.arbiter.get_client("b", 1).request <<= self.idle_req
                 self.rsp_a = Wire(Stream)

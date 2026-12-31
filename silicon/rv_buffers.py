@@ -170,6 +170,8 @@ def _construct_fifo(fifo: GenericModule, depth: int, almost_full: Optional[int],
         fifo.depth = int(depth)
     except TypeError:
         raise SyntaxErrorException("Fifo depth must be an integer")
+    if fifo.depth < 0:
+        raise SyntaxErrorException(f"Fifo depth can't be negative. It is {fifo.depth}")
     if not isinstance(flag_logic, FifoFlagLogic):
         raise SyntaxErrorException(f"Fifo flag_logic must be a FifoFlagLogic, not {flag_logic}")
     for name, threshold in (("almost_full", almost_full), ("almost_empty", almost_empty)):
@@ -361,6 +363,10 @@ class ZeroDelayFifo(GenericModule):
         _construct_fifo(self, depth, almost_full, almost_empty, flag_logic)
 
     def body(self):
+        if self.depth == 0:
+            self.output_port <<= self.input_port
+            return
+
         data = self.input_port.get_data_members()
 
         fifo = Fifo(self.depth, almost_full=self.almost_full_threshold, almost_empty=self.almost_empty_threshold, flag_logic=self.flag_logic)
@@ -576,6 +582,8 @@ class DelayLine(GenericModule):
             self.depth = int(depth)
         except TypeError:
             raise SyntaxErrorException("DelayLine depth must be an integer")
+        if self.depth < 0:
+            raise SyntaxErrorException(f"DelayLine depth can't be negative. It is {self.depth}")
 
     def body(self):
         intermediate = self.input_port
@@ -595,6 +603,8 @@ class Pacer(GenericModule):
             self.wait_states = int(wait_states)
         except TypeError:
             raise SyntaxErrorException("Number of wait states must be an integer")
+        if self.wait_states < 1:
+            raise SyntaxErrorException(f"Pacer lets one item through in every 'wait_states' cycles, so that must be at least 1. It is {self.wait_states}")
 
     def body(self):
         wait_cnt_type = Number(min_val=0, max_val=self.wait_states-1)

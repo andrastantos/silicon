@@ -180,6 +180,29 @@ def test_grant_stays(arbiter, uses_advance, grant_encoding):
             assert held > 100 or not uses_advance
     Build.simulation(top, False)
 
+@pytest.mark.parametrize("grant_encoding, expected", ((ArbiterGrantEncoding.binary, 0), (ArbiterGrantEncoding.one_hot, 1)))
+@pytest.mark.parametrize("arbiter", (FixedPriorityArbiter, StickyFixedPriorityArbiter, RoundRobinArbiter))
+def test_single_requestor(arbiter, grant_encoding, expected):
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        requestors = Input(Unsigned(1))
+        grant = Output()
+        def body(self):
+            self.grant <<= arbiter(arbitration_order=(0,), grant_encoding=grant_encoding)(self.requestors)
+        def simulate(self):
+            self.clk <<= 0
+            self.rst <<= 1
+            self.requestors <<= 1
+            for _ in range(3):
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                self.rst <<= 0
+                assert self.grant.sim_value == expected
+    Build.simulation(top, False)
+
 def test_fixed_priority_arbiter_without_clock():
     class top(Module):
         requestors = Input(Unsigned(3))

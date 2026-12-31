@@ -276,6 +276,25 @@ def _rv_contract_sim(test_name: str, make_dut: Callable, max_held: int, in_ready
 def test_reverse_buf_contract():
     _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: ReverseBuf(i), max_held=1, in_ready_registered=True, zero_latency=True)
 
+@pytest.mark.parametrize("make_dut, message", (
+    (lambda: Fifo(-1), "can't be negative"),
+    (lambda: ZeroDelayFifo(-1), "can't be negative"),
+    (lambda: DelayLine(-1), "can't be negative"),
+    (lambda: Pacer(0), "must be at least 1"),
+))
+def test_wrong_depth(make_dut, message):
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        data_in = Input(RvData)
+        data_out = Output(RvData)
+        def body(self):
+            self.data_out <<= make_dut()(self.data_in)
+    with pytest.raises(SyntaxErrorException) as exception:
+        with Netlist().elaborate():
+            top()
+    assert message in " ".join(str(exception.value).split())
+
 def test_stage_contract():
     """The state machine must stop in its last step until the output is ready. It used to do the same item again, with 'valid' set to 0."""
     class States(Enum):
@@ -316,7 +335,7 @@ def test_sink_waits_for_valid(make_dut, max_held):
 
 
 def test_zero_delay_fifo_contract():
-    for depth in (1, 2, 4):
+    for depth in (0, 1, 2, 4):
         _rv_contract_sim(f"{inspect.currentframe().f_code.co_name}_{depth}", lambda i: ZeroDelayFifo(depth)(i), max_held=depth, zero_latency=True)
 
 

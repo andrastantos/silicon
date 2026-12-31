@@ -26,6 +26,12 @@ def _get_grant_type(requestors: Junction, grant_encoding: ArbiterGrantEncoding) 
         return Unsigned(requestor_cnt)
     return Number(min_val=0, max_val=requestor_cnt-1)
 
+def _get_only_grant(grant_encoding: ArbiterGrantEncoding) -> int:
+    """
+    Returns the grant for a single requestor, where there's nothing to decide
+    """
+    return 1 if grant_encoding == ArbiterGrantEncoding.one_hot else 0
+
 def _hold_grant(requestors: Junction, new_grant: Junction, advance: Junction, grant_encoding: ArbiterGrantEncoding) -> Junction:
     """
     Keeps the grant until 'advance' is 1, even if a more important requestor shows up.
@@ -87,6 +93,9 @@ class RoundRobinArbiter(GenericModule):
             grant_type = Number(min_val=0, max_val=requestor_cnt-1)
 
         self.grant.set_net_type(grant_type)
+        if requestor_cnt == 1:
+            self.grant <<= _get_only_grant(self.grant_encoding)
+            return
         mask = Wire(Unsigned(requestor_cnt-1))
 
         # Mask contains N number of 1's: adding a 1 every type we advance, and resetting to 0, when it's all 1's.
@@ -167,8 +176,9 @@ class FixedPriorityArbiter(GenericModule):
         self.grant_encoding = grant_encoding
 
     def body(self):
-        #SelectorType = Number(min_val=0, max_val=self.requestors.get_num_bits())
-        #self.grant.set_net_type(SelectorType)
+        if len(self.arbitration_order) == 1:
+            self.grant <<= _get_only_grant(self.grant_encoding)
+            return
 
         selectors = []
         for requestor_idx in self.arbitration_order[:-1]:
