@@ -182,7 +182,7 @@ class BootRom(si.Module):
 
 # Two ports
 
-Many memories have two ports, so that you can access two different addresses in the same clock cycle. All you have to do is to add another `MemoryPortConfig` to the list. This memory can write and read at the same time:
+Many memories have two ports, so that you can access two different addresses in the same clock cycle. Most of the time, one of them writes and the other one reads. This is so common that it has a module of its own:
 
 ```python
 class LineBuffer(si.Module):
@@ -194,22 +194,51 @@ class LineBuffer(si.Module):
     read_data = si.Output(si.Unsigned(8))
 
     def body(self):
-        self.ram = si.Memory(si.MemoryConfig([
-            si.MemoryPortConfig(prefix="camera"),
-            si.MemoryPortConfig(prefix="display", data_type=si.Unsigned(8)),
-        ]))
-        self.ram.camera_addr <<= self.write_addr
-        self.ram.camera_data_in <<= self.write_data
-        self.ram.camera_write_en <<= self.write_en
-        self.ram.display_addr <<= self.read_addr
-        self.read_data <<= self.ram.display_data_out
+        self.ram = si.SimpleDualPortMemory()
+        self.ram.write(self.write_addr, self.write_data, self.write_en)
+        self.read_data <<= self.ram.read(self.read_addr)
 ```
 
-Now that there are two of everything, the names need a prefix. If you don't choose one, it's `port1` and `port2`. In this example the second port only reads, so it needs a `data_type`, just like a ROM.
+There's no configuration at all here. You read what you've written, so Silicon knows the type of the data for both ports. If you want something else than the default settings, `registered_input`, `registered_output` and `init_content` are parameters of `SimpleDualPortMemory`. The first two only make a difference for reads, as we've seen.
 
-Each port has the full set of signals. Here, one of them only writes and the other one only reads, but both could do both. Two is the limit though: memory blocks with more ports don't really exist. If you need more, for example for the registers of a CPU, you can use several memories with the same content: all of them get the same writes, but each one has a read port of its own.
+`write` and `read` connect one port each, so you can only call each of them once. If the two sides have different clocks, tell them: `self.ram.read(self.read_addr, clk=self.display_clk)`. There's a `clk_en` as well.
 
-The two ports can even have different clocks. Without any connection, both `camera_clk` and `display_clk` use `clk`, but you can connect them to anything you like.
+## Two ports that do everything
+
+If both ports need to write, or both need to read, it's back to `Memory`. All you have to do is to add another `MemoryPortConfig` to the list:
+
+```python
+class SharedRam(si.Module):
+    clk = si.ClkPort()
+    cpu_addr = si.Input(si.Unsigned(10))
+    cpu_data_in = si.Input(si.Unsigned(32))
+    cpu_write_en = si.Input(si.logic)
+    cpu_data_out = si.Output(si.Unsigned(32))
+    dma_addr = si.Input(si.Unsigned(10))
+    dma_data_in = si.Input(si.Unsigned(32))
+    dma_write_en = si.Input(si.logic)
+    dma_data_out = si.Output(si.Unsigned(32))
+
+    def body(self):
+        self.ram = si.Memory(si.MemoryConfig([
+            si.MemoryPortConfig(prefix="cpu"),
+            si.MemoryPortConfig(prefix="dma"),
+        ]))
+        self.ram.cpu_addr <<= self.cpu_addr
+        self.ram.cpu_data_in <<= self.cpu_data_in
+        self.ram.cpu_write_en <<= self.cpu_write_en
+        self.cpu_data_out <<= self.ram.cpu_data_out
+        self.ram.dma_addr <<= self.dma_addr
+        self.ram.dma_data_in <<= self.dma_data_in
+        self.ram.dma_write_en <<= self.dma_write_en
+        self.dma_data_out <<= self.ram.dma_data_out
+```
+
+Now that there are two of everything, the names need a prefix. If you don't choose one, it's `port1` and `port2`. If one of the ports only reads, it needs a `data_type`, just like a ROM.
+
+Two ports are the limit: memory blocks with more ports don't really exist. If you need more, for example for the registers of a CPU, you can use several memories with the same content: all of them get the same writes, but each one has a read port of its own.
+
+The two ports can even have different clocks. Without any connection, both `cpu_clk` and `dma_clk` use `clk`, but you can connect them to anything you like.
 
 ## Both ports at the same address
 
@@ -330,7 +359,7 @@ Every tool has its own attribute for this, so Silicon has to know which one you'
 
 # Summary
 
-1. `si.Memory` has a `MemoryConfig`, with a `MemoryPortConfig` for each port. There can be one or two of them.
+1. `si.Memory` has a `MemoryConfig`, with a `MemoryPortConfig` for each port. There can be one or two of them. If one port writes and the other one reads, `si.SimpleDualPortMemory` is easier.
 2. The size comes from the types of the address and the data. It doesn't have to be a power of two. A port that only reads needs a `data_type`.
 3. `registered_input` and `registered_output` decide how long a read takes, and if it returns the old or the new data during a write. The default is one clock cycle and the new data.
 4. A memory without a `data_in` is a ROM. Its content can be a list, a function, `bytes`, or the name of a file.

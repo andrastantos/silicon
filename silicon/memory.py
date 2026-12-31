@@ -1151,68 +1151,63 @@ class Memory(GenericModule):
         del mem_port
 
 class SimpleDualPortMemory(Memory):
-    READ_PORT = 1
-    WRITE_PORT = 0
+    """
+    A memory with one port for writes and another one for reads:
 
+        self.ram = SimpleDualPortMemory()
+        self.ram.write(self.write_addr, self.data_in, self.write_en)
+        self.data_out <<= self.ram.read(self.read_addr)
+
+    If there's no 'addr_type' or 'data_type', these are the types of the nets that are passed to 'write' and 'read'. The data that's read has
+    the type of the data that's written.
+
+    The signals of the ports have the prefixes 'write' and 'read', so the clocks for example are 'write_clk' and 'read_clk'.
+    """
     def construct(
         self,
-        addr_type: NetType,
-        data_type: NetType,
-        registered_input_a: bool = True,
-        registered_output_a: bool = False,
-        registered_input_b: bool = True,
-        registered_output_b: bool = False,
-        init_content: Optional[Union[str, Callable]] = None
+        addr_type: Optional[NetType] = None,
+        data_type: Optional[NetType] = None,
+        registered_input: bool = True,
+        registered_output: bool = False,
+        init_content: Optional[Union[str, bytes, Sequence[int], Callable]] = None
     ):
-        config = MemoryConfig(
-            (MemoryPortConfig(
-                addr_type = addr_type,
-                data_type = data_type,
-                registered_input = registered_input_a,
-                registered_output = registered_output_a
+        super().construct(MemoryConfig(
+            (
+                MemoryPortConfig(addr_type, data_type, prefix="write"), # The other settings don't make a difference for writes
+                MemoryPortConfig(addr_type, data_type, registered_input, registered_output, prefix="read")
             ),
-            MemoryPortConfig(
-                addr_type = addr_type,
-                data_type = data_type,
-                registered_input = registered_input_b,
-                registered_output = registered_output_b
-            ),),
-            init_content = init_content
-        )
-        return super().construct(config)
-    def _get_prefix_for_port(self, default_idx: int, port: Optional[str] = None) -> str:
-        if port == None:
-            return self.config.port_configs[default_idx].real_prefix
-        else:
-            for p in self.config.port_configs:
-                if p.prefix == port:
-                    return p.real_prefix
-        raise SyntaxErrorException(f"Port {port} is not valid for this memory instance")
+            init_content
+        ))
 
-    def read(self, addr: Junction, port: Optional[str] = None) -> Junction:
+    def _connect(self, prefix: str, **signals: Any) -> None:
+        if getattr(self, f"{prefix}_addr").has_source():
+            raise SyntaxErrorException(f"{self} has a single port for each direction, so '{prefix}' can only be used once")
+        for name, value in signals.items():
+            if value is not None:
+                signal = getattr(self, f"{prefix}_{name}")
+                signal <<= value
+
+    def write(self, addr: Junction, data: Junction, write_en: Optional[Junction] = None, *, clk: Optional[Junction] = None, clk_en: Optional[Junction] = None) -> None:
         """
-        Creates a read binding for a given port. If no port is given, port 1 is used
+        Connects the port for writes. Without 'write_en', there's a write in every clock cycle.
         """
-        prefix = self._get_prefix_for_port(self.READ_PORT, port)
-        self.get_ports()[f"{prefix}addr"] <<= addr
-        return self.get_ports()[f"{prefix}data_out"]
-    def write(self, addr: Junction, data: Junction, write_en: Junction, port: Optional[str] = None) -> None:
+        self._connect("write", addr=addr, data_in=data, write_en=write_en, clk=clk, clk_en=clk_en)
+
+    def read(self, addr: Junction, *, clk: Optional[Junction] = None, clk_en: Optional[Junction] = None) -> Junction:
         """
-        Creates a read binding for a given port. If no port is given, port 0 is used
+        Connects the port for reads, and returns the data.
         """
-        prefix = self._get_prefix_for_port(self.WRITE_PORT, port)
-        self.get_ports()[f"{prefix}addr"] <<= addr
-        self.get_ports()[f"{prefix}data_in"] <<= data
-        self.get_ports()[f"{prefix}write_en"] <<= write_en
-    def read_write(self, addr: Junction, data: Junction, write_en: Junction, port: Optional[str] = None) -> Junction:
-        """
-        Creates a read/write binding for a given port. If no port is given, port 0 is used
-        """
-        prefix = self._get_prefix_for_port(0, port)
-        self.get_ports()[f"{prefix}addr"] <<= addr
-        self.get_ports()[f"{prefix}data_in"] <<= data
-        self.get_ports()[f"{prefix}write_en"] <<= write_en
-        return self.get_ports()[f"{prefix}data_out"]
+        self._connect("read", addr=addr, clk=clk, clk_en=clk_en)
+        return self.read_data_out
+
+    def _set_missing_data_types(self, config: MemoryConfig) -> None:
+        data_in = self.get_ports().get("write_data_in")
+        data_out = self.get_ports().get("read_data_out")
+        read_config = config.port_configs[1]
+        if read_config.data_type is None and data_in is not None and data_out is not None:
+            read_config.data_type = data_in.get_net_type()
+            data_out.set_net_type(read_config.data_type)
+        super()._set_missing_data_types(config)
 
 """
 

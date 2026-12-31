@@ -17,7 +17,7 @@ from .utils import get_common_net_type, explicit_adapt, cast, set_verbosity_leve
 from .simulator import Simulator, get_simulator
 from .fsm import FSM
 from .composite import Reverse, Interface, Struct, Array, GenericMember
-from .memory import MemoryConfig, Memory, MemoryPortConfig
+from .memory import MemoryConfig, Memory, MemoryPortConfig, SimpleDualPortMemory
 from .memory_style import MemoryStyle
 from .rv_interface import ReadyValid, RvSimSource, RvSimSink
 from .rv_buffers import ForwardBuf, ReverseBuf, Fifo, ZeroDelayFifo, CdcFifo, FifoFlagLogic, DelayLine, Pacer, ForwardBufLogic, Stage

@@ -1248,6 +1248,106 @@ def test_negative_address(addr_type: NetType, is_configured: bool, port_idx: int
     message = " ".join(str(error.value).split())
     assert f"The address of memory port {port_idx + 1} can be negative: it's between {addr_type.min_val} and {addr_type.max_val}." in message
 
+def _get_simple_dual_port_rtl(create_memory, data_type: NetType) -> str:
+    class top(Module):
+        clk = ClkPort()
+        other_clk = Input(logic)
+        write_addr = Input(_addr(9))
+        read_addr = Input(_addr(9))
+        data_in = Input(data_type)
+        write_en = Input(logic)
+        data_out = Output()
+        def body(self):
+            create_memory(self)
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    return str(rtl)
+
+@pytest.mark.parametrize("read_first", (False, True))
+@pytest.mark.parametrize("registered_input", (False, True))
+@pytest.mark.parametrize("registered_output", (False, True))
+@pytest.mark.parametrize("data_type", (Unsigned(8), Signed(8), Pixel), ids=("unsigned", "signed", "struct"))
+def test_simple_dual_port_memory(read_first: bool, registered_input: bool, registered_output: bool, data_type: NetType):
+    """It's the same as a Memory with two ports. The types come from the connections, no matter which one is made first."""
+    def simple(top):
+        top.ram = SimpleDualPortMemory(registered_input=registered_input, registered_output=registered_output)
+        if read_first:
+            top.data_out <<= top.ram.read(top.read_addr)
+        top.ram.write(top.write_addr, top.data_in, top.write_en)
+        if not read_first:
+            top.data_out <<= top.ram.read(top.read_addr)
+    def full(top):
+        top.ram = Memory(MemoryConfig([
+            MemoryPortConfig(prefix="write"),
+            MemoryPortConfig(data_type=data_type, registered_input=registered_input, registered_output=registered_output, prefix="read")
+        ]))
+        def write():
+            top.ram.write_addr <<= top.write_addr
+            top.ram.write_data_in <<= top.data_in
+            top.ram.write_write_en <<= top.write_en
+        def read():
+            top.ram.read_addr <<= top.read_addr
+            top.data_out <<= top.ram.read_data_out
+        # The order of the ports depends on the order of the connections
+        for connect in (read, write) if read_first else (write, read):
+            connect()
+    rtl = _get_simple_dual_port_rtl(simple, data_type)
+    assert "module SimpleDualPortMemory (" in rtl and " mem [0:9];" in rtl
+    assert rtl.replace("SimpleDualPortMemory", "Memory") == _get_simple_dual_port_rtl(full, data_type)
+
+def test_simple_dual_port_memory_options():
+    def create(top):
+        top.ram = SimpleDualPortMemory(Unsigned(5), Unsigned(16), init_content=[1, 2, 3])
+        top.ram.write(top.write_addr, top.data_in, clk_en=top.write_en)
+        top.data_out <<= top.ram.read(top.read_addr, clk=top.other_clk, clk_en=top.write_en)
+    rtl = _get_simple_dual_port_rtl(create, Unsigned(8))
+    for expected in ("reg [15:0] mem [0:31];", "mem[2] <= 16'h3;", ".read_clk(other_clk)", ".write_clk(clk)", ".write_clk_en(", ".read_clk_en("):
+        assert expected in rtl
+    assert "write_write_en" not in rtl
+
+def test_simple_dual_port_memory_sim():
+    class top(Module):
+        clk = ClkPort()
+        write_addr = Input(Unsigned(3))
+        read_addr = Input(Unsigned(3))
+        data_in = Input(Unsigned(8))
+        write_en = Input(logic)
+        data_out = Output(Unsigned(8))
+        def body(self):
+            self.ram = SimpleDualPortMemory()
+            self.ram.write(self.write_addr, self.data_in, self.write_en)
+            self.data_out <<= self.ram.read(self.read_addr)
+        def simulate(self):
+            self.clk <<= 0
+            content = {}
+            for write_addr, read_addr, data, write_en in ((1, 1, 10, 1), (2, 1, 20, 1), (3, 2, 30, 0), (1, 1, 40, 1), (4, 3, 50, 1), (5, 4, 60, 0)):
+                self.write_addr <<= write_addr
+                self.read_addr <<= read_addr
+                self.data_in <<= data
+                self.write_en <<= write_en
+                yield 5
+                self.clk <<= 1
+                if write_en:
+                    content[write_addr] = data
+                yield 5
+                assert self.data_out.sim_value == content.get(read_addr)
+                self.clk <<= 0
+    Build.simulation(top, False)
+
+@pytest.mark.parametrize("name", ("read", "write"))
+def test_simple_dual_port_memory_used_twice(name: str):
+    def create(top):
+        top.ram = SimpleDualPortMemory()
+        for _ in range(2 if name == "write" else 1):
+            top.ram.write(top.write_addr, top.data_in)
+        for _ in range(2 if name == "read" else 1):
+            top.data_out <<= top.ram.read(top.read_addr)
+    with pytest.raises(SyntaxErrorException) as error:
+        _get_simple_dual_port_rtl(create, Unsigned(8))
+    assert f"'{name}' can only be used once" in " ".join(str(error.value).split())
+
 def _endless_content(width, depth):
     assert (width, depth) == (8, 4)
     value = -2
