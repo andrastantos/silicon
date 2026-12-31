@@ -9,6 +9,8 @@ from typing import *
 from silicon import *
 from test_utils import *
 import inspect
+import re
+import pytest
 from silicon.sil_enum import Enum
 
 class UseFSM(Module):
@@ -69,7 +71,7 @@ class UseFSM(Module):
         self.data_out_valid <<= my_fsm.state == States.send_data
     def generate(self, netlist: 'Netlist', back_end: 'BackEnd') -> str:
         ret_val = super().generate(netlist, back_end)
-        graph = self.my_fsm.draw(self, netlist, back_end)
+        graph = self.my_fsm.draw(back_end)
         graph.render("my_fsm")
         return ret_val
 
@@ -180,6 +182,140 @@ def test_const_fsm(mode="rtl"):
         test.rtl_generation(Top, inspect.currentframe().f_code.co_name)
     else:
         test.simulation(Top, inspect.currentframe().f_code.co_name, add_unnamed_scopes=True)
+
+class _DrawnStates(Enum):
+    idle = 0
+    working = 1
+    done = 2
+
+@pytest.mark.parametrize("back_end_type", (SystemVerilog, YosysSystemVerilog, VivadoSystemVerilog, GowinSystemVerilog, QuartusSystemVerilog), ids=lambda back_end_type: back_end_type.__name__)
+@pytest.mark.parametrize("states", (tuple(_DrawnStates), (0, 1, 2), (10, 200, 3)), ids=("enum", "numbers", "big_numbers"))
+def test_draw(states, back_end_type):
+    """
+    The reset and the default state have to point to the existing states, and not create new ones
+    """
+    idle, working, done = states
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        start = Input(logic)
+        finish = Input(logic)
+        is_done = Output(logic)
+        def body(self):
+            self.fsm = FSM()
+            self.fsm.reset_value <<= idle
+            self.fsm.default_state <<= working
+            self.fsm.add_transition(idle, self.start, working)
+            self.fsm.add_transition(working, self.finish, done)
+            self.fsm.add_transition(done, 1, idle)
+            self.is_done <<= self.fsm.state == done
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    edges = set(re.findall(r"^\s*(\w+) -> (\w+)(?: \[(?:label=)?(.*)\])?$", top.fsm.draw(back_end_type()).source, re.MULTILINE))
+    name = lambda state: getattr(state, "name", str(state))
+    assert edges == {
+        ("__reset__", name(idle), ""), ("__others__", name(working), "style=dashed"),
+        (name(idle), name(working), "start"), (name(working), name(done), "finish"), (name(done), name(idle), '""')
+    }
+
+def test_draw_without_constants():
+    """
+    Neither the reset value nor the default state is needed, and the reset value can be a net
+    """
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        first = Input(Unsigned(2))
+        go = Input(logic)
+        state = Output()
+        def body(self):
+            self.fsm = FSM()
+            self.fsm.reset_value <<= self.first
+            self.fsm.add_transition(0, self.go, 3)
+            self.simple = FSM()
+            self.simple.add_transition(0, self.go, 1)
+            self.state <<= concat(self.fsm.state, self.simple.state)
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    source = top.fsm.draw().source
+    assert "__reset__ -> first" in source
+    assert "__others__" not in source
+    source = top.simple.draw().source
+    assert "__reset__" not in source and "__others__" not in source
+
+class _DrawnWorker(Module):
+    clk = ClkPort()
+    rst = RstPort()
+    start = Input(logic)
+    level = Input(Unsigned(4))
+    done = Output(logic)
+    def body(self):
+        self.fsm = FSM()
+        self.fsm.reset_value <<= _DrawnStates.idle
+        self.fsm.default_state <<= _DrawnStates.idle
+        self.fsm.add_transition(_DrawnStates.idle, self.start & (self.level > 3), _DrawnStates.working)
+        self.fsm.add_transition(_DrawnStates.working, ~self.start, _DrawnStates.idle)
+        self.done <<= self.fsm.state == _DrawnStates.idle
+
+def _get_edges(fsm):
+    return [line.strip() for line in fsm.draw().source.split("\n") if "->" in line]
+
+def test_draw_all_instances():
+    """
+    Equivalent instances are only generated once, but each of them has a diagram
+    """
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        start = Input(logic)
+        level = Input(Unsigned(4))
+        done = Output()
+        def body(self):
+            self.worker_1 = _DrawnWorker()
+            self.worker_2 = _DrawnWorker()
+            for worker, start in ((self.worker_1, self.start), (self.worker_2, ~self.start)):
+                worker.start <<= start
+                worker.level <<= self.level
+            del worker
+            self.done <<= self.worker_1.done & self.worker_2.done
+    expected = [
+        "__reset__ -> idle", "__others__ -> idle [style=dashed]",
+        """idle -> working [label="start & level > 2'h3"]""", 'working -> idle [label=" ~ start"]'
+    ]
+    def get_rtl(netlist):
+        rtl = StrStream()
+        netlist.generate(SystemVerilog(rtl))
+        return str(rtl)
+    with Netlist().elaborate() as netlist:
+        top = Top()
+    assert _get_edges(top.worker_1.fsm) == _get_edges(top.worker_2.fsm) == expected
+    rtl = get_rtl(netlist)
+    assert _get_edges(top.worker_1.fsm) == _get_edges(top.worker_2.fsm) == expected
+    # Drawing doesn't have an influence on the generated code
+    with Netlist().elaborate() as other_netlist:
+        Top()
+    assert get_rtl(other_netlist) == rtl
+
+def test_draw_during_generation():
+    """
+    The back-end is in the middle of generating the same module when 'draw' is called
+    """
+    diagrams = []
+    class Top(_DrawnWorker):
+        def generate(self, netlist, back_end):
+            first_part = self.fsm.draw(back_end)
+            ret_val = super().generate(netlist, back_end)
+            diagrams.extend((first_part.source, self.fsm.draw(back_end).source))
+            return ret_val
+    rtls = []
+    for module in (Top, type("Top", (_DrawnWorker, ), {})):
+        with Netlist().elaborate() as netlist:
+            module()
+        rtl = StrStream()
+        netlist.generate(SystemVerilog(rtl))
+        rtls.append(str(rtl))
+    assert len(diagrams) == 2 and diagrams[0] == diagrams[1]
+    assert rtls[0] == rtls[1]
 
 if __name__ == "__main__":
     test_fsm_gen()
