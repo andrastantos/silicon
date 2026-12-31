@@ -1278,6 +1278,60 @@ def test_delay_line_sim():
 def test_pacer_sim():
     test_pacer("sim")
 
+@pytest.mark.parametrize("is_base_used", (False, True))
+def test_derived_ready_valid(is_base_used: bool):
+    """
+    An interface derived from another ready/valid interface has the members of both, whether the base has been used already or not
+    """
+    class Base(ReadyValid):
+        data = Unsigned(8)
+    if is_base_used:
+        Input(Base).get_data_member_type()
+    class Packet(Base):
+        last = logic
+    class TaggedPacket(Packet):
+        tag = Unsigned(4)
+    assert list(Base.get_members()) == ["ready", "valid", "data"]
+    assert list(Packet.get_members()) == ["ready", "valid", "data", "last"]
+    assert list(TaggedPacket.get_members()) == ["ready", "valid", "data", "last", "tag"]
+    for net_type, names in ((Base, ["data"]), (Packet, ["data", "last"]), (TaggedPacket, ["data", "last", "tag"])):
+        assert list(Input(net_type).get_data_member_type().get_members()) == names
+        # All ports share it
+        assert Input(net_type).get_data_member_type() is Output(net_type).get_data_member_type()
+
+    received = []
+    class top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        i = Input(TaggedPacket)
+        o = Output(TaggedPacket)
+        def body(self):
+            self.o <<= ForwardBuf(self.i)
+        def simulate(self) -> TSimEvent:
+            self.clk <<= 0
+            self.o.ready <<= 1
+            for reset, value in ((1, None), (0, (17, 1, 5)), (0, (200, 0, 12)), (0, None)):
+                self.rst <<= reset
+                self.i.valid <<= value is not None
+                self.i.data <<= value and value[0]
+                self.i.last <<= value and value[1]
+                self.i.tag <<= value and value[2]
+                yield 5
+                if self.o.valid.sim_value:
+                    received.append((self.o.data.sim_value, self.o.last.sim_value, self.o.tag.sim_value))
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+    assert received == [(17, 1, 5), (200, 0, 12)]
+
+def test_derived_ready_valid_reverse():
+    class Base(ReadyValid):
+        data = Unsigned(8)
+    with pytest.raises(SyntaxErrorException, match="doesn't support reverse members"):
+        class Wrong(Base):
+            response = Reverse(logic)
+
 if __name__ == "__main__":
     #test_forward_buf("rtl")
     #test_reverse_buf("rtl")

@@ -1,7 +1,6 @@
 from .composite import Interface, Reverse, Struct, is_reverse
 from .number import logic
 from typing import Union, Callable, Optional
-from types import MethodType
 from .net_type import NetType
 from .port import Junction, Input, Output, Wire, EdgeType
 from .auto_input import ClkPort, RstPort
@@ -55,14 +54,12 @@ class ReadyValid(Interface):
                 my_wire <<= junction
 
     def __init_subclass__(cls):
-        cls._init_members()
-        # We'll make sure that the subclass doesn't try to reinitialize it's members
-        # Sub-classing an interface *will* happen when ports are created.
-        def fake_init(cls):
-            pass
-        cls.__init_subclass__ = MethodType(fake_init, cls)
-        # We'll mark the class 'derived' so that add_member will work.
+        # Every port has its own class, which is derived from the interface as well. These have the members of the interface.
+        if issubclass(cls, Junction):
+            return
+        # We'll mark the class 'derived' so that add_member will work, even if the base class has its data member type already.
         cls._data_member_type = None
+        cls._init_members()
 
     @classmethod
     def _get_data_member_type(cls) -> Struct:
