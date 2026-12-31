@@ -381,7 +381,7 @@ module Memory (
 
 	logic [1:0] real_mem_port2_data_out;
 
-	reg [1:0] mem [0:15];
+	reg [1:0] mem [0:9];
 
 	always @(posedge port1_clk) begin
 		if (port1_write_en) begin

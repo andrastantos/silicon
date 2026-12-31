@@ -110,7 +110,7 @@ from .utils import str_block, is_power_of_two, first
 from .sym_table import SymbolTable
 from .netlist import Netlist
 from .exceptions import SyntaxErrorException, InvalidPortError
-from typing import Any, Optional, Sequence, Generator, Union, List, Dict, BinaryIO, TextIO, Callable
+from typing import Any, Optional, Sequence, Generator, Union, List, Dict, BinaryIO, TextIO, Callable, Tuple
 from .number import logic, Unsigned
 from .utils import TSimEvent, EdgeTrigger, explicit_adapt
 from textwrap import indent
@@ -263,6 +263,22 @@ def init_mem(init_content, content_width, content_depth):
                     pass
     return content
 
+def get_word_count(addr_type: NetType) -> int:
+    """
+    Returns the number of words that an address of this type can reach
+    """
+    if is_number(addr_type) and addr_type.precision == 0:
+        return addr_type.max_val + 1
+    return 1 << addr_type.get_num_bits()
+
+def get_memory_size(ports: Sequence[Tuple[int, int]]) -> int:
+    """
+    Returns the size of a memory in bits, from the number of words and their width for each of its ports: all of them can reach everything
+    they can address. It always has complete words of the widest port.
+    """
+    max_width = max(width for _, width in ports)
+    return max(-(-word_cnt * width // max_width) for word_cnt, width in ports) * max_width
+
 """
 What happens if the same address is written and read in the same clock cycle?
 The array itself is asynchronous for reads. Writes always happen at the clock
@@ -357,13 +373,12 @@ class _BasicMemory(GenericModule):
                 raise SyntaxErrorException(f"Memory port {idx} for {self} has neither its data input or output connected")
 
             try:
-                port.depth = 2 ** port.addr.get_net_type().get_num_bits()
+                port.depth = get_word_count(port.addr.get_net_type())
                 if not is_number(port.addr.get_net_type()):
                     raise SyntaxErrorException(f"_BasicMemory {self} only support Number-based interface types")
             except AttributeError:
                 raise SyntaxErrorException(f"Memory port {idx} for {self} has doesn't have its address port connected")
             port.has_read = not port.write_only and port.data_out.get_net_type() is not None # Not precise, but good enough: the only reason reads would fail if the output junction has no type
-            port.mem_size_in_bits = port.depth * port.width
 
         max_width = max(port.width for port in self.mem_ports)
         for idx, port in enumerate(self.mem_ports):
@@ -386,9 +401,7 @@ class _BasicMemory(GenericModule):
         trigger_ports = tuple(trigger_ports) # The simulator is faster if it knows that this can't change
 
         content_width = min(port.width for port in self.mem_ports)
-        content_depth = 0
-        for port in self.mem_ports:
-            content_depth = max(content_depth, port.mem_size_in_bits//content_width)
+        content_depth = get_memory_size(tuple((port.depth, port.width) for port in self.mem_ports)) // content_width
         if isinstance(self.init_content, str):
             # The generated code loads text files with $readmemh, so the values in it are as wide as the widest port
             ratio = max(port.width for port in self.mem_ports) // content_width
@@ -507,6 +520,9 @@ class MemoryPortConfig:
 
     If there's no 'addr_type' or 'data_type', these are the types of the nets that are connected to 'addr' and 'data_in'. Ports that can
     only read need a 'data_type'.
+
+    'registered_input' and 'registered_output' are for reads. Writes always happen at the clock edge, and the new value is in the array right
+    after it. That's the same as registering the address, the data and the write-enable, and then writing to an asynchronous array.
     """
     addr_type: Optional[NetType] = None
     data_type: Optional[NetType] = None
@@ -655,21 +671,20 @@ class _Memory(GenericModule):
             if addr_conf_bits is not None:
                 addr_bits = max(addr_conf_bits, addr_bits)
             port_config.addr_bits = addr_bits
+            port_config.word_cnt = get_word_count(addr_port.get_net_type())
             port_config.data_bits = data_bits
 
         if not has_data_in and self.config.init_content is None:
             raise SyntaxErrorException(f"For ROMs, init_content must be specified")
 
         # Determine memory size
-        self.mem_size = 0
         self.mem_max_data_bits = 0
         self.mem_data_bits = None
         for port_config in self.config.port_configs:
             data_bits = port_config.data_bits
-            addr_bits = port_config.addr_bits
-            self.mem_size = max(self.mem_size, data_bits * (1 << addr_bits))
             self.mem_max_data_bits = max(data_bits, self.mem_max_data_bits)
             self.mem_data_bits = data_bits if self.mem_data_bits is None else min(data_bits, self.mem_data_bits)
+        self.mem_size = get_memory_size(tuple((port_config.word_cnt, port_config.data_bits) for port_config in self.config.port_configs))
         self.mem_addr_range = self.mem_size // self.mem_data_bits
 
         # Finding primary and secondary ports, while checking for port compatibility
@@ -783,7 +798,7 @@ class _Memory(GenericModule):
         addr_bits = port_config.addr_bits
 
         attributes = self._generate_memory_attributes(back_end)
-        rtl_body =  f"{attributes}logic [{data_bits-1}:0] {memory_name} [0:{(1 << addr_bits)-1}];\n"
+        rtl_body =  f"{attributes}logic [{data_bits-1}:0] {memory_name} [0:{self.mem_addr_range-1}];\n"
 
         rtl_body += self.generate_init_content(back_end, memory_name)
 
@@ -1073,6 +1088,15 @@ class Memory(GenericModule):
             if arguments["style"] == MemoryStyle.block and not self._can_be_block_memory():
                 raise SyntaxErrorException(f"{self} can't be a block RAM: it has a port that can read without a register on its input or output")
 
+    def _check_addresses(self) -> None:
+        for idx, port_config in enumerate(self.config.port_configs):
+            addr_type = getattr(self, f"{port_config.real_prefix}addr").get_net_type()
+            if is_number(addr_type) and addr_type.min_val < 0:
+                raise SyntaxErrorException(
+                    f"The address of memory port {idx + 1} can be negative: it's between {addr_type.min_val} and {addr_type.max_val}. "
+                    "Use a type for it that starts at 0 or above, such as Unsigned"
+                )
+
     def _set_missing_data_types(self, config: MemoryConfig) -> None:
         """
         Finds the data type of the ports that have none in their configuration. The data that's read has the type of the data that's written.
@@ -1093,6 +1117,7 @@ class Memory(GenericModule):
     def body(self):
         from copy import deepcopy
         self._check_memory_style()
+        self._check_addresses()
         # Replace all data types with their equivalent number types
         mem_config = deepcopy(self.config)
         self._set_missing_data_types(mem_config)

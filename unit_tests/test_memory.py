@@ -1171,6 +1171,83 @@ def test_init_mem_from_bytes(width: int):
         expected[word_cnt] = bits >> (word_cnt * width)
     assert init_mem(data, width, word_cnt + 10) == expected
 
+def _addr(max_val: int) -> NetType:
+    return Number(min_val=0, max_val=max_val)
+
+@pytest.mark.parametrize("ports, expected, content_size", (
+    (((_addr(9), 8), ), "[0:9]", (8, 10)),
+    (((Unsigned(4), 8), ), "[0:15]", (8, 16)),
+    (((Number(min_val=5, max_val=9), 8), ), "[0:9]", (8, 10)),
+    (((_addr(0), 8), ), "[0:0]", (8, 1)),
+    # Both ports can reach everything that they can address
+    (((_addr(9), 8), (_addr(12), 8)), "[0:12]", (8, 13)),
+    (((_addr(12), 8), (_addr(9), 8)), "[0:12]", (8, 13)),
+    (((_addr(9), 32), (_addr(39), 8)), "[0:9]", (8, 40)),
+    # 17 bytes need five words
+    (((_addr(2), 32), (_addr(16), 8)), "[0:4]", (8, 20)),
+    (((_addr(16), 8), (_addr(2), 32)), "[0:4]", (8, 20)),
+))
+def test_memory_size(ports, expected: str, content_size):
+    """The memory has exactly as many words as the ports can address, even if that's not a power of two"""
+    content_sizes = set()
+    def content(width, depth):
+        content_sizes.add((width, depth))
+        return range(100, 100 + depth)
+
+    class top(Module):
+        clk = ClkPort()
+        addr = Input(ports[0][0])
+        data_out = Output(Unsigned(ports[0][1]))
+        def body(self):
+            self.rom = Memory(MemoryConfig([MemoryPortConfig(addr_type, Unsigned(width), prefix=f"p{idx}") for idx, (addr_type, width) in enumerate(ports)], content))
+            self.rom.p0_addr <<= self.addr
+            self.data_out <<= self.rom.p0_data_out
+            if len(ports) > 1:
+                self.rom.p1_addr <<= 0
+                self.unused = Wire(Unsigned(ports[1][1]))
+                self.unused <<= self.rom.p1_data_out
+        def simulate(self):
+            self.clk <<= 0
+            for addr in range(ports[0][0].min_val, ports[0][0].max_val + 1):
+                self.addr <<= addr
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                ratio = ports[0][1] // 8
+                assert self.data_out.sim_value == sum((100 + addr * ratio + idx) << (8 * idx) for idx in range(ratio))
+
+    with Netlist().elaborate() as netlist:
+        top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert f" mem {expected};" in str(rtl)
+    Build.simulation(top, False)
+    assert content_sizes == {content_size}
+
+@pytest.mark.parametrize("addr_type", (Signed(4), Number(min_val=-1, max_val=9)))
+@pytest.mark.parametrize("is_configured", (True, False))
+@pytest.mark.parametrize("port_idx", (0, 1))
+def test_negative_address(addr_type: NetType, is_configured: bool, port_idx: int):
+    class top(Module):
+        clk = ClkPort()
+        good_addr = Input(Unsigned(4))
+        bad_addr = Input(addr_type)
+        data_out = Output(Unsigned(8))
+        def body(self):
+            configs = [MemoryPortConfig(data_type=Unsigned(8), prefix="a"), MemoryPortConfig(data_type=Unsigned(8), prefix="b")]
+            if is_configured:
+                configs[port_idx].addr_type = addr_type
+            self.rom = Memory(MemoryConfig(configs, init_content=range(10)))
+            self.rom.a_addr <<= self.bad_addr if port_idx == 0 else self.good_addr
+            self.rom.b_addr <<= self.bad_addr if port_idx == 1 else self.good_addr
+            self.data_out <<= self.rom.a_data_out ^ self.rom.b_data_out
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    message = " ".join(str(error.value).split())
+    assert f"The address of memory port {port_idx + 1} can be negative: it's between {addr_type.min_val} and {addr_type.max_val}." in message
+
 def _endless_content(width, depth):
     assert (width, depth) == (8, 4)
     value = -2
