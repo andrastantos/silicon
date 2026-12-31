@@ -182,14 +182,15 @@ def test_reverse_buf(mode: str = "rtl"):
         test.simulation(sim_top, inspect.currentframe().f_code.co_name)
 
 
-def _rv_contract_sim(test_name: str, make_dut: Callable, max_held: int, in_ready_registered: bool = False, zero_latency: bool = False):
+def _rv_contract_sim(test_name: str, make_dut: Callable, max_held: int, in_ready_registered: bool = False, zero_latency: bool = False, sink_waits: bool = False, min_transfers: int = 500):
     """
     Drives a ready/valid buffer directly with random traffic and checks, every cycle:
-    - output valid and data don't depend on output ready (both values of ready are tried within the cycle);
+    - output valid and data don't depend on output ready (both values of ready are tried within the cycle), and stay the same until the transfer;
     - every accepted item comes out exactly once, in order;
     - it never holds more than max_held items;
-    - with in_ready_registered, input ready is a registered copy of output ready;
+    - with in_ready_registered, input ready doesn't depend on output ready in the same cycle;
     - with zero_latency, an item accepted while the buffer is empty is on the output in the same cycle.
+    With sink_waits, output ready is only 1 if output valid is: sinks are allowed to do that.
     """
     class top(Module):
         in1 = Input(RvData)
@@ -222,51 +223,96 @@ def _rv_contract_sim(test_name: str, make_dut: Callable, max_held: int, in_ready
             sent = []
             received = []
             next_data = 0
-            prev_out_ready = 0
             transfers = 0
+            waiting = None
+            in_valid = False
             for cycle in range(2000):
                 yield 1  # just past the rising edge
                 # Phases of mostly-stalled and mostly-free output, so the buffer fills and drains
                 stall = (cycle // 50) % 3 == 1
-                in_valid = rnd.random() < 0.7
+                in_valid = in_valid or rnd.random() < 0.7 # An item stays there until it's accepted
                 self.in1.valid <<= int(in_valid)
                 self.in1.data <<= next_data
                 samples = []
+                in_ready_samples = []
                 for ready in (0, 1):
                     self.out1.ready <<= ready
                     yield 1
                     samples.append((val(self.out1.valid), val(self.out1.data) if val(self.out1.valid) else None))
+                    in_ready_samples.append(val(self.in1.ready))
                 assert samples[0] == samples[1], f"cycle {cycle}: output depends on ready: {samples}"
                 out_ready = int(rnd.random() < (0.1 if stall else 0.6))
+                if sink_waits:
+                    out_ready &= samples[0][0]
                 self.out1.ready <<= out_ready
                 yield 1
+                assert waiting in (None, samples[0]), f"cycle {cycle}: the output changed from {waiting} to {samples[0]} without a transfer"
+                waiting = samples[0] if samples[0][0] and not out_ready else None
                 in_ready = val(self.in1.ready)
                 if in_ready_registered:
-                    assert in_ready == prev_out_ready, f"cycle {cycle}: input ready isn't the registered output ready"
+                    assert in_ready_samples[0] == in_ready_samples[1], f"cycle {cycle}: input ready depends on output ready"
                 out_valid = val(self.out1.valid)
                 if zero_latency and in_valid and in_ready and len(sent) == len(received):
                     assert out_valid and val(self.out1.data) == next_data, f"cycle {cycle}: an item arriving at an empty buffer isn't on the output"
                 if in_valid and in_ready:
                     sent.append(next_data)
                     next_data = (next_data + 1) & 0xff
+                    in_valid = False
                 if out_valid and out_ready:
                     received.append(val(self.out1.data))
                     transfers += 1
-                prev_out_ready = out_ready
                 yield 6  # falling edge at +9 from the rising one, rising at +19 (period 20)
                 self.clk <<= ~self.clk
                 yield 10
                 self.clk <<= ~self.clk
                 assert received == sent[:len(received)], f"cycle {cycle}: data mismatch {received[-4:]} vs {sent[:len(received)][-4:]}"
                 assert len(sent) - len(received) <= max_held, f"cycle {cycle}: more than {max_held} items held"
-            assert transfers > 500, f"too few transfers: {transfers}"
+            assert transfers > min_transfers, f"too few transfers: {transfers}"
             print(f"Transfers: {transfers}")
 
     test.simulation(top, test_name)
 
 
 def test_reverse_buf_contract():
-    _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: ReverseBuf(i), max_held=2, in_ready_registered=True)
+    _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: ReverseBuf(i), max_held=1, in_ready_registered=True, zero_latency=True)
+
+def test_stage_contract():
+    """The state machine must stop in its last step until the output is ready. It used to do the same item again, with 'valid' set to 0."""
+    class States(Enum):
+        idle = 0
+        one = 1
+        two = 2
+
+    class SampleStage(Module):
+        data_in = Input(RvData)
+        data_out = Output(RvData)
+        clk = ClkPort()
+        rst = RstPort()
+        def body(self):
+            self.stage = Stage()
+            self.stage.input_port <<= self.data_in
+            self.stage.reset_value <<= States.idle
+            self.stage.idle_state <<= States.idle
+            stage_input = Wire(self.data_in.get_data_member_type())
+            stage_input <<= self.stage.stage_input
+            self.stage.stage_output <<= stage_input
+            # Every fourth item is done in a single step
+            self.stage.add_transition(States.idle, stage_input.data[1:0] != 0, States.one)
+            self.stage.add_transition(States.one, 1, States.two)
+            self.stage.add_transition(States.two, 1, States.idle)
+            self.data_out.valid <<= self.stage.output_valid
+            self.data_out.data <<= stage_input.data
+            self.stage.output_ready <<= self.data_out.ready
+
+    for sink_waits in (False, True):
+        _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: SampleStage()(i), max_held=1, sink_waits=sink_waits, min_transfers=300)
+
+@pytest.mark.parametrize("make_dut, max_held", (
+    (lambda: ForwardBuf(), 1), (lambda: ReverseBuf(), 1), (lambda: Fifo(1), 1), (lambda: Fifo(3), 3), (lambda: ZeroDelayFifo(2), 2), (lambda: DelayLine(2), 2)
+), ids=("forward_buf", "reverse_buf", "fifo_1", "fifo_3", "zero_delay_fifo", "delay_line"))
+def test_sink_waits_for_valid(make_dut, max_held):
+    """There used to be a deadlock in ReverseBuf: it was waiting for the sink to be ready"""
+    _rv_contract_sim(inspect.currentframe().f_code.co_name, lambda i: make_dut()(i), max_held=max_held, sink_waits=True)
 
 
 def test_zero_delay_fifo_contract():

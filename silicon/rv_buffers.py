@@ -109,6 +109,11 @@ class ForwardBuf(Module):
 
 
 class ReverseBuf(Module):
+    """
+    Cuts the combinational path of 'ready' between the output and the input. (ForwardBuf does the same for 'valid' and the data.)
+
+    Items go through in the same cycle. If the output isn't ready, a single item gets stored.
+    """
     input_port = Input()
     output_port = Output()
     clock_port = ClkPort()
@@ -130,17 +135,17 @@ class ReverseBuf(Module):
         buf_data <<= Reg(Select(buf_load, buf_data, data))
 
         out_ready = self.output_port.ready
-        in_ready <<= Reg(out_ready)
+        # The input can always send as long as the buffer is free. It must not wait for out_ready: the output is allowed to wait for
+        # 'valid', so neither of them would ever start.
+        in_ready <<= ~buf_valid
 
         buf_load <<= in_valid & in_ready & ~out_ready
 
         buf_valid <<= Reg(Select(self.clear, Select(out_ready, Select(buf_load, buf_valid, 1), 0), 0))
 
-        # Since in_ready is a registered copy of out_ready, the buffer can only hold data while in_ready is low:
-        # it gets loaded in a cycle where out_ready is low, which de-asserts in_ready in the next cycle, and
-        # stays loaded only for as long as out_ready stays low. So the output never needs to look at out_ready,
-        # keeping the ready/valid contract: output valid and data don't depend on output ready.
-        self.output_port.valid <<= buf_valid | (in_valid & in_ready)
+        # An item that can't leave right away goes to the buffer, and the output shows it from there. Its valid and data don't depend
+        # on out_ready, as the ready/valid contract demands.
+        self.output_port.valid <<= buf_valid | in_valid
 
         out_data = Wire(data.get_net_type())
         out_data <<= Select(buf_valid, data, buf_data)
@@ -644,8 +649,6 @@ class Stage(Module):
         reg_stage_out = Wire(self.input_port.get_net_type())
         reg_stage_out <<= ForwardBuf(self.input_port)
 
-        advance = reg_stage_out.valid # (reg_stage_out.valid | (self.fsm.state != self.idle_state)
-
         # Hook up the FSM to pass-through ports
         self.fsm.default_state <<= self.default_state
         self.next_state <<= self.fsm.next_state
@@ -656,9 +659,11 @@ class Stage(Module):
             self.fsm.add_transition(current_state, condition, new_state)
         delattr(self, "_transitions") # This makes sure that any add_transition calls afterwords blow up
 
-        self.fsm.clock_en <<= advance
-
         going_to_idle = (self.fsm.next_state == self.idle_state)
+
+        # The last step has to wait for the output: 'valid' must stay 1 until the transfer, and the next item starts from the idle state.
+        advance = reg_stage_out.valid & (~going_to_idle | self.output_ready)
+        self.fsm.clock_en <<= advance
 
         self.output_valid <<= going_to_idle & reg_stage_out.valid
         reg_stage_out.ready <<= going_to_idle & (self.output_ready | ~reg_stage_out.valid)
