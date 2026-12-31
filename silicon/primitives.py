@@ -458,7 +458,7 @@ class SelectOne(_SelectOneHot):
         for idx, selector in self.selector_ports.items():
             selector_value = selector.sim_value
             if selector_value is None:
-                return self.default_port
+                return None # We don't know if this one is selected, so it can't be the default either
             if selector_value != 0:
                 value_port = self.value_ports[idx]
                 # Normally we don't like several selectors being 1 at the same time (selectors being one-hot), but

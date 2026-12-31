@@ -182,6 +182,20 @@ def test_select_results(compiled_types):
     results, _ = check_all_inputs(SelectFirst, (U1, U2, U1, U2), compiled_types)
     assert [results[key] for key in ((1, 2, 1, 3), (0, 2, 1, 3), (1, 2, None, 3), (None, 2, 1, 3), (0, 1, 0, 1), (1, 2, 1, None))] == [2, 3, 2, None, None, 2]
 
+def test_select_one_unknown_selector(compiled_types):
+    """
+    If a selector is unknown, we don't know if the default is selected either
+    """
+    def create(*ports):
+        return SelectOne(*ports[:-1], default_port=ports[-1])
+    results, compiled = check_all_inputs(create, (U1, U2, U1, U2, U2), compiled_types)
+    assert compiled == [SelectOne]
+    for (sel_a, a, sel_b, b, default), result in results.items():
+        if sel_a is None or sel_b is None:
+            assert result is None
+        elif sel_a == 0 and sel_b == 0:
+            assert result == default
+
 @pytest.mark.parametrize("net_type", (Unsigned(4), Signed(4), Number(min_val=1, max_val=9), Number(min_val=-3, max_val=7), Number(length=4, signed=True, precision=1)), ids=str)
 @pytest.mark.parametrize("key", (0, 2, 3, slice(3, 0), slice(3, 2), slice(2, 1), slice(1, 0)), ids=str)
 def test_slice(net_type, key, compiled_types):

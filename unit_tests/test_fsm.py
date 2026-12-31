@@ -107,6 +107,9 @@ def test_fsm_sim():
             print("Simulation started")
             self.rst <<= 1
             self.clk <<= 1
+            # The FSM looks at these as soon as it's idle
+            self.data_in_valid <<= 0
+            self.data_last <<= 0
             yield 10
             for i in range(5):
                 yield from clk()
