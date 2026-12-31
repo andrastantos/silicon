@@ -556,19 +556,18 @@ def test_struct_with_method():
         g = Unsigned(pixel_width)
         b = Unsigned(pixel_width)
 
-        class Behaviors(Struct.Behaviors):
-            def blend(self, other, alpha):
+        def blend(self, other, alpha):
 
-                def blend_mono(in1, in2):
-                    pix1 = in1 * alpha
-                    pix2 = in2 * (255-alpha)
-                    top = self.r.get_net_type().length + 8 - 1
-                    return (pix1 + pix2 + 127)[top:8]
-                result = Wire(Pixel)
-                result.r <<= blend_mono(self.r, other.r)
-                result.g <<= blend_mono(self.g, other.g)
-                result.b <<= blend_mono(self.b, other.b)
-                return result
+            def blend_mono(in1, in2):
+                pix1 = in1 * alpha
+                pix2 = in2 * (255-alpha)
+                top = self.r.get_net_type().length + 8 - 1
+                return (pix1 + pix2 + 127)[top:8]
+            result = Wire(Pixel)
+            result.r <<= blend_mono(self.r, other.r)
+            result.g <<= blend_mono(self.g, other.g)
+            result.b <<= blend_mono(self.b, other.b)
+            return result
 
     class AlphaBender(Module):
         in1 = Input(Pixel)

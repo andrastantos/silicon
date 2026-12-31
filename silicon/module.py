@@ -1739,7 +1739,7 @@ class Module(object):
                includes the marks that they inherit from the modules around them (see 'mark_default').
             """
             def junction_key(name: str, junction: 'Junction') -> Tuple:
-                kind = junction.get_underlying_junction().get_junction_type() # Not its class: if the type has 'Behaviors', every junction has its own
+                kind = junction.get_underlying_junction().get_junction_type() # Not its class: the result of a cast has its own (see 'suppress_init')
                 if not junction.is_specialized():
                     return (name, kind)
                 # Types are compared by identity: '==' could mean something else for them.

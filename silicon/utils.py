@@ -1,7 +1,7 @@
 from typing import Container, Union, Sequence, Any, Optional, Iterable, Dict, List, Callable, IO, Sequence, Tuple, Generator, Set, Iterator
 from .exceptions import SyntaxErrorException, AdaptTypeError
 from threading import RLock
-from inspect import Parameter, Signature, signature
+from inspect import Parameter, Signature, signature, isclass
 from types import FunctionType, MethodType
 from weakref import WeakKeyDictionary
 from enum import EnumMeta
@@ -105,6 +105,12 @@ def check_net_type(thing: Any) -> None:
     Raises an exception if 'thing' is not a net type
     """
     if is_net_type(thing):
+        # TODO: this is only here for the transition from "Behaviors" to normal methods: these would be ignored silently otherwise. Remove it soon.
+        if isclass(getattr(thing, "Behaviors", None)) or hasattr(thing, "get_behaviors"):
+            raise SyntaxErrorException(
+                f"{thing.__name__} has a 'Behaviors' class or a 'get_behaviors' method. These aren't supported anymore: "
+                "move the methods and attributes into the type itself"
+            )
         return
     if isinstance(thing, EnumMeta):
         raise SyntaxErrorException(f"{thing.__name__} is an enum, not a net type. Use EnumNet({thing.__name__}) instead")

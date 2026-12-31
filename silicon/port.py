@@ -729,15 +729,7 @@ class Junction(JunctionBase):
         assert not self.is_specialized()
         if net_type is not None:
             self._net_type = net_type
-            # We replace the empty intermediary class with the behaviors from net_type:
-            behavior_obj = net_type.get_behaviors()
-            if behavior_obj is not None:
-                extra_bases = (type(behavior_obj), )
-                extra_dict = behavior_obj.__dict__
-            else:
-                extra_bases = None
-                extra_dict = None
-            self.__class__ = create_junction_type(self.get_junction_type(), net_type, extra_bases, extra_dict)
+            self.__class__ = create_junction_type(self.get_junction_type(), net_type)
             net_type.setup_junction(self)
             self.connect_composite_members()
             # If we got a type, our sinks might be able to connect their members too...
@@ -1668,13 +1660,11 @@ def _not_equal(self, other: Any) -> Any:
         return is_equal
     return ~is_equal if is_junction_base(is_equal) and Context.current() == Context.elaboration else int(not is_equal)
 
-def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTypeMeta] = None, extra_bases: Optional[Sequence[type]] = None, extra_dict: Optional[Dict] = None) -> 'type':
-    # We never cache types with extra dictionaries.
-    if extra_dict is None:
-        try:
-            return _JunctionInstances[(junction_type, net_type)]
-        except KeyError:
-            pass
+def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTypeMeta] = None) -> 'type':
+    try:
+        return _JunctionInstances[(junction_type, net_type)]
+    except KeyError:
+        pass
     if net_type is not None:
         check_net_type(net_type)
     if net_type is None:
@@ -1683,21 +1673,18 @@ def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTy
     else:
         bases = (junction_type, net_type)
         type_name = f"{net_type.__name__}.{junction_type.__name__}"
-    if extra_bases is not None:
-        bases += extra_bases
 
     # Junctions come first in the inheritance order, but the operators that a net type defines are more specific than theirs.
     # NOTE: 'getattr' would find the operators of the metaclass as well, such as the '|' in 'int | str'.
     type_operators = {}
-    for base in bases[1:]:
-        for cls in inspect.getmro(base):
-            if cls is not object:
-                for name in _REPLACEABLE_OPERATORS:
-                    if name in vars(cls):
-                        type_operators.setdefault(name, vars(cls)[name])
+    for cls in inspect.getmro(net_type) if net_type is not None else ():
+        if cls is not object:
+            for name in _REPLACEABLE_OPERATORS:
+                if name in vars(cls):
+                    type_operators.setdefault(name, vars(cls)[name])
     if "__eq__" in type_operators:
         type_operators.setdefault("__ne__", _not_equal)
-    type_dict = {} if extra_dict is None else dict(extra_dict)
+    type_dict = {}
     if len(type_operators) > 0:
         type_dict.update(type_operators)
         type_dict["_type_operators"] = frozenset(type_operators)
@@ -1705,8 +1692,7 @@ def create_junction_type(junction_type: 'JunctionBase', net_type: Optional[NetTy
         type_dict["__hash__"] = junction_type.__hash__
     typed_junction_type = type(type_name, bases, type_dict)
 
-    if extra_dict is None:
-        _JunctionInstances[(junction_type, net_type)] = typed_junction_type
+    _JunctionInstances[(junction_type, net_type)] = typed_junction_type
     return typed_junction_type
 
 def create_junction(junction_type: 'JunctionBase', net_type: Optional[NetTypeMeta] = None, *args, **kwargs) -> 'Junction':

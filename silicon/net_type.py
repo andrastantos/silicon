@@ -88,11 +88,6 @@ def suppress_init(obj: object) -> object:
     return obj
 
 class NetType(object, metaclass=NetTypeMeta):
-    class Behaviors(object):
-        """
-        An empty Behaviors class to make sure the inheritance chain for behaviors has always somewhere to terminate
-        """
-
     def __init_subclass__(cls, /, **kwargs):
         for name, value in kwargs.items():
             setattr(cls, name, value)
@@ -343,22 +338,7 @@ class NetType(object, metaclass=NetTypeMeta):
         Called during junction type assignment to give the type a chance to set whatever needs to be set on a junction.
         This includes things, such as creating member junctions for composites.
 
-        NOTE: by the time setup_junction is called, behaviors (if any) have already been inserted into the class inheritance.
+        This is also the place to create attributes that belong to a single junction. Remember to call the one in 'super()'.
         """
         pass
 
-    @classmethod
-    def get_behaviors(cls) -> Optional[object]:
-        """
-        Returns an instance containing behavior methods and injected attributes
-
-        Default implementation attempts to instantiate a 'Behaviors' class with no arguments to __init__
-        that is defined in net-type.
-        """
-        try:
-            behaviors_class = getattr(cls, "Behaviors") # This should always succeed
-        except:
-            raise SyntaxErrorException("The Behaviors class should always be defined in NetTypes, unless something is really screwed up in the inheritance relationships")
-        if behaviors_class is NetType.Behaviors:
-            return None
-        return behaviors_class()

@@ -32,26 +32,25 @@ class ReadyValid(Interface):
     ready = Reverse(logic)
     valid = logic
 
-    class Behaviors(Interface.Behaviors):
-        def get_data_members(self) -> Junction:
-            output_type = self.get_data_member_type()
-            ret_val = Wire(output_type)
-            for name, (junction, _) in self.get_member_junctions().items():
-                if name not in ("ready", "valid"):
-                    output_wire = getattr(ret_val, name)
-                    output_wire <<= junction
-            return ret_val
+    def get_data_members(self) -> Junction:
+        output_type = self.get_data_member_type()
+        ret_val = Wire(output_type)
+        for name, (junction, _) in self.get_member_junctions().items():
+            if name not in ("ready", "valid"):
+                output_wire = getattr(ret_val, name)
+                output_wire <<= junction
+        return ret_val
 
-        def set_data_members(self, data_members: Junction):
-            # This doesn't usually work: the caching of get_data_member_type() is per instance, so the comparison almost always fails.
-            # TODO: how to make the test easier? The code below will blow up if names are not right, but still
-            #if data_members.get_net_type() is not self.get_net_type().get_data_member_type():
-            #    raise SyntaxErrorException(f"set_data_members of ReadyValid must be called with a struct of type {self.get_net_type().get_data_member_type()}")
-            if not data_members.is_specialized():
-                raise SyntaxErrorException("FIXME: This is a limitation of Silicon, but you can't set data-members from a junction which is not specialized")
-            for name, (junction, _) in data_members.get_member_junctions().items():
-                my_wire = getattr(self, name)
-                my_wire <<= junction
+    def set_data_members(self, data_members: Junction):
+        # This doesn't usually work: the caching of get_data_member_type() is per instance, so the comparison almost always fails.
+        # TODO: how to make the test easier? The code below will blow up if names are not right, but still
+        #if data_members.get_net_type() is not self.get_net_type().get_data_member_type():
+        #    raise SyntaxErrorException(f"set_data_members of ReadyValid must be called with a struct of type {self.get_net_type().get_data_member_type()}")
+        if not data_members.is_specialized():
+            raise SyntaxErrorException("FIXME: This is a limitation of Silicon, but you can't set data-members from a junction which is not specialized")
+        for name, (junction, _) in data_members.get_member_junctions().items():
+            my_wire = getattr(self, name)
+            my_wire <<= junction
 
     def __init_subclass__(cls):
         # Every port has its own class, which is derived from the interface as well. These have the members of the interface.

@@ -8,41 +8,52 @@ from typing import *
 
 from silicon import *
 from test_utils import *
+import pytest
 
 iadd_call_cnt = 0
 
 class BehaviorBase(object):
-    def __init__(self):
-        self.base_attribute = "basic"
+    base_attribute = "basic"
     def say_hello(self):
         print("oh, hello!")
 
-class BehavingType(NetType):
-    class Behaviors(BehaviorBase):
-        class_member = 42
-        def __init__(self, prop_value):
-            super().__init__()
-            self.prop_value = prop_value
-            self.regular_value = "normal"
-        def behavior_method(self, x):
-            return x+1
-        @property
-        def prop(self):
-            return self.prop_value
-        @prop.setter
-        def prop(self, x):
-            self.prop_value = x
-
-        def __iadd__(self, other):
-            globals()['iadd_call_cnt'] += 1
-            print(f"__iadd___ called with __class__: {__class__}")
-            super().say_hello()
-            return self
-
+class BehavingType(NetType, BehaviorBase):
+    class_member = 42
+    regular_value = "normal"
+    prop_value = "hello"
     @classmethod
-    def get_behaviors(cls):
-        return cls.Behaviors("hello")
+    def setup_junction(cls, junction):
+        super().setup_junction(junction)
+        # Class attributes are shared, but this one belongs to a single port
+        junction.own_list = []
+    def behavior_method(self, x):
+        return x+1
+    @property
+    def prop(self):
+        return self.prop_value
+    @prop.setter
+    def prop(self, x):
+        self.prop_value = x
+    def __iadd__(self, other):
+        globals()['iadd_call_cnt'] += 1
+        super().say_hello()
+        return self
 
+
+class _OldBehaviors:
+    def hello(self):
+        return 1
+
+@pytest.mark.parametrize("base", (Struct, Interface, NetType))
+@pytest.mark.parametrize("members", ({"Behaviors": _OldBehaviors}, {"get_behaviors": classmethod(lambda cls: None)}), ids=("class", "method"))
+def test_old_behaviors(base, members):
+    """Types used to have a 'Behaviors' class for their methods. It must not be ignored silently"""
+    old_type = type("OldType", (base, ), dict(members))
+    derived_type = type("DerivedType", (old_type, ), {})
+    for net_type in (old_type, derived_type):
+        for create in (Input, Output, Wire, lambda net_type: Wire().set_net_type(net_type)):
+            with pytest.raises(SyntaxErrorException, match=r"aren't\s+supported\s+anymore"):
+                create(net_type)
 
 def test_main():
     j1 = Junction()
@@ -77,6 +88,10 @@ def test_main():
     assert w1.prop == "goodbye"
     assert w2.prop == "hello"
     assert w2.base_attribute == "basic"
+    w1.own_list.append(1)
+    assert w1.own_list == [1] and w2.own_list == []
+    assert w1.behavior_method(1) == 2 and w1.set_net_type(BehavingType) is None
+    assert type(w1) is type(w2)
 if __name__ == "__main__":
     test_main()
 
