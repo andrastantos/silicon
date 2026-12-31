@@ -289,9 +289,9 @@ class NetType(object, metaclass=NetTypeMeta):
     def get_iterator(cls, parent_junction: 'Junction') -> Any:
         """
         Returns an iterator for the type (such as one that iterates through all the bits of a number)
-        Must be overwritten for all sub-classes
+        Needs to be overwritten in the types that support it. Default is to simply raise a syntax error
         """
-        raise NotImplementedError
+        raise SyntaxErrorException(f"Can't iterate through a net of type {cls.get_type_name()}")
 
     @classmethod
     def result_type(cls, net_types: Sequence[Optional['NetType']], operation: str) -> 'NetType':

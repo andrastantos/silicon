@@ -511,6 +511,39 @@ def test_invalid_array_element_assign(body, message):
             top()
     assert message in " ".join(str(error.value).split())
 
+def test_array_iterate():
+    """Going through the elements works as it does for the bits of a number: on both sides of an assignment, and in simulation"""
+    class top(Module):
+        numbers = Input(MyArray)
+        pixels = Input(Array(_ArrPixel, 3))
+        sel = Input(Unsigned(2))
+        selected = Output(Unsigned(8))
+        reversed_out = Output(MyArray)
+        any_valid = Output(logic)
+        size = Output(Unsigned(4))
+
+        def body(self):
+            self.selected <<= Select(self.sel, *self.numbers)
+            for target, source in zip(self.reversed_out, reversed(tuple(self.numbers))):
+                target <<= source
+            self.any_valid <<= or_gate(*(pixel.valid for pixel in self.pixels))
+            self.size <<= len(self.numbers) + len(self.pixels)
+
+        def simulate(self):
+            for idx, element in enumerate(self.numbers):
+                element <<= 10 + idx
+            for valid_idx in range(4):
+                for idx, pixel in enumerate(self.pixels):
+                    pixel.valid <<= idx == valid_idx
+                self.sel <<= valid_idx
+                yield 10
+                assert self.selected.sim_value == 10 + valid_idx
+                assert self.any_valid.sim_value == (valid_idx < 3)
+                assert [element.sim_value for element in self.reversed_out] == [13, 12, 11, 10]
+                assert self.size.sim_value == 7
+
+    test.simulation(top, inspect.currentframe().f_code.co_name)
+
 
 if __name__ == "__main__":
     test_array_assign()

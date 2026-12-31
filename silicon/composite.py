@@ -643,6 +643,17 @@ class _ArrayType(_PackedComposite):
             """
             return True
 
+    @classmethod
+    def get_iterator(cls, parent_junction: Junction) -> Any:
+        """
+        Returns an iterator that goes through the elements, starting with the first one
+        """
+        return (parent_junction[idx] for idx in range(cls.size))
+
+    @classmethod
+    def get_length(cls) -> int:
+        return cls.size
+
     def get_rhs_slicer(self, key: Any, key_kind: KeyKind) -> 'Module':
         if key_kind != KeyKind.Index:
             raise SyntaxErrorException("Arrays only support array-style member access.")

@@ -212,6 +212,17 @@ def test_generic_struct():
 
     test.rtl_generation(AlphaBender, inspect.currentframe().f_code.co_name)
 
+def test_struct_iterate():
+    class top(Module):
+        in_a = Input(Pixel)
+        out_port = Output(logic)
+        def body(self):
+            self.out_port <<= or_gate(*self.in_a)
+    with pytest.raises(SyntaxErrorException) as error:
+        with Netlist().elaborate():
+            top()
+    assert "Can't iterate through a net of type Pixel" in " ".join(str(error.value).split())
+
 def test_struct_with_method():
     pixel_width = 12
 
