@@ -12,6 +12,7 @@ The chapters build on each other, so if you're new here, start at the top:
 6. [Selects, enums and state machines](selects.md): how to make decisions, and how to give names to values
 7. [Structs, Arrays and interfaces](composites.md): how to keep values together that belong together
 8. [Generic modules](generics.md): parameters, optional ports, and types with parameters
+9. [Memories](memories.md): RAMs and ROMs, their timing and their content
 
 You can read this one at any time:
 

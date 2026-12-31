@@ -232,9 +232,9 @@ class Reverse4(si.Module):
 
 Think of it as a `Struct` with members called `element_0`, `element_1` and so on, that you can get to by their index. Everything we've said about `Struct`s is true for `Array`s: you can put them in registers, select between them, compare them, and the elements can be `Struct`s or other `Array`s.
 
-> Side-bar: `Array` is a type with parameters, just like `Unsigned`. You can create your own types like that, for example a `Pixel` with any number of bits per color. We'll get to that in the chapter about generic modules.
+> Side-bar: `Array` is a type with parameters, just like `Unsigned`. You can create your own types like that, for example a `Pixel` with any number of bits per color. See the chapter about [generic modules](generics.md).
 
-> Side-bar: An `Array` is not a memory. Each element is a separate net, and a register for an `Array` has flip-flops for all of its bits. That's fine for a few elements, but not for a few thousand. Memories have their own chapter.
+> Side-bar: An `Array` is not a memory. Each element is a separate net, and a register for an `Array` has flip-flops for all of its bits. That's fine for a few elements, but not for a few thousand. [Memories](memories.md) have their own chapter.
 
 The index has to be something that Python knows while it executes `body`. It can't be a net, for the same reason that `if` doesn't work with nets. To choose an element with a net, you need a selector. Luckily, you can go through the elements of an `Array` as if it was a list, so the `*` trick does the job once more:
 
