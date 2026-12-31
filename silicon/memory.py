@@ -118,6 +118,7 @@ from .number import Unsigned, is_number
 from .primitives import Reg, Select
 from .sil_enum import is_enum
 from io import BytesIO
+import operator
 from itertools import chain
 import re
 
@@ -189,7 +190,29 @@ def _load_hex_file(file_name: str, content_depth: int) -> Dict[int, Optional[int
                 break
     return content
 
+def _get_content_word(value: Optional[int], addr: int, width: int) -> Optional[int]:
+    """
+    Returns the bits of a value in the content of a memory. Negative values are in two's complement, None is unknown.
+    """
+    if value is None:
+        return None
+    value = operator.index(value)
+    if not -(1 << width) // 2 <= value < (1 << width):
+        raise SyntaxErrorException(f"The initial value {value} for address {addr} doesn't fit into the {width} bits of the memory")
+    return value & ((1 << width) - 1)
+
 def init_mem(init_content, content_width, content_depth):
+    """
+    Returns the initial content of a memory as a dictionary of addresses and values. Addresses without a value are unknown.
+
+    'init_content' can be one of these:
+    - A string: the name of a file for $readmemh
+    - bytes (or a bytearray): the bits of all the words without any gaps, starting with the lowest ones
+    - A list (or anything else to loop over) with a value for each word
+    - A function, which gets the width and the number of the words and returns something to loop over. Usually, it's a generator.
+
+    Anything that doesn't fit into the memory is ignored.
+    """
     leftover_bit_cnt = 0
     leftover_bits = 0
     def mask(bits) -> int: return (1 << bits) - 1
@@ -223,17 +246,13 @@ def init_mem(init_content, content_width, content_depth):
 
     content = {}
     if init_content is not None:
-        if callable(init_content):
-            generator = init_content(content_width, content_depth)
-            try:
-                for idx in range(content_depth):
-                    data = next(generator)
-                    content[idx] = data
-            except StopIteration:
-                pass # memory content is only partially specified
-            generator.close()
-        elif isinstance(init_content, str):
+        if isinstance(init_content, str):
             content = _load_hex_file(init_content, content_depth)
+        elif not isinstance(init_content, (bytes, bytearray)):
+            values = init_content(content_width, content_depth) if callable(init_content) else init_content
+            # The values can be infinite, so the range has to be the first one
+            for addr, value in zip(range(content_depth), values):
+                content[addr] = _get_content_word(value, addr, content_width)
         else:
             f = BytesIO(init_content)
             with f:
@@ -498,7 +517,7 @@ class MemoryPortConfig:
 @dataclass
 class MemoryConfig:
     port_configs: Sequence[MemoryPortConfig]
-    init_content: Optional[Union[str, Callable]] = None
+    init_content: Optional[Union[str, bytes, Sequence[int], Callable]] = None # See 'init_mem'
 
 # TODO:
 # - Add read-enable port
@@ -725,6 +744,8 @@ class _Memory(GenericModule):
                     content = init_mem(self.config.init_content, self.mem_data_bits, self.mem_addr_range)
                     factor2d = self.mem_max_data_bits // self.mem_data_bits
                     for addr, data in content.items():
+                        if data is None:
+                            continue
                         if factor2d != 1:
                             outer_addr = addr // factor2d
                             inner_addr = addr % factor2d

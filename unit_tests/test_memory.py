@@ -1171,6 +1171,34 @@ def test_init_mem_from_bytes(width: int):
         expected[word_cnt] = bits >> (word_cnt * width)
     assert init_mem(data, width, word_cnt + 10) == expected
 
+def _endless_content(width, depth):
+    assert (width, depth) == (8, 4)
+    value = -2
+    while True:
+        yield value
+        value += 1
+
+@pytest.mark.parametrize("content, expected", (
+    ([1, 2, 3], {0: 1, 1: 2, 2: 3}),
+    ((1, 2, 3, 4, 5), {0: 1, 1: 2, 2: 3, 3: 4}),
+    (range(10, 13), {0: 10, 1: 11, 2: 12}),
+    ([-1, -128, 255, 0], {0: 0xff, 1: 0x80, 2: 0xff, 3: 0}),
+    ([1, None, True], {0: 1, 1: None, 2: 1}),
+    ([], {}),
+    (_endless_content, {0: 0xfe, 1: 0xff, 2: 0, 3: 1}),
+    (lambda width, depth: [width, depth], {0: 8, 1: 4}),
+    (lambda width, depth: (addr * addr for addr in range(depth)), {0: 0, 1: 1, 2: 4, 3: 9}),
+), ids=("list", "too_long", "range", "negative", "unknown", "empty", "generator", "function", "generator_expression"))
+def test_init_mem_from_values(content, expected):
+    """The content can be anything that has one value for each word, or a function that returns that"""
+    assert init_mem(content, 8, 4) == expected
+
+@pytest.mark.parametrize("value", (256, -129))
+def test_init_mem_value_too_large(value: int):
+    with pytest.raises(SyntaxErrorException) as error:
+        init_mem([0, value], 8, 4)
+    assert f"The initial value {value} for address 1 doesn't fit into the 8 bits of the memory" in " ".join(str(error.value).split())
+
 @pytest.mark.parametrize("separator", (" ", "\n", " \n\n"), ids=("one_line", "lines", "empty_lines"))
 @pytest.mark.parametrize("word_cnt", (0, 3, 4, 5, 10))
 def test_init_mem_from_text(tmp_path, word_cnt: int, separator: str):

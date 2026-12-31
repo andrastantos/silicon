@@ -685,6 +685,20 @@ def _(s):
     read_mixed_width_memory(s, os.path.relpath(Path(__file__).with_name("memory_content.hex")))
 @case("memory_mixed_width_binary", {"a": U(3), "b": U(5)}, ("o", "p"))
 def _(s): read_mixed_width_memory(s, bytes(range(1, 256, 17))[:16])
+@case("memory_mixed_width_list", {"a": U(3), "b": U(5)}, ("o", "p"))
+def _(s): read_mixed_width_memory(s, [value % 16 for value in range(5, 5 + 7 * 32, 7)])
+@case("memory_signed_list", {"a": U(3)}, ("o", ))
+def _(s):
+    s.rom = Memory(MemoryConfig([MemoryPortConfig(data_type=S(5), registered_input=False)], init_content=[0, -1, 15, -16, 7, -7, 1, -3]))
+    s.rom.clk <<= 0
+    s.rom.addr <<= s.a
+    s.o <<= s.rom.data_out
+@case("memory_partly_unknown_list", {"a": U(3)}, ("o", ))
+def _(s):
+    s.rom = Memory(MemoryConfig([MemoryPortConfig(data_type=U(5), registered_input=False)], init_content=[1, None, 2, None, 3]))
+    s.rom.clk <<= 0
+    s.rom.addr <<= s.a
+    s.o <<= s.rom.data_out
 
 # Carries kept by padding the expression
 @case("sum_eq_same_width", {"a": U(4), "b": U(4), "c": U(4)})
