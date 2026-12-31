@@ -247,6 +247,38 @@ def test_shared_module_body(difference: str, shared: bool):
     assert (first_name == second_name) == shared
     netlist.lint()
 
+@pytest.mark.parametrize("name", ("fn", "cls", "do_trace", "is_body", "true_module", "supersetattr", "args", "kwargs", "name", "stages"))
+def test_parameter_names(name):
+    """The parameters of 'construct' can have any name, even the ones that Silicon uses internally"""
+    # The name of a parameter can't be variable in Python, so these have to be created from their source code
+    namespace = dict(globals())
+    exec(f"""
+class Add(GenericModule):
+    in_a = Input()
+    out_a = Output()
+    def construct(self, {name}):
+        self.amount = {name}
+    def body(self):
+        self.out_a <<= self.in_a + self.amount
+
+class top(Module):
+    in_a = Input(Unsigned(8))
+    out_a = Output()
+    def body(self):
+        self.out_a <<= Add({name}=3)(self.in_a)
+
+class Bits(NetTypeFactory, net_type=Struct):
+    @classmethod
+    def construct(factory, net_type, {name}):
+        if net_type is not None:
+            net_type.add_member("data", Unsigned({name}))
+        return "Bits", {name}
+""", namespace)
+    with Netlist().elaborate():
+        top_inst = namespace["top"]()
+    assert top_inst.out_a.get_net_type().max_val == 255 + 3
+    assert namespace["Bits"](**{name: 3}) is namespace["Bits"](3)
+
 def test_shared_module_body_order():
     """
     The variants of a module are numbered in the order of their first instance, and later instances find the right one

@@ -158,7 +158,7 @@ class Module(object):
         def __init__(self, context: 'Module'):
             self.context = context
 
-    def __new__(cls, *args, **kwargs):
+    def __new__(cls, /, *args, **kwargs):
         NetTypeMeta.assert_on_eq = True
         with cls._in_new_lock:
             if not cls._in_new:
@@ -176,7 +176,7 @@ class Module(object):
             else:
                 return super().__new__(cls)
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, /, *args, **kwargs):
         if Context.current() != Context.elaboration:
             raise SyntaxErrorException(f"Can't instantiate module outside of elaboration context")
         self.custom_parameters = OrderedDict()
@@ -728,7 +728,7 @@ class Module(object):
             raise SyntaxErrorException(f"Can't create port '{name}' on module '{self}'.")
 
     class Impl(object):
-        def __init__(self, true_module: 'Module', supersetattr: Callable, *args, **kwargs):
+        def __init__(self, true_module: 'Module', supersetattr: Callable, /, *args, **kwargs):
             """
             For non-generic modules, init is always called with no arguments. The arguments here are only filled-in
             for generic modules. However, since this is not a problem to specifty args and kwargs here and since
@@ -814,7 +814,7 @@ class Module(object):
         def __repr__(self) -> str:
             return f"IMPL for {self.get_diagnostic_name(add_location = True)}"
 
-        def _init_phase2(self, *args, **kwargs):
+        def _init_phase2(self, /, *args, **kwargs):
             with ScopedAttr(self, "setattr__impl", self._setattr__construction):
                 from copy import deepcopy
 
@@ -1208,7 +1208,7 @@ class Module(object):
                         return convert_to_junction(parent_wires[name])
             return None
 
-        def trace_call(self, fn: Callable, *args, **kwargs) -> Any:
+        def trace_call(self, fn: Callable, /, *args, **kwargs) -> Any:
             """
             Calls 'fn' and collects the wires and modules in the local variables of all functions called. Can only be used from within 'call_and_trace'.
             """
@@ -1216,7 +1216,7 @@ class Module(object):
             self.traced_local_variables += local_variables
             return ret_val
 
-        def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, *args, **kwargs):
+        def call_and_trace(self, do_trace: bool, is_body: bool, fn: Callable, /, *args, **kwargs):
             scope_table = self.netlist.symbol_table[self._true_module]
             old_attrs = dict(vars(self._true_module))
             self.traced_local_variables = [] # This will get populated by 'trace_call' with a dict of the wires and modules in the local variables of each function called
@@ -2180,7 +2180,7 @@ class Module(object):
 
 
 class GenericModule(Module):
-    def __new__(cls, *args, **kwargs):
+    def __new__(cls, /, *args, **kwargs):
         # A generic class will always pass all its arguments to __init__.
         return super().__new__(cls)
 

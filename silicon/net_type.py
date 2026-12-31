@@ -35,7 +35,7 @@ class NetTypeFactory(object):
         if net_type is not None:
             cls.net_type = net_type
         cls.instances = {}
-    def __new__(cls, *args, **kwargs):
+    def __new__(cls, /, *args, **kwargs):
         name, key = cls.construct(None, *args, **kwargs)
         try:
             return cls.instances[key]

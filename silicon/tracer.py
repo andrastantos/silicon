@@ -177,7 +177,7 @@ class Tracer(object):
             Tracer.tool_id = None
 
     @staticmethod
-    def call(fn: Callable, *args, **kwargs) -> Tuple[Any, List[Dict[str, Any]]]:
+    def call(fn: Callable, /, *args, **kwargs) -> Tuple[Any, List[Dict[str, Any]]]:
         """
         Calls 'fn'. Returns its return value and the wires and modules in the final local variables of all the function calls that count.
         Callers come before the functions they call.
