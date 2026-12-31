@@ -167,3 +167,90 @@ always_ff @(posedge clk) q <= rst ? 4'h0 : d;
 The reset is synchronous, and the register is set to 0, unless there's something else connected to its `reset_value_port`. Without the `rst` port, the same `Reg` has no reset.
 
 Adding a reset to a module therefore gives one to every `Reg` in it. If you don't want that for a register, for example in a wide datapath, connect its reset to a constant: `si.Reg(self.d, reset_port=0)`.
+
+# The type of a net isn't always known in body
+
+Sooner or later, you'll run into this. You put a `Struct` into a register, and want to use one of its members:
+
+<!-- error: 'None.OutputPort' object has no attribute 'r' -->
+```python
+class RedOnly(si.Module):
+    clk = si.ClkPort()
+    pixel = si.Input(Pixel)
+    red = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.red <<= si.Reg(self.pixel).r
+```
+
+This doesn't work, Silicon complains. But it's obvious that a register for a `Pixel` contains a `Pixel`! To you, yes. Silicon however only finds the types of the nets *after* `body` is done, when it knows how everything is connected. While `body` is running, the result of a `Reg` is a net without a type. It could turn out to be a number, and those have no `r`. That's what `None` means in the error message.
+
+These have a type in `body`, so you can use their members right away:
+
+- the inputs of your module, and all the ports, wires and outputs of other modules that were declared with a type
+- the members of these, and the elements of an `Array`
+- the result of a cast
+
+And these don't:
+
+- the result of a `Reg`, a `Select` or any other gate or operator
+- the output of a module that was declared without a type, such as the one that `read` of a memory returns
+- your own typeless outputs and wires
+
+It's not only about members. Without a type, there are no methods and none of the operators that you've defined for a `Struct`. You can't loop over the net or ask for its length, and `get_net_type()` returns `None`. What always works are connections, slices, and the operators for numbers. Silicon simply works out the details later.
+
+There are several ways around it. You can often do things in a different order. This works, because `self.pixel` does have a type, and it even saves some flip-flops:
+
+```python
+class RedOnly(si.Module):
+    clk = si.ClkPort()
+    pixel = si.Input(Pixel)
+    red = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.red <<= si.Reg(self.pixel.r)
+```
+
+If you need the whole thing, use a `Wire` with a type. This is the safest solution: if it turns out that you were wrong about the type, you get an error.
+
+```python
+class Brightness(si.Module):
+    clk = si.ClkPort()
+    pixel = si.Input(Pixel)
+    brightness = si.Output()
+
+    def body(self):
+        stored = si.Wire(Pixel)
+        stored <<= si.Reg(self.pixel)
+        self.brightness <<= stored.r + stored.g + stored.b
+```
+
+A cast is shorter, but it trusts you: if the net is a number, it's converted to a `Pixel` without a word.
+
+```python
+class GreenOnly(si.Module):
+    clk = si.ClkPort()
+    pixel = si.Input(Pixel)
+    green = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.green <<= Pixel(si.Reg(self.pixel)).g
+```
+
+If you don't know the type yourself, because your module has typeless inputs, you can ask one of them: `si.Wire(self.pixel.get_net_type())`.
+
+And finally, you can move the logic into a module. The types of all its inputs are known when its `body` is called, no matter what they are connected to. With [`@si.module`](generics.md), it doesn't take more than a line:
+
+```python
+@si.module(1)
+def brightness_of(pixel):
+    return pixel.r + pixel.g + pixel.b
+
+class StoredBrightness(si.Module):
+    clk = si.ClkPort()
+    pixel = si.Input(Pixel)
+    brightness = si.Output()
+
+    def body(self):
+        self.brightness <<= brightness_of(si.Reg(self.pixel))
+```

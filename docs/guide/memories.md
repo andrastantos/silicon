@@ -203,6 +203,8 @@ There's no configuration at all here. You read what you've written, so Silicon k
 
 `write` and `read` connect one port each, so you can only call each of them once. If the two sides have different clocks, tell them: `self.ram.read(self.read_addr, clk=self.display_clk)`. There's a `clk_en` as well.
 
+> Side-bar: If the words are `Struct`s, you can't write `self.ram.read(self.read_addr).r`. The type of the result isn't known at that point. See the [gotchas](gotchas.md) for the reason and for what you can do about it.
+
 ## Two ports that do everything
 
 If both ports need to write, or both need to read, it's back to `Memory`. All you have to do is to add another `MemoryPortConfig` to the list:
