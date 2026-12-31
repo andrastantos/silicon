@@ -14,6 +14,7 @@ The chapters build on each other, so if you're new here, start at the top:
 8. [Generic modules](generics.md): parameters, optional ports, and types with parameters
 9. [Memories](memories.md): RAMs and ROMs, their timing and their content
 10. [Streams](streams.md): ready/valid handshakes, FIFOs, arbiters, and the way from one clock to another
+11. [Simulation and test-benches](simulation.md): time, clocks, reference models, and what to do if something goes wrong
 
 You can read this one at any time:
 

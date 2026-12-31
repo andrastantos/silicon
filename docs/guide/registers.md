@@ -231,7 +231,7 @@ class Bypass(si.Module):
 
 # Registers in simulation
 
-To see a register at work, a test-bench has to provide a clock. We'll talk about better ways to do this later, but a simple loop is enough for a start. Let's try the `Counter` from above:
+To see a register at work, a test-bench has to provide a clock. There are [better ways](simulation.md) to do this, but a simple loop is enough for a start. Let's try the `Counter` from above:
 
 ```python
 class Counter_tb(Counter):

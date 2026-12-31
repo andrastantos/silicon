@@ -8,7 +8,8 @@ Every code block needs a language, which decides what's checked:
   module that's defined in them has to elaborate, unless it has inputs without a type or needs parameters.
 - verilog: Code that Silicon generates. It has to be a part of the generated code of the last module that was defined above it. White
   space doesn't matter.
-- text: Something that was printed by the Python code above it.
+- text: Something that was printed by the Python code above it. That includes the message of the exception, if the code has to fail. The names
+  and line numbers of files in these messages can be anything.
 - systemverilog: Code that Silicon has nothing to do with. It's not checked.
 
 A comment in the line above a Python block, which isn't visible in the formatted document, changes what happens:
@@ -26,6 +27,7 @@ import inspect
 import io
 import re
 import runpy
+import traceback
 from typing import NamedTuple, Optional, Sequence
 
 import pytest
@@ -79,6 +81,12 @@ def is_part_of(part: str, whole: str) -> bool:
     assert len(part_lines) > 0
     return any(whole_lines[idx:idx + len(part_lines)] == part_lines for idx in range(len(whole_lines)))
 
+def hide_locations(text: str) -> str:
+    """
+    Replaces 'file.py:12' with something that's the same for every file and line
+    """
+    return re.sub(r"\S+\.(py|md):\d+", "<location>", text)
+
 def check_document(text: str, name: str) -> int:
     """
     Checks all the code blocks of a document. Returns the number of blocks that were checked.
@@ -115,6 +123,8 @@ def check_document(text: str, name: str) -> int:
                 if expected_error is None:
                     raise
                 error = " ".join(str(exception).split())
+                # What the user would see, without the traceback
+                output += stream.getvalue() + "".join(traceback.format_exception_only(exception))
             if expected_error is not None:
                 assert error is not None, f"{location}: this should be an error"
                 assert expected_error in error, f"{location}: this has a different error: {error}"
@@ -122,7 +132,7 @@ def check_document(text: str, name: str) -> int:
             assert rtl is not None, f"{location}: there's no module above this code"
             assert is_part_of(block.code, rtl), f"{location}: this is not what's generated:\n{rtl}"
         elif block.language == "text":
-            assert is_part_of(block.code, output), f"{location}: this is not what's printed:\n{output}"
+            assert is_part_of(hide_locations(block.code), hide_locations(output)), f"{location}: this is not what's printed:\n{output}"
         elif block.language == "systemverilog":
             continue
         else:

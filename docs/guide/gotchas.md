@@ -70,6 +70,44 @@ assign y = sel ? b : a;
 
 The reason is that a `Select` can have more than two choices: `Select(sel, a, b, c, d)` works the same way with a 2-bit selector.
 
+# A value is either known or unknown as a whole
+
+In Verilog, every single bit can be X. A number can be `4'b10x1`, with three good bits and a bad one. Silicon doesn't do this. The value of a number is either known, or it's `None`, and then *all* of its bits are unknown. The same is true for enums.
+
+It usually makes no difference, but it does if you put bits together that have nothing to do with each other:
+
+```python
+class Status(si.Module):
+    error = si.Input(si.logic)
+    count = si.Input(si.Unsigned(4))
+    status = si.Output(si.Unsigned(5))
+    count_again = si.Output(si.Unsigned(4))
+
+    def body(self):
+        self.status <<= si.concat(self.error, self.count)
+        self.count_again <<= self.status[3:0]
+
+class StatusTest(Status):
+    def simulate(self):
+        self.count <<= 3 # But nobody sets 'error'
+        yield 10
+        print(f"status: {self.status}, count_again: {self.count_again}")
+
+si.Build.simulation(StatusTest, False)
+```
+
+```text
+status: None, count_again: None
+```
+
+In a Verilog simulator, `status` is `5'bx0011`, and `count_again` is 3. In Silicon, one unknown bit is enough to make the whole `status` unknown, and `count_again` can't recover from that.
+
+`Struct`s, `Array`s and interfaces are different, because their members are separate nets. If you assign `None` to a `Struct`, that makes every member unknown. After that, each of them is on its own: if one of them gets a value, the others stay unknown. If `status` was a `Struct` with `count` and `error` as its members, `count` would keep its value. But if you convert a `Struct` to a number, a single unknown member makes the entire result unknown.
+
+It also means that the `sim_value` of a `Struct` is never `None`, not even if all of its members are. Check the members instead.
+
+So if something is `None` and you don't understand why, look for a single bit that nobody has set.
+
 # An unknown selector gives an unknown result
 
 If the selector is unknown, the output of a `Select` is unknown in simulation, even if all the choices have the same value. The `?:` operator in Verilog compares the choices in this case, and gives every bit that's the same in both. With `a=2`, `b=2` and an unknown `sel`, the module above has an unknown `y` in Silicon's simulator, while the generated code gives 2 in a Verilog simulator.
