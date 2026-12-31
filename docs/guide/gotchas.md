@@ -254,3 +254,50 @@ class StoredBrightness(si.Module):
     def body(self):
         self.brightness <<= brightness_of(si.Reg(self.pixel))
 ```
+
+# Names can start with one underscore, but not with two
+
+It's common to mark active-low signals with an underscore at the beginning of their name. That works for everything in Silicon: ports, wires, instances and the members of a `Struct`. In Python, such a name usually means "private, keep your hands off", but that's only a convention. Python doesn't change the name, and it doesn't stop you from using it either, though your editor might complain.
+
+There's a single exception: `from my_modules import *` skips the names that start with an underscore. That's about the things in the file itself, such as a module called `_Decoder`, and not about the ports or members inside of them. Import those by their name: `from my_modules import _Decoder`.
+
+The underscore doesn't mean anything to Silicon either, so it won't invert anything for you. This matters most for the reset, which is active-high for a `Reg`. If yours is active-low, invert it first:
+
+```python
+class StoreActiveLow(si.Module):
+    clk = si.ClkPort()
+    _rst = si.Input(si.logic)
+    d = si.Input(si.Unsigned(4))
+    q = si.Output(si.Unsigned(4))
+
+    def body(self):
+        rst = si.Wire(si.logic)
+        rst <<= ~self._rst
+        self.q <<= si.Reg(self.d)
+```
+
+`Reg` finds the wire called `rst`, just as it would find a port with that name. It would not have found `_rst`: without the wire, the register has no reset at all.
+
+```verilog
+assign rst =  ~ _rst;
+always_ff @(posedge clk) q <= rst ? 4'h0 : d;
+```
+
+*Two* underscores are a different story. This is where Python has real support for private names, called *name mangling*. Inside a class, it quietly puts an underscore and the name of the class in front of every name that starts with two underscores (and doesn't end with two):
+
+```python
+class Mangled(si.Module):
+    __cs = si.Input(si.logic)
+    selected = si.Output(si.logic)
+
+    def body(self):
+        self.selected <<= ~self.__cs
+```
+
+The port is not what you've asked for:
+
+```verilog
+input logic _Mangled__cs,
+```
+
+What's worse, if another module has an instance of this one, called `self.sub`, it can't use `self.sub.__cs`: Python puts the name of the *other* class in there. The same happens in a class that inherits from this one. That's the whole point of the feature: nobody else is supposed to get to these names, not even by accident. It's not what you want for a port, so stick to a single underscore.

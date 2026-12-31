@@ -134,6 +134,8 @@ As you can see, the register also starts with this value at power-up. If that's 
 
 All of this is very convenient, but be aware that adding an `rst` to a module gives a reset to *every* register in it. In a wide datapath, that might cost more than you'd like. You can exclude a register with `reset_port=0`.
 
+If your reset is active-low, connect the inverted signal to a wire called `rst`. There's an example in the [gotchas](gotchas.md).
+
 # Holding a value
 
 In Verilog, a register keeps its value if you don't assign anything to it. In Silicon, a `Reg` always has something connected to its input, so it needs an enable to do the same. That's `clock_en`:
