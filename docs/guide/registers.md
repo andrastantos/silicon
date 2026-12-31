@@ -96,7 +96,7 @@ class Pixel(si.Module):
         self.q <<= si.Reg(self.d, clock_port=self.pixel_clk)
 ```
 
-So what does `ClkPort` do, if it's all about the name? It gives your own modules the same ability. When you create an instance of a module with a `clk = si.ClkPort()` in it, that clock finds its net in the parent by itself. That's why clocks and resets rarely show up in a design, even if there are many levels of modules:
+So what does `ClkPort` do, if it's all about the name? It gives your own modules the same ability. When you create an instance of a module with a `clk = si.ClkPort()` in it, that clock finds its net in the parent by itself. That's why clocks and resets rarely show up in a design, even if there are many levels of modules. This example uses two of the `Delay3` modules from above:
 
 ```python
 class Delay6(si.Module):
