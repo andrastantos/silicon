@@ -302,7 +302,7 @@ Verilog would silently drop the upper bits here. If that's what you want, you ha
 
 A cast doesn't care if the value fits. It keeps the lower bits and gives them the new type, so 200 becomes 8 in this case, and as a `Signed(8)`, it would be -56. That makes it a sharp tool: you're telling Silicon that you know what you're doing.
 
-You might also come across `explicit_adapt`. For numbers, it does the same as a simple binding with `<<=`, including the error, but for other types, there's a difference: it's how you turn a `Struct` into a number, for instance. We'll get back to that.
+You might also come across `explicit_adapt`. For numbers, it does the same as a simple binding with `<<=`, including the error, but for other types, there's a difference: it's how you turn a [`Struct`](composites.md) into a number, for instance.
 
 # Summary
 
