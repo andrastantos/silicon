@@ -340,10 +340,24 @@ class CopyStream(si.Module):
 
 The input moves on when both outputs have the item. If only one of them does, its `done` flag makes sure that it doesn't get the same item again.
 
-It's a different problem if there are several streams, and they all want to use the same output. Somebody has to decide who's next. That's the job of an *arbiter*:
+# Arbiters
+
+It's a different problem if there are several streams, and they all want to use the same output. Somebody has to decide who's next. That's the job of an *arbiter*. Silicon has three kinds of modules for this, and the names are quite similar, so let's sort them out first:
+
+| You have | Use | What it connects to |
+|---|---|---|
+| Several streams, and you want a single one | `RVMerge` | streams |
+| Several modules that send requests *and wait for the responses* | `FixedPriorityRVArbiter`, `RoundRobinRVArbiter`, `StickyFixedPriorityRVArbiter` | a stream of requests and a stream of responses for each |
+| Something else that needs a decision | `FixedPriorityArbiter`, `RoundRobinArbiter`, `StickyFixedPriorityArbiter` | single bits |
+
+The ones with `RV` in their name know about `ReadyValid` streams. The ones without it don't: they only make a decision, and it's up to you to do something with it. The first two kinds have one of those inside.
+
+## Merging streams
+
+`RVMerge` is the simplest one to use:
 
 ```python
-class MergeStreams(si.Module):
+class MergeSamples(si.Module):
     clk = si.ClkPort()
     rst = si.RstPort()
     urgent = si.Input(Samples)
@@ -351,29 +365,39 @@ class MergeStreams(si.Module):
     output_port = si.Output(Samples)
 
     def body(self):
-        requestors = si.concat(self.normal.valid, self.urgent.valid)
-        transfer = self.output_port.valid & self.output_port.ready
-        selected = si.FixedPriorityArbiter(arbitration_order=(0, 1))(requestors, transfer)
-
-        self.output_port.data <<= si.Select(selected, self.urgent.data, self.normal.data)
-        self.output_port.valid <<= si.Select(selected, self.urgent.valid, self.normal.valid)
-        self.urgent.ready <<= self.output_port.ready & (selected == 0)
-        self.normal.ready <<= self.output_port.ready & (selected == 1)
+        self.output_port <<= si.RVMerge()(self.urgent, self.normal)
 ```
 
-The arbiter gets a number, with a bit for each stream that has something to send. The result is the index of the winner. `arbitration_order` lists the indices, the most important one first. (`concat` puts its last argument into the lowest bit, so `urgent` is bit 0.)
+You can connect as many streams as you like, as long as they are of the same type. If several of them have something to send, the first one wins. That's not always what you want: if `urgent` is always busy, `normal` never gets its turn. The parameter of `RVMerge` changes how it decides, and it's one of the three plain arbiters:
 
-The second input of the arbiter is called `advance`. It tells the arbiter that the winner is done, and that it's time for a new decision. For streams, that's the cycle of the transfer. This is what keeps the second rule: if `normal` is waiting on the output when `urgent` shows up, it stays there until it's taken. Without `advance`, the arbiter would change its mind right away, and the data would change under the nose of the sink.
+- `si.FixedPriorityArbiter` is the default. The first input is the most important one.
+- `si.RoundRobinArbiter` takes turns, so nobody has to wait forever.
+- `si.StickyFixedPriorityArbiter` has priorities too, but it stays with the winner for as long as that has something to send, even for several transfers. Be careful with this one: if the winner always has something to send, the others never get their turn, no matter how important they are.
 
-There are three of them:
+So this one treats both of its inputs equally:
 
-- `FixedPriorityArbiter` always selects the most important one. If you don't connect `advance`, it decides again in every cycle. That's not for streams, but it's useful for other things, and it doesn't need a clock.
-- `RoundRobinArbiter` takes turns, so nobody has to wait forever. It has the same `advance` input, but it ignores the `arbitration_order`.
-- `StickyFixedPriorityArbiter` stays with the winner for as long as it has something to send, even for several transfers. It doesn't need `advance`. Be careful with this one: if the winner always has something to send, the others never get their turn, no matter how important they are.
+```python
+class TakeTurns(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    a = si.Input(Samples)
+    b = si.Input(Samples)
+    output_port = si.Output(Samples)
+    from_b = si.Output(si.logic)
+
+    def body(self):
+        self.merge = si.RVMerge(si.RoundRobinArbiter)
+        self.output_port <<= self.merge(self.a, self.b)
+        self.from_b <<= self.merge.grant
+```
+
+The `grant` output tells you where the item on the output comes from: it's 0 for the first input, 1 for the second one, and so on.
+
+There's no delay in `RVMerge`, and it follows the rules: once an item is on the output, it stays there until it's taken, even if a more important one shows up.
 
 ## Requests and responses
 
-There's one more level to this. If the streams are requests, for example to a memory, then there are responses as well, and every one of them has to find its way back to where the request came from. There are complete modules for this:
+If the streams are requests, for example to a memory, then merging them is only half of the job. There are responses as well, and every one of them has to find its way back to where the request came from. `RVMerge` can't do that, but the `RV` arbiters can:
 
 ```python
 class ReadRequest(si.ReadyValid):
@@ -407,7 +431,57 @@ class SharedMemoryPort(si.Module):
 
 You add clients with `get_client`. Each of them has a name and a priority, where the lowest number is the most important one. The last parameter of the arbiter, 4 in this case, is the number of requests that can be waiting for their response at the same time. The arbiter remembers where they came from in a FIFO of that size. This means that the responses must come back in the order of the requests.
 
-`FixedPriorityRVArbiter` keeps a request on its output until it's taken, so you don't have to worry about the second rule. After that, the priorities decide again. `RoundRobinRVArbiter` works the same way, but takes turns.
+The arbiter has these ports. Each of them is a whole stream, with its own `ready` and `valid`:
+
+- `request` and `response` of each client: these are for the modules that share something.
+- `output_request` and `output_response`: these are for the module that they share, the memory in this case. It doesn't have to know that there's more than one client.
+
+`FixedPriorityRVArbiter` is one of three. They decide in the same way as the plain arbiters that they are named after. `RoundRobinRVArbiter` takes turns, and `StickyFixedPriorityRVArbiter` stays with the winner. All of them have the same parameters and need a priority for each client, even though `RoundRobinRVArbiter` ignores it.
+
+As with `RVMerge`, a request stays on the output until it's taken, so you don't have to worry about the second rule.
+
+## Plain arbiters
+
+If neither of these two fit, you can use the arbiters without the `RV` directly. They don't have to be about streams at all: anything that can only be used by one at a time needs one. Here's one for three push buttons, where only one of the lights can be on:
+
+```python
+class Buttons(si.Module):
+    buttons = si.Input(si.Unsigned(3))
+    lights = si.Output(si.Unsigned(3))
+
+    def body(self):
+        winner = si.FixedPriorityArbiter(arbitration_order=(2, 0, 1))(self.buttons)
+        self.lights <<= si.Select(self.buttons != 0, 0, (si.Unsigned(3)(1) << winner)[2:0])
+```
+
+There's no `ready` and no `valid` here. The input of the arbiter is a number, with one bit for each *requestor*, that is, for everyone who wants something. The output is called `grant`, and it's the index of the winner. If nobody wants anything, there's still something on `grant`, it just doesn't mean anything. `arbitration_order` lists the indices of the bits, the most important one first. `RoundRobinArbiter` ignores it.
+
+In this example, there's a new decision all the time: the light changes as soon as a more important button is pressed. For a stream, that would be wrong. The arbiter has to stay with its decision until the transfer. But it can't see any transfer, because it only gets a few bits, and not the streams themselves. So you have to tell it, with an input called `advance`: "the winner is done, you can make a new decision now". This is an `RVMerge` for two streams, written by hand:
+
+```python
+class MergeByHand(si.Module):
+    clk = si.ClkPort()
+    rst = si.RstPort()
+    urgent = si.Input(Samples)
+    normal = si.Input(Samples)
+    output_port = si.Output(Samples)
+
+    def body(self):
+        requestors = si.concat(self.normal.valid, self.urgent.valid)
+        transfer = self.output_port.valid & self.output_port.ready
+        selected = si.FixedPriorityArbiter(arbitration_order=(0, 1))(requestors, transfer)
+
+        self.output_port.data <<= si.Select(selected, self.urgent.data, self.normal.data)
+        self.output_port.valid <<= si.Select(selected, self.urgent.valid, self.normal.valid)
+        self.urgent.ready <<= self.output_port.ready & (selected == 0)
+        self.normal.ready <<= self.output_port.ready & (selected == 1)
+```
+
+(`concat` puts its last argument into the lowest bit, so `urgent` is bit 0.) The second input of the arbiter is `advance`. If you forget it, `urgent` pushes `normal` off the output while that's still waiting for its transfer, and the data changes under the nose of the sink. `RVMerge` and the `RV` arbiters connect `advance` by themselves, and that's the main reason to prefer them for streams.
+
+`RoundRobinArbiter` works the same way. `StickyFixedPriorityArbiter` has no `advance`, as it never leaves the winner anyway while that has something to send.
+
+If you use `advance`, or one of the other two arbiters, you need a clock as well. Only the `FixedPriorityArbiter` without `advance` works without one.
 
 # From one clock to another
 
@@ -464,5 +538,5 @@ A few things are different from a normal `Fifo`:
 2. `valid` doesn't wait for `ready`, and it stays with its data until the transfer. `ready` can do anything. This prevents deadlocks and combinational loops.
 3. `ForwardBuf` puts a register into the path of `valid` and the data, `ReverseBuf` cuts the path of `ready`. A `Fifo` does both.
 4. `get_data_members` and `set_data_members` make it possible to write modules for any stream.
-5. Use an arbiter if several streams share an output. The ones with `RV` in their name also send the responses back.
+5. `RVMerge` merges several streams into one. For requests that have a response, use an `RV` arbiter, such as `FixedPriorityRVArbiter`. The arbiters without `RV` only make a decision. They don't know about streams, so they need `advance`.
 6. Use `CdcReg` for a single bit from another clock, and `CdcFifo` for a stream.
