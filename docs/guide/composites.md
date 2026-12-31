@@ -370,7 +370,7 @@ class Delay(si.Module):
 
 You can still do all of these with the individual members. Just make sure that you connect every one of them, including the `Reverse` ones.
 
-The most important interface comes with Silicon: `ReadyValid` is for streams of data between modules that can't always send or receive. It has a whole family of modules around it, such as FIFOs and arbiters, so it deserves a chapter of its own.
+The most important interface comes with Silicon: `ReadyValid` is for streams of data between modules that can't always send or receive. It has a whole family of modules around it, such as FIFOs and arbiters, so it deserves [a chapter of its own](streams.md).
 
 # Summary
 
