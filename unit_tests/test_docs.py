@@ -10,7 +10,7 @@ Every code block needs a language, which decides what's checked:
   space doesn't matter.
 - text: Something that was printed by the Python code above it. That includes the message of the exception, if the code has to fail. The names
   and line numbers of files in these messages can be anything.
-- systemverilog: Code that Silicon has nothing to do with. It's not checked.
+- systemverilog, shell: Code that Silicon has nothing to do with. It's not checked.
 
 A comment in the line above a Python block, which isn't visible in the formatted document, changes what happens:
 
@@ -87,7 +87,7 @@ def hide_locations(text: str) -> str:
     """
     return re.sub(r"\S+\.(py|md):\d+", "<location>", text)
 
-def check_document(text: str, name: str) -> int:
+def check_document(text: str, name: str, directory: Path = GUIDE_DIR) -> int:
     """
     Checks all the code blocks of a document. Returns the number of blocks that were checked.
     """
@@ -107,7 +107,7 @@ def check_document(text: str, name: str) -> int:
             try:
                 with contextlib.redirect_stdout(stream):
                     # With the empty lines, the line numbers in error messages are the ones of the document
-                    exec(compile("\n" * (block.line - 1) + block.code, str(GUIDE_DIR / name), "exec"), namespace)
+                    exec(compile("\n" * (block.line - 1) + block.code, str(directory / name), "exec"), namespace)
                 output += stream.getvalue()
                 with contextlib.redirect_stdout(io.StringIO()):
                     for statement in ast.parse(block.code).body:
@@ -133,7 +133,7 @@ def check_document(text: str, name: str) -> int:
             assert is_part_of(block.code, rtl), f"{location}: this is not what's generated:\n{rtl}"
         elif block.language == "text":
             assert is_part_of(hide_locations(block.code), hide_locations(output)), f"{location}: this is not what's printed:\n{output}"
-        elif block.language == "systemverilog":
+        elif block.language in ("systemverilog", "shell"):
             continue
         else:
             assert False, f"{location}: unknown language '{block.language}'"
@@ -144,6 +144,16 @@ def check_document(text: str, name: str) -> int:
 def test_guide(name: str, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path) # Some examples write files
     check_document((GUIDE_DIR / name).read_text(), name)
+
+def test_readme(tmp_path, monkeypatch):
+    """
+    The README of the repository follows the same rules as the guide
+    """
+    monkeypatch.chdir(tmp_path)
+    text = (ROOT_DIR / "README.md").read_text()
+    assert check_document(text, "README.md", ROOT_DIR) > 0
+    for link in re.findall(r"\]\(([^)\s]+)\)", text):
+        assert "://" in link or (ROOT_DIR / link).exists(), f"README.md has a link to {link}, which doesn't exist"
 
 def test_guide_links():
     """
