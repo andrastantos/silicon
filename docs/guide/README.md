@@ -14,12 +14,14 @@ The chapters build on each other, so if you're new here, start at the top:
 8. [Generic modules](generics.md): parameters, optional ports, and types with parameters
 9. [Memories](memories.md): RAMs and ROMs, their timing and their content
 10. [Streams](streams.md): ready/valid handshakes, FIFOs, arbiters, and the way from one clock to another
-11. [Simulation and test-benches](simulation.md): time, clocks, reference models, and what to do if something goes wrong
-12. [Generating RTL](rtl.md): files and names, synthesis tools, attributes, and using existing Verilog modules
+11. [Bus interfaces](buses.md): registers that software can access, interrupt flags, and how to test them
+12. [Simulation and test-benches](simulation.md): time, clocks, reference models, and what to do if something goes wrong
+13. [Generating RTL](rtl.md): files and names, synthesis tools, attributes, and using existing Verilog modules
 
-You can read this one at any time:
+You can read these at any time:
 
 - [Gotchas](gotchas.md): things that work differently from what you might expect, especially if you come from Verilog
+- [Quick reference](quick_reference.md): the most important things in short, including a table of what they are called if you know Verilog
 
 In all the examples, Silicon is imported as `si`:
 

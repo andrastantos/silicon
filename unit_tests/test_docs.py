@@ -156,6 +156,33 @@ def test_guide_links():
             assert (path.parent / link).exists(), f"{path.name} has a link to {link}, which doesn't exist"
     assert set(linked) - {"README.md"} <= linked["README.md"]
 
+def get_anchors(text: str) -> Sequence[str]:
+    """
+    Returns what links can have after a '#' to get to the sections of a document. These are the rules of GitHub.
+    """
+    headings = re.findall(r"^#+ (.*)$", re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL), re.MULTILINE)
+    return [re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-") for heading in headings]
+
+def test_guide_link_targets():
+    """
+    Links to a section have to lead to one
+    """
+    anchors = {path.name: get_anchors(path.read_text()) for path in GUIDE_DIR.glob("*.md")}
+    for path in GUIDE_DIR.glob("*.md"):
+        for link in re.findall(r"\]\(([^)\s]+#[^)\s]+)\)", path.read_text()):
+            if "://" in link:
+                continue
+            name, anchor = link.split("#")
+            assert anchor in anchors[name or path.name], f"{path.name} has a link to {link}, but there's no such section"
+
+def test_guide_names():
+    """
+    Everything in the text that looks like a part of Silicon has to exist
+    """
+    for path in GUIDE_DIR.glob("*.md"):
+        for name in re.findall(r"\bsi\.([A-Za-z_]\w*)", path.read_text()):
+            assert hasattr(si, name), f"{path.name} mentions si.{name}, which doesn't exist"
+
 @pytest.mark.parametrize("name", sorted(path.name for path in EXAMPLES_DIR.glob("*.py")))
 def test_introduction_examples(name: str, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
