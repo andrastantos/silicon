@@ -1812,29 +1812,35 @@ def _str_to_int(value: str) -> Tuple[int, int, bool]:
     - missing bit width field.
     """
     negative = False
-    if value[0] == '-':
+    if value[:1] == '-':
         negative = True
         value = value[1:]
-    elif value[0] == '+':
+    elif value[:1] == '+':
         value = value[1:]
     size_delim = value.find("'")
     if size_delim == -1 or size_delim == 0:
         raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It misses the ' size delimiter")
     size_field = value[0:size_delim]
     value_field = value[size_delim+1:]
+    if value_field == "":
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It misses the base and the value after the ' size delimiter")
     base_field = value_field[0]
     base_convert = {"d": 10, "D": 10, "h": 16, "H": 16, "o": 8, "O": 8, "b": 2, "B": 2, "x": 16, "X": 16}
     if base_field not in base_convert:
-        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It's base '{base_field}' is not valid.")
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its base '{base_field}' is not valid.")
     base = base_convert[base_field]
     try:
         size = int(size_field)
     except ValueError:
-        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It's size field '{size_field}' isn't an integer")
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its size field '{size_field}' isn't an integer")
+    if size <= 0:
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its size must be positive")
+    if value_field[1:].strip()[:1] in ("-", "+"):
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. The sign must be in front of the size, such as in \"-4'd3\"")
     try:
         int_value = int(value_field[1:], base)
     except ValueError:
-        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It's value field '{value_field}' isn't an integer")
+        raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its value field '{value_field}' isn't an integer")
     if negative:
         int_value = -int_value
 
@@ -1842,10 +1848,10 @@ def _str_to_int(value: str) -> Tuple[int, int, bool]:
         max_val = 2 ** (size - 1) - 1
         min_val = -(2 ** (size - 1))
         if int_value > max_val or int_value < min_val:
-            raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It's value field '{value_field}' doesn't fit in the declared size")
+            raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its value field '{value_field}' doesn't fit in the declared size")
     else:
         if int_value > 2 ** size - 1:
-            raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. It's value field '{value_field}' doesn't fit in the declared size")
+            raise SyntaxErrorException(f"String '{value}' isn't a valid Constant. Its value field '{value_field}' doesn't fit in the declared size")
     return (int_value, size, negative)
 
 def str_to_const(value: str, type_hint: Optional[NetType]) -> Tuple[NetType, int]:

@@ -1942,3 +1942,26 @@ def test_sized_constants_in_simulation():
         Top()
     netlist.simulate(False)
     assert results == ["done"]
+
+@pytest.mark.parametrize("text, message", (
+    ("", "It misses the ' size delimiter"),
+    ("-", "It misses the ' size delimiter"),
+    ("5", "It misses the ' size delimiter"),
+    ("'b1", "It misses the ' size delimiter"),
+    ("2'", "It misses the base and the value"),
+    ("2'b", "Its value field 'b' isn't an integer"),
+    ("2'q1", "Its base 'q' is not valid"),
+    ("w'd1", "Its size field 'w' isn't an integer"),
+    ("0'd0", "Its size must be positive"),
+    ("--4'd3", "Its size must be positive"),
+    ("4'd-3", "The sign must be in front of the size"),
+    ("4'd+3", "The sign must be in front of the size"),
+    ("4'b10x1", "Its value field 'b10x1' isn't an integer"),
+    ("2'd4", "doesn't fit in the declared size"),
+    ("-2'd3", "doesn't fit in the declared size"),
+))
+def test_invalid_sized_constants(text: str, message: str):
+    with pytest.raises(SyntaxErrorException) as error:
+        const(text)
+    error_message = " ".join(str(error.value).split())
+    assert "isn't a valid Constant" in error_message and message in error_message
