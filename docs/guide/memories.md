@@ -357,7 +357,7 @@ These are the choices:
 - `MemoryStyle.registers`: flip-flops.
 - `MemoryStyle.auto`: let the tool decide.
 
-Every tool has its own attribute for this, so Silicon has to know which one you're using. We'll get to that when we talk about generating RTL.
+Every tool has its own attribute for this, so Silicon has to know [which one you're using](rtl.md#synthesis-tools).
 
 # Summary
 

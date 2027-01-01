@@ -15,6 +15,7 @@ The chapters build on each other, so if you're new here, start at the top:
 9. [Memories](memories.md): RAMs and ROMs, their timing and their content
 10. [Streams](streams.md): ready/valid handshakes, FIFOs, arbiters, and the way from one clock to another
 11. [Simulation and test-benches](simulation.md): time, clocks, reference models, and what to do if something goes wrong
+12. [Generating RTL](rtl.md): files and names, synthesis tools, attributes, and using existing Verilog modules
 
 You can read this one at any time:
 
