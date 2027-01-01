@@ -70,6 +70,14 @@ def _get_reflected_name(name: str) -> str:
     """
     return _COMPARISONS.get(name) or f"__r{name[2:]}"
 
+def _has_type_operator(operand: Any, name: Optional[str]) -> bool:
+    """
+    Returns True if 'operand' is a net with a known type, and this type has its own version of an operator
+    """
+    if isinstance(operand, ScopedPort):
+        operand = operand.get_underlying_junction()
+    return name in getattr(type(operand), "_type_operators", ())
+
 def _create_operator_gate(gate: type, operands: Sequence[Tuple[Any, Optional[str]]]) -> 'Junction':
     """
     Creates the gate for an operator of a junction. 'operands' has the operands with the name of the operator that they could replace.
@@ -79,7 +87,7 @@ def _create_operator_gate(gate: type, operands: Sequence[Tuple[Any, Optional[str
     """
     output = gate(*(operand for operand, _ in operands))
     output.get_parent_module().unresolved_operators = tuple(
-        (idx, name) for idx, (operand, name) in enumerate(operands) if name not in getattr(type(operand), "_type_operators", ())
+        (idx, name) for idx, (operand, name) in enumerate(operands) if not _has_type_operator(operand, name)
     )
     return output
 
@@ -198,7 +206,7 @@ class JunctionBase(object):
         return getattr(type(obj), name)(obj, *kargs, **kwargs)
 
     def _binary_op(self, other: Any, gate: 'Module', name: str) -> Any:
-        if _get_reflected_name(name) in getattr(type(other), "_type_operators", ()):
+        if _has_type_operator(other, _get_reflected_name(name)):
             return NotImplemented # Python continues with the operator of the other operand
         context = Context.current()
         if context == Context.simulation:
@@ -233,7 +241,7 @@ class JunctionBase(object):
             return getattr(sup, name)()
 
     def _ninput_op(self, other: Any, gate: 'Module', name: str) -> Any:
-        if _get_reflected_name(name) in getattr(type(other), "_type_operators", ()):
+        if _has_type_operator(other, _get_reflected_name(name)):
             return NotImplemented # Python continues with the operator of the other operand
         context = Context.current()
         if context == Context.simulation:
@@ -1671,6 +1679,25 @@ class ScopedPort(JunctionBase):
                 x <<= 3
         """
         return False
+
+def _create_scoped_operator(name: str) -> Callable:
+    """
+    Returns an operator for ScopedPort. It has its own class, so it doesn't inherit the operators of the type of its net.
+    """
+    default_operator = getattr(JunctionBase, name)
+    reflected_name = _get_reflected_name(name)
+    def scoped_operator(self, *args) -> Any:
+        if _has_type_operator(self, name):
+            return getattr(self.get_underlying_junction(), name)(*args)
+        # Python only continues with the operator of the other operand if that has a different class, but both can be a ScopedPort
+        if len(args) == 1 and isinstance(args[0], ScopedPort) and _has_type_operator(args[0], reflected_name):
+            return getattr(args[0].get_underlying_junction(), reflected_name)(self)
+        return default_operator(self, *args)
+    return scoped_operator
+
+for _name in _REPLACEABLE_OPERATORS:
+    setattr(ScopedPort, _name, _create_scoped_operator(_name))
+del _name
 
 class JunctionRef(object):
     """

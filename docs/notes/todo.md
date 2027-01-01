@@ -35,13 +35,3 @@ Idea, not tried yet: instead of raising an error, the gate could call the operat
 ## Unary plus is ignored if the type isn't known yet
 
 The same problem, but without an error: if a type has its own `__pos__`, and the type of `x` isn't known yet, then `+x` is simply `x`. There's no gate for it, so nobody can check it later.
-
-## Nets in a with block ignore the operators of their type
-
-If a type has its own operators, they aren't called for the nets of a `with` block (`ScopedPort`), even if the type is known. In this snippet, `x == y` is an error that says that the type isn't known, which isn't even true:
-
-```python
-with a as x:
-    with b as y:
-        same = x == y
-```

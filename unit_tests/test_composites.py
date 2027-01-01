@@ -1769,6 +1769,41 @@ def test_type_operator_wire():
         return a == b
     assert "assign y = a_1_id == b_1_id;" in _generate_packet_operation(operation)
 
+@pytest.mark.parametrize("operation, expected", (
+    (lambda s, a, b, number: a == b, "a_id == b_id;"),
+    (lambda s, a, b, number: a == s.b, "a_id == b_id;"),
+    (lambda s, a, b, number: s.a == b, "a_id == b_id;"),
+    (lambda s, a, b, number: a != b, "~ (a_id == b_id);"),
+    (lambda s, a, b, number: a < b, "a_id < b_id;"),
+    (lambda s, a, b, number: a > b, "b_id < a_id;"),
+    (lambda s, a, b, number: 3 + a, "a_id + 2'h3;"),
+    (lambda s, a, b, number: s.number + a, "a_id + number;"),
+    (lambda s, a, b, number: number + a, "a_id + number;"),
+    (lambda s, a, b, number: number + s.a, "a_id + number;"),
+    (lambda s, a, b, number: ~a, "~ a_id;"),
+    # Numbers don't have operators of their own
+    (lambda s, a, b, number: number + 3, "number + 2'h3;"),
+    (lambda s, a, b, number: number == number, "number == number;"),
+))
+def test_type_operator_in_with(operation, expected):
+    """
+    The nets of a 'with' block have the operators of their type as well
+    """
+    def operation_in_with(s):
+        with s.a as a:
+            with s.b as b:
+                with s.number as number:
+                    return operation(s, a, b, number)
+    assert expected in _generate_packet_operation(operation_in_with)
+
+def test_type_operator_in_with_without_type():
+    def operation(s):
+        with Reg(s.a) as a:
+            with Reg(s.b) as b:
+                return a == b
+    with pytest.raises(SyntaxErrorException, match="Packet has its own '__eq__' operator"):
+        _generate_packet_operation(operation)
+
 if __name__ == "__main__":
     #test_select_struct()
     #test_select_one_struct()

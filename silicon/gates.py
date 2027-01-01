@@ -1,6 +1,6 @@
 from .module import Module, InlineBlock, InlineExpression
 from typing import Dict, Optional, Tuple, Any, Generator, Union, Callable, Iterable
-from .port import Input, Output, Port
+from .port import Input, Output, Port, _has_type_operator
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
 from .utils import get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits, int_to_str
@@ -159,7 +159,7 @@ class Gate(Module):
         """
         inputs = tuple(self.get_inputs().values())
         for idx, name in self.unresolved_operators:
-            if name in getattr(type(inputs[idx]), "_type_operators", ()):
+            if _has_type_operator(inputs[idx], name):
                 type_name = inputs[idx].get_net_type().__name__
                 raise SyntaxErrorException(
                     f"{type_name} has its own '{name}' operator, but it can't be used here: the type of the net wasn't known yet when the operator "
