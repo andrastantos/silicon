@@ -15,6 +15,8 @@ In this table, `a` and `b` are numbers, `c` and `d` are single bits.
 | `assign y = a;` | `self.y <<= self.a` | |
 | `parameter N = 8` | `def construct(self, n=8):` | [Generic modules](generics.md) |
 | `{a, b}` | `si.concat(a, b)` | |
+| `{a, 2'b00}` | `si.concat(a, "2'b00")` | [Constants](numbers.md#constants) with a size are strings |
+| `8'hff` | `0xff` | You rarely need the size |
 | `{3{c}}` | `si.concat(*[c] * 3)` | |
 | `a[3]`, `a[7:4]` | `a[3]`, `a[7:4]` | [Slices](numbers.md#getting-to-the-bits-slices) |
 | `a[b]` | `(a >> b)[0]` | |
@@ -93,7 +95,7 @@ To convert something:
 |---|---|
 | `si.cast(net, type)` or `type(net)` | Keeps the lower bits. The value can change |
 | `si.explicit_adapt(net, type)` | Keeps the value, or it's an error. Turns structs and arrays [into numbers and back](composites.md#from-structs-to-numbers-and-back) |
-| `type(5)` | A constant with a type |
+| `"4'd5"` or `type(5)` | A [constant](numbers.md#constants) with a type. The first one is an error if the value doesn't fit |
 
 # Operators
 

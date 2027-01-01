@@ -191,6 +191,36 @@ class PickBit(si.Module):
         self.result <<= (self.value >> self.index)[0]
 ```
 
+# Constants
+
+You've already seen that you can use Python numbers in expressions, such as `self.tens * 10`. Python has its own notation for the other bases: `0xff` is hexadecimal and `0b1010` is binary. Most of the time, that's all you need. You don't have to specify a size, because the range of the constant 10 is, well, 10 to 10.
+
+This is not enough if you care about the bits and not only about the value. The most common case is `concat`. It needs to know how many bits to put there, and for a Python number, that's as many as the value needs. `0` and `0b00` are the same thing for Python, so you get a single bit for both. If you want two of them, you can write the constant the same way as in Verilog, but as a string:
+
+```python
+class Append(si.Module):
+    value = si.Input(si.Unsigned(4))
+    one_zero = si.Output()
+    two_zeros = si.Output()
+
+    def body(self):
+        self.one_zero <<= si.concat(self.value, 0b00) # Probably not what you want
+        self.two_zeros <<= si.concat(self.value, "2'b00")
+```
+
+```verilog
+	assign one_zero = {value, 1'h0};
+	assign two_zeros = {value, 2'h0};
+```
+
+The base can be `b`, `o`, `d` or `h`, and you can use `_` to make long ones easier to read: `"8'b1010_0101"`. The type of a constant like this is `Unsigned` with the given number of bits. With a minus sign in front of it, such as `"-4'd3"`, it's `Signed`. There's no way to have an X in just some of the digits.
+
+The other way is to use a type as if it was a function: `si.Unsigned(2)(0)`. This is the better choice if the size is not a fixed number, in a [generic module](generics.md) for example: `si.Unsigned(self.width)(0)`.
+
+There's a difference between the two if the value doesn't fit. `"2'd4"` is an error. `si.Unsigned(2)(4)` is a cast, which only keeps the lower two bits, so you get a 0. There's more about casts [below](#from-one-type-to-another).
+
+Don't use a size if you don't need one, though. A constant with a size could have any value as far as its type is concerned, so Silicon has to be prepared for the worst. For an `Unsigned(4)` number, the range of `self.value + 1` is 1 to 16, which is five bits. The range of `self.value + "8'd1"` is 0 to 270, and that's nine.
+
 # Gates with a lot of inputs
 
 Verilog has reduction operators: `|value` is 1 if any of the bits is 1. Silicon doesn't have these, because it doesn't need them. To see why, we have to take a short detour to Python.
@@ -310,7 +340,8 @@ You might also come across `explicit_adapt`. For numbers, it does the same as a 
 2. The range of a result follows from the ranges of the operands. Nothing overflows, but nothing wraps around either.
 3. Expressions follow the rules of Python: mind the parentheses around comparisons, and don't use `if`, `and`, `or` and `not` for nets.
 4. Slices work like in Verilog, but their index has to be a constant.
-5. A `*` in front of a number turns its bits into the inputs of a gate. That's how you reduce a number to a single bit.
-6. Conversions that can't change the value happen by themselves. For all the others, you need a slice or a cast.
+5. Constants rarely need a size. If they do, as in `concat`, you can write them as in Verilog: `"2'b00"`.
+6. A `*` in front of a number turns its bits into the inputs of a gate. That's how you reduce a number to a single bit.
+7. Conversions that can't change the value happen by themselves. For all the others, you need a slice or a cast.
 
 If you're curious where else Silicon differs from Verilog, have a look at the [gotchas](gotchas.md).
