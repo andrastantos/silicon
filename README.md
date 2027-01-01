@@ -104,6 +104,8 @@ The **[user guide](docs/guide/README.md)** starts with a full adder, and goes on
 
 If you're in a hurry, have a look at the [quick reference](docs/guide/quick_reference.md). It has a table that shows how to write the things you know from Verilog. The [gotchas](docs/guide/gotchas.md) are about what's different.
 
+If you want to know how Silicon itself works, or want to change it, read [How Silicon works](docs/internals/README.md).
+
 The [examples](examples) directory has larger designs as well: an FFT, and some of the chips of the Amstrad CPC 6128 home computer. Not all of these are finished.
 
 # Running the tests

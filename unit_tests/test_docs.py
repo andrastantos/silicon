@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """
-Runs the examples in the user guide, so that they can't get out of date.
+Runs the examples in the user guide and in the documents about the internals, so that they can't get out of date.
 
 Every code block needs a language, which decides what's checked:
 
@@ -10,7 +10,7 @@ Every code block needs a language, which decides what's checked:
   space doesn't matter.
 - text: Something that was printed by the Python code above it. That includes the message of the exception, if the code has to fail. The names
   and line numbers of files in these messages can be anything.
-- systemverilog, shell: Code that Silicon has nothing to do with. It's not checked.
+- systemverilog, shell, diagram: Things that Silicon has nothing to do with. These are not checked.
 
 A comment in the line above a Python block, which isn't visible in the formatted document, changes what happens:
 
@@ -36,7 +36,12 @@ import silicon as si
 
 ROOT_DIR = Path(__file__).parent.absolute() / ".."
 GUIDE_DIR = ROOT_DIR / "docs" / "guide"
+INTERNALS_DIR = ROOT_DIR / "docs" / "internals"
 EXAMPLES_DIR = ROOT_DIR / "examples" / "introduction"
+DOCUMENTS = sorted((*GUIDE_DIR.glob("*.md"), *INTERNALS_DIR.glob("*.md")))
+
+def get_document_id(path: Path) -> str:
+    return f"{path.parent.name}/{path.name}"
 
 class CodeBlock(NamedTuple):
     language: str
@@ -133,17 +138,17 @@ def check_document(text: str, name: str, directory: Path = GUIDE_DIR) -> int:
             assert is_part_of(block.code, rtl), f"{location}: this is not what's generated:\n{rtl}"
         elif block.language == "text":
             assert is_part_of(hide_locations(block.code), hide_locations(output)), f"{location}: this is not what's printed:\n{output}"
-        elif block.language in ("systemverilog", "shell"):
+        elif block.language in ("systemverilog", "shell", "diagram"):
             continue
         else:
             assert False, f"{location}: unknown language '{block.language}'"
         checked_cnt += 1
     return checked_cnt
 
-@pytest.mark.parametrize("name", sorted(path.name for path in GUIDE_DIR.glob("*.md")))
-def test_guide(name: str, tmp_path, monkeypatch):
+@pytest.mark.parametrize("path", DOCUMENTS, ids=get_document_id)
+def test_document(path: Path, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path) # Some examples write files
-    check_document((GUIDE_DIR / name).read_text(), name)
+    check_document(path.read_text(), path.name, path.parent)
 
 def test_readme(tmp_path, monkeypatch):
     """
@@ -155,12 +160,13 @@ def test_readme(tmp_path, monkeypatch):
     for link in re.findall(r"\]\(([^)\s]+)\)", text):
         assert "://" in link or (ROOT_DIR / link).exists(), f"README.md has a link to {link}, which doesn't exist"
 
-def test_guide_links():
+@pytest.mark.parametrize("directory", (GUIDE_DIR, INTERNALS_DIR), ids=lambda path: path.name)
+def test_links(directory: Path):
     """
     Links to other files have to work, and every chapter has to be in the table of contents
     """
     linked = {}
-    for path in GUIDE_DIR.glob("*.md"):
+    for path in directory.glob("*.md"):
         linked[path.name] = {link.split("#")[0] for link in re.findall(r"\]\(([^)\s]+)\)", path.read_text()) if "://" not in link}
         for link in linked[path.name] - {""}:
             assert (path.parent / link).exists(), f"{path.name} has a link to {link}, which doesn't exist"
@@ -173,25 +179,33 @@ def get_anchors(text: str) -> Sequence[str]:
     headings = re.findall(r"^#+ (.*)$", re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL), re.MULTILINE)
     return [re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-") for heading in headings]
 
-def test_guide_link_targets():
+def test_link_targets():
     """
     Links to a section have to lead to one
     """
-    anchors = {path.name: get_anchors(path.read_text()) for path in GUIDE_DIR.glob("*.md")}
-    for path in GUIDE_DIR.glob("*.md"):
-        for link in re.findall(r"\]\(([^)\s]+#[^)\s]+)\)", path.read_text()):
+    for path in DOCUMENTS:
+        for link in re.findall(r"\]\(([^)\s]+#[^)\s]+|#[^)\s]+)\)", path.read_text()):
             if "://" in link:
                 continue
             name, anchor = link.split("#")
-            assert anchor in anchors[name or path.name], f"{path.name} has a link to {link}, but there's no such section"
+            target = path.parent / name if name != "" else path
+            assert anchor in get_anchors(target.read_text()), f"{path.name} has a link to {link}, but there's no such section"
 
-def test_guide_names():
+def test_names():
     """
     Everything in the text that looks like a part of Silicon has to exist
     """
-    for path in GUIDE_DIR.glob("*.md"):
+    for path in DOCUMENTS:
         for name in re.findall(r"\bsi\.([A-Za-z_]\w*)", path.read_text()):
             assert hasattr(si, name), f"{path.name} mentions si.{name}, which doesn't exist"
+
+def test_source_files():
+    """
+    The overview of the internals has to mention every source file, and only the ones that exist
+    """
+    text = (INTERNALS_DIR / "overview.md").read_text()
+    mentioned = set(re.findall(r"`(\w+\.py)`", text[text.index("# What is where"):]))
+    assert mentioned == {path.name for path in (ROOT_DIR / "silicon").glob("*.py")} - {"__init__.py"}
 
 @pytest.mark.parametrize("name", sorted(path.name for path in EXAMPLES_DIR.glob("*.py")))
 def test_introduction_examples(name: str, tmp_path, monkeypatch):
