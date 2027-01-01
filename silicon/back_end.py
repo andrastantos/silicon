@@ -207,16 +207,15 @@ class SystemVerilog(BackEnd):
         if file_names is not None:
             if isinstance(file_names, str) or isinstance(file_names, Path):
                 return str(file_names)
-            try:
+            if type(module) in file_names:
                 return str(file_names[type(module)])
-            except AttributeError:
-                pass
         import os
         class_filename = module._impl.get_class_filename()
         class_filename = os.path.splitext(class_filename)[0] + ".sv" if class_filename is not None else "anonymous.sv"
         if out_dir is None:
             return class_filename
-        return str(Path(out_dir) / class_filename)
+        # The path of the source file has nothing to do with 'out_dir'. It can even be an absolute one, which would replace it
+        return str(Path(out_dir) / Path(class_filename).name)
 
     def get_unconnected_value(self) -> str:
         return f"'X"

@@ -44,9 +44,14 @@ class Build:
             iverilog_path = which("iverilog", mode=os.X_OK)
             if iverilog_path is not None:
                 from subprocess import run
+                from tempfile import TemporaryDirectory
                 top = back_end.get_module_name(netlist.top_level)
-                cmd = (iverilog_path, "-g2005-sv", f"-s{top}") + tuple(f.filename for f in Build._file_list)
-                result = run(cmd)
+                # We only need to know if it compiles, so the output goes into a temporary directory. Every call gets its
+                # own, with a unique name, so this can run in several processes at once. A null device might not work everywhere
+                with TemporaryDirectory() as temp_dir:
+                    output = os.path.join(temp_dir, "a.out")
+                    cmd = (iverilog_path, "-g2005-sv", "-o", output, f"-s{top}") + tuple(f.filename for f in Build._file_list)
+                    result = run(cmd)
                 if result.returncode != 0:
                     raise IVerilogException(f"IVerilog failed with error code {result.returncode}")
         return netlist

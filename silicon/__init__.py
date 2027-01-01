@@ -25,6 +25,7 @@ from .cdc import CdcReg, CdcCounter
 from .rv_arbiters import GenericRVArbiter, FixedPriorityRVArbiter, StickyFixedPriorityRVArbiter, RoundRobinRVArbiter, RVMerge
 from .common_constructs import trigger
 from .build_utils import Build, skip_iverilog
+from .exceptions import IVerilogException
 from .auto_input import AutoInput, ClkPort, ClkEnPort, RstPort, RstValPort
 from .sim_asserts import AssertAlways, AssertOnNegClk, AssertOnClk, AssertOnPosClk
 from .arbiters import RoundRobinArbiter, FixedPriorityArbiter, StickyFixedPriorityArbiter, ArbiterGrantEncoding

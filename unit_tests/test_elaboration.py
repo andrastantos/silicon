@@ -12,6 +12,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from silicon import *
 from silicon.back_end import StrStream
 from silicon.port import Junction
+import shutil
 import pytest
 
 """
@@ -1239,6 +1240,50 @@ def test_net_after_with_block():
     with pytest.raises(AttributeError, match="Can't access 'get_net_type': the 'with' block of this net has ended"):
         with Netlist().elaborate():
             top()
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="Icarus Verilog is not installed")
+def test_generate_rtl_invalid_code(tmp_path, monkeypatch):
+    class missing(Module):
+        a = Input(logic)
+        y = Output(logic)
+        def generate(self, netlist, back_end):
+            return ""
+
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+        def body(self):
+            self.y <<= missing()(self.a)
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(IVerilogException):
+        Build.generate_rtl(top, "top.sv")
+    assert [path.name for path in tmp_path.iterdir()] == ["top.sv"]
+    skip_iverilog(Build.generate_rtl)(top, "top.sv")
+
+@pytest.mark.parametrize("names, expected", (("sub", "test_elaboration.sv"), ("top", "top.sv"), ("sub top", "top.sv")))
+def test_generate_rtl_file_names(names, expected, tmp_path, monkeypatch):
+    """The generated file is the only one that's written, even if the names of the files don't include the top level"""
+    class sub(Module):
+        a = Input(logic)
+        y = Output(logic)
+        def body(self):
+            self.y <<= ~self.a
+
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+        def body(self):
+            self.sub = sub()
+            self.sub.a <<= self.a
+            self.y <<= self.sub.y
+
+    monkeypatch.chdir(tmp_path)
+    out_dir = tmp_path / "rtl"
+    modules = {"sub": sub, "top": top}
+    # 'out_dir' is only for the default name
+    Build.generate_rtl(top, {modules[name]: out_dir / f"{name}.sv" for name in names.split()}, out_dir=out_dir)
+    assert [path.relative_to(out_dir).as_posix() for path in tmp_path.rglob("*") if path.is_file()] == [expected]
 
 if __name__ == "__main__":
     pytest.main([__file__])
