@@ -1900,3 +1900,45 @@ def test_length_from_range():
                 net_type = Number(min_val=min_val, max_val=max_val, precision=precision)
                 assert net_type.signed == (min_val < 0)
                 assert net_type.length == expected + precision, f"{net_type.__name__} has {net_type.length} bits"
+
+def test_sized_constants_in_simulation():
+    """
+    Constants with a size work with the operators of nets in test-benches, the same way as they do in 'body'
+    """
+    results = []
+    Fixed = Number(length=6, signed=False, precision=2)
+
+    class Top(Module):
+        a = Input(Unsigned(4))
+        fraction = Input(Fixed)
+        unknown = Input(Unsigned(4))
+        def simulate(self):
+            self.a <<= "4'b1010"
+            self.fraction <<= 2.5
+            yield 1
+            operators = (
+                operator.add, operator.sub, operator.mul, operator.and_, operator.or_, operator.xor, operator.lshift, operator.rshift,
+                operator.eq, operator.ne, operator.lt, operator.le, operator.gt, operator.ge
+            )
+            for text, value in (("4'b1010", 10), ("8'h3", 3), ("-4'd3", -3), ("8'b1010_0101", 0xa5)):
+                for constant in (text, const(text)):
+                    for op in operators:
+                        if value < 0 and op in (operator.lshift, operator.rshift):
+                            continue
+                        result, expected = op(self.a, constant), op(10, value)
+                        assert type(result) is type(op(self.a, value)) and result == expected, f"{op.__name__} {text}: {result}"
+                    assert constant + self.a == value + 10
+                    assert constant - self.a == value - 10
+                    assert self.unknown + constant is None
+                    assert (self.unknown == constant) is None
+            assert self.fraction + "4'd1" == 3.5
+            assert self.fraction > "4'd2"
+            assert self.fraction < "4'd3"
+            with pytest.raises(SyntaxErrorException, match="isn't a valid Constant"):
+                self.a == "ten"
+            results.append("done")
+
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(False)
+    assert results == ["done"]

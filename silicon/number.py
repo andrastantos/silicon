@@ -231,6 +231,13 @@ class Number(NetTypeFactory):
                 return None, None
             if isinstance(thing, int):
                 return 0, int(thing)
+            from .constant import Constant, _const
+            if isinstance(thing, (str, Constant)):
+                # Constants with a size, such as "4'b1010"
+                constant = _const(thing)
+                if constant.value is None:
+                    return None, None
+                return Number.NetValue._precision_and_value(constant.net_type.sim_constant_to_net_value(constant))
             return thing.precision, thing.value
         @staticmethod
         def _value_in_precision(value: int, precision: int, out_precision: int) -> int:
