@@ -9,7 +9,7 @@ Every code block needs a language, which decides what's checked:
 - verilog: Code that Silicon generates. It has to be a part of the generated code of the last module that was defined above it. White
   space doesn't matter.
 - text: Something that was printed by the Python code above it. That includes the message of the exception, if the code has to fail. The names
-  and line numbers of files in these messages can be anything.
+  and line numbers of files in these messages can be anything. Lines that start with 'Elaborating' can be left out.
 - systemverilog, shell, diagram: Things that Silicon has nothing to do with. These are not checked.
 
 A comment in the line above a Python block, which isn't visible in the formatted document, changes what happens:
@@ -137,7 +137,9 @@ def check_document(text: str, name: str, directory: Path = GUIDE_DIR) -> int:
             assert rtl is not None, f"{location}: there's no module above this code"
             assert is_part_of(block.code, rtl), f"{location}: this is not what's generated:\n{rtl}"
         elif block.language == "text":
-            assert is_part_of(hide_locations(block.code), hide_locations(output)), f"{location}: this is not what's printed:\n{output}"
+            # The progress of elaboration is only interesting if the document is about that
+            printed = output if "Elaborating " in block.code else re.sub(r"^Elaborating .*\n", "", output, flags=re.MULTILINE)
+            assert is_part_of(hide_locations(block.code), hide_locations(printed)), f"{location}: this is not what's printed:\n{output}"
         elif block.language in ("systemverilog", "shell", "diagram"):
             continue
         else:
@@ -232,6 +234,9 @@ print("two")
     ("```verilog\nassign y = a | b;\n```", "test.md:13: this is not what's generated"),
     ("```text\none\ntwo\n```", None),
     ("```text\ntwo\none\n```", "test.md:13: this is not what's printed"),
+    ("```python\nprint('Elaborating x')\nprint('three')\n```\n```text\ntwo\nthree\n```", None),
+    ("```python\nprint('Elaborating x')\nprint('three')\n```\n```text\ntwo\nElaborating x\nthree\n```", None),
+    ("```python\nprint('Elaborating x')\nprint('three')\n```\n```text\nElaborating y\nthree\n```", "this is not what's printed"),
     ("```\none\n```", "test.md:13: unknown language ''"),
     ("```python\nraise ValueError('wrong')\n```", "wrong"),
     ("<!-- error: wrong -->\n```python\nraise ValueError('this is wrong')\n```", None),
