@@ -70,6 +70,19 @@ def _get_reflected_name(name: str) -> str:
     """
     return _COMPARISONS.get(name) or f"__r{name[2:]}"
 
+def _create_operator_gate(gate: type, operands: Sequence[Tuple[Any, Optional[str]]]) -> 'Junction':
+    """
+    Creates the gate for an operator of a junction. 'operands' has the operands with the name of the operator that they could replace.
+
+    If the type of an operand isn't known yet, we can't know if it has its own version of the operator. The gate can, later: it has to
+    check the operators in 'unresolved_operators'.
+    """
+    output = gate(*(operand for operand, _ in operands))
+    output.get_parent_module().unresolved_operators = tuple(
+        (idx, name) for idx, (operand, name) in enumerate(operands) if name not in getattr(type(operand), "_type_operators", ())
+    )
+    return output
+
 # The operators of junctions that net types can replace with their own
 _REPLACEABLE_OPERATORS = (*_COMPARISONS, *_BINARY_OPERATORS, *map(_get_reflected_name, _BINARY_OPERATORS), "__neg__", "__pos__", "__abs__", "__invert__")
 
@@ -192,7 +205,7 @@ class JunctionBase(object):
             my_val = self.sim_value
             return JunctionBase._safe_call_by_name(my_val, name, other)
         elif context == Context.elaboration:
-            return gate(self, other)
+            return _create_operator_gate(gate, ((self, name), (other, _get_reflected_name(name))))
         else:
             sup = super()
             return getattr(sup, name)(other)
@@ -203,7 +216,7 @@ class JunctionBase(object):
             my_val = self.sim_value
             return JunctionBase._safe_call_by_name(my_val, name, other)
         elif context == Context.elaboration:
-            return gate(other, self)
+            return _create_operator_gate(gate, ((other, None), (self, name)))
         else:
             sup = super()
             return getattr(sup, name)(other)
@@ -214,7 +227,7 @@ class JunctionBase(object):
             my_val = self.sim_value
             return JunctionBase._safe_call_by_name(my_val, name)
         elif context == Context.elaboration:
-            return gate(self)
+            return _create_operator_gate(gate, ((self, name), ))
         else:
             sup = super()
             return getattr(sup, name)()
@@ -228,7 +241,7 @@ class JunctionBase(object):
             if my_val is None: return None
             return JunctionBase._safe_call_by_name(my_val, name, other)
         elif context == Context.elaboration:
-            return gate(self, other)
+            return _create_operator_gate(gate, ((self, name), (other, _get_reflected_name(name))))
         else:
             sup = super()
             return getattr(sup, name)(other)
@@ -239,7 +252,7 @@ class JunctionBase(object):
             my_val = self.sim_value
             return JunctionBase._safe_call_by_name(my_val, name, other)
         elif context == Context.elaboration:
-            return gate(other, self)
+            return _create_operator_gate(gate, ((other, None), (self, name)))
         else:
             sup = super()
             return getattr(sup, name)(other)

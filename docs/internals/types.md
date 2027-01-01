@@ -296,7 +296,22 @@ class Movement(si.Module):
 	);
 ```
 
-Notice that `last_code` has no type yet when `!=` is called. It works anyway, because the type of `self.code` is known, and that's the one that gets asked. The other way around, `last_code != self.code` works too: `last_code` steps back, because `self.code` has an operator of its own. But if neither of them has a type, Silicon can't know about our `==`, and you get the normal gate. For a Gray code, that's an exception later. For a `Struct` with its own `==`, it's worse: the normal gate can compare Structs, so you get the wrong comparison, without any error. This is a [known problem](../notes/todo.md#operators-of-a-type-are-ignored-if-the-type-isnt-known-yet) that we want to fix. The user guide has more about this problem in the [gotchas](../guide/gotchas.md#the-type-of-a-net-isnt-always-known-in-body).
+Notice that `last_code` has no type yet when `!=` is called. It works anyway, because the type of `self.code` is known, and that's the one that gets asked. The other way around, `last_code != self.code` works too: `last_code` steps back, because `self.code` has an operator of its own. But if neither of them has a type, Silicon can't know about our `==`, and creates the normal gate. This gate remembers which operator it was created for. Later, when it finds out the types in its `body`, it checks if one of them has its own version of that operator (see `check_type_operators` in `gates.py`). If so, that one should've been called, and it's an error:
+
+<!-- error: has its own '__ne__' operator, but it can't be used here -->
+```python
+class SlowMovement(si.Module):
+    clk = si.ClkPort()
+    code = si.Input(Gray(4))
+    moved = si.Output()
+
+    def body(self):
+        new_code = si.Reg(self.code)
+        last_code = si.Reg(new_code)
+        self.moved <<= new_code != last_code
+```
+
+It'd be nicer if the gate could simply call the right operator at this point. That's on the [to-do list](../notes/todo.md). Until then, you need a `Wire` with a type. The user guide has more about this problem in the [gotchas](../guide/gotchas.md#the-type-of-a-net-isnt-always-known-in-body).
 
 # Conversions
 

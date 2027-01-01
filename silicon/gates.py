@@ -141,6 +141,7 @@ class Gate(Module):
 
     def construct(self):
         self.max_input_cnt = None
+        self.unresolved_operators = () # Index of the input and name of the operator, see '_create_operator_gate'
     def generate_output_type(self) -> Optional['NumberMeta']:
         from .number import Number
         common_net_type = get_common_net_type(self.get_inputs().values())
@@ -151,7 +152,23 @@ class Gate(Module):
     def get_operation_str(self) -> str:
         raise NotImplementedError
 
+    def check_type_operators(self) -> None:
+        """
+        Raises an exception if a net type has its own version of the operator that created this gate. It should've been called instead, but
+        that wasn't possible if the type of the operand wasn't known at that time.
+        """
+        inputs = tuple(self.get_inputs().values())
+        for idx, name in self.unresolved_operators:
+            if name in getattr(type(inputs[idx]), "_type_operators", ()):
+                type_name = inputs[idx].get_net_type().__name__
+                raise SyntaxErrorException(
+                    f"{type_name} has its own '{name}' operator, but it can't be used here: the type of the net wasn't known yet when the operator "
+                    f"was called. Silicon only works out the types after 'body' is done. Use a net that has a type, such as "
+                    f"'typed_net = Wire({type_name})' with 'typed_net <<= ...'."
+                )
+
     def body(self) -> None:
+        self.check_type_operators()
         check_inputs_have_type(self, self.get_inputs().keys())
         new_net_type = self.generate_output_type()
         assert not self.output_port.is_specialized() or new_net_type is None
@@ -474,6 +491,7 @@ class prod_gate(NInputGate):
 
 class UnaryGate(Gate):
     def construct(self):
+        super().construct()
         self.max_input_cnt = 1
     def generate_op(self, back_end: 'BackEnd') -> Tuple[str, int]:
         raise NotImplementedError
@@ -664,6 +682,7 @@ class bool_gate(UnaryGate):
 
 class BinaryGate(Gate):
     def construct(self):
+        super().construct()
         self.max_input_cnt = 2
 
     def generate_op(self, back_end: str) -> Tuple[str, int]:

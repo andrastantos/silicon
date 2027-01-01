@@ -7,6 +7,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from typing import *
 
 from silicon import *
+from silicon.gates import eq_gate
 from test_utils import *
 
 import copy
@@ -1690,6 +1691,83 @@ def test_unknown_type_hasattr():
         with pytest.raises(AttributeError, match="has no attribute"):
             Reg(self.pair).__some_name__
     _elaborate_unknown_type(check)
+
+class Packet(Struct):
+    """
+    A type with its own operators: packets are the same if their id is
+    """
+    id = Unsigned(4)
+    age = Unsigned(4)
+    def __eq__(self, other):
+        return self.id == other.id
+    def __radd__(self, other):
+        return self.id + other
+    def __invert__(self):
+        return ~self.id
+    def __lt__(self, other):
+        return self.id < other.id
+
+def _generate_packet_operation(operation):
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Packet)
+        b = Input(Packet)
+        number = Input(Unsigned(4))
+        packets = Input(Array(Packet, 2))
+        y = Output()
+        def body(self):
+            self.y <<= operation(self)
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    return str(rtl)
+
+@pytest.mark.parametrize("operation, name", (
+    (lambda s: Reg(s.a) == Reg(s.b), "__eq__"),
+    (lambda s: Reg(s.a) != Reg(s.b), "__ne__"),
+    (lambda s: Reg(s.a) < Reg(s.b), "__lt__"),
+    (lambda s: Reg(s.a) > Reg(s.b), "__lt__"), # Python calls the '<' of the other operand, if it has no '>'
+    (lambda s: s.number + Reg(s.a), "__radd__"),
+    (lambda s: 3 + Reg(s.a), "__radd__"),
+    (lambda s: ~Reg(s.a), "__invert__"),
+    (lambda s: Reg(s.packets)[0] == Reg(s.packets)[1], "__eq__"),
+))
+def test_type_operator_without_type(operation, name):
+    """
+    The operators of a type can't be called if the type isn't known yet. Using the normal gate instead would be wrong.
+    """
+    with pytest.raises(SyntaxErrorException) as error:
+        _generate_packet_operation(operation)
+    message = " ".join(str(error.value).split())
+    assert f"Packet has its own '{name}' operator, but it can't be used here" in message
+    assert "'typed_net = Wire(Packet)'" in message
+
+@pytest.mark.parametrize("operation, expected", (
+    (lambda s: s.a == s.b, "a_id == b_id;"),
+    (lambda s: s.number + s.a, "a_id + number;"),
+    (lambda s: s.packets[0] == s.packets[1], "packets_element_0_id == packets_element_1_id;"),
+    # Calling the gate directly is not the same as using the operator
+    (lambda s: eq_gate(s.a, s.b), "a_id == b_id && a_age == b_age;"),
+    (lambda s: eq_gate(Reg(s.a), Reg(s.b)), "_id && u_output_port_age == u1_output_port_age;"),
+    # Types without operators of their own
+    (lambda s: Reg(s.number) == Reg(s.number), "u_output_port == u1_output_port;"),
+    (lambda s: Reg(s.a.id) == Reg(s.b.id), "u_output_port == u1_output_port;"),
+))
+def test_type_operator_with_type(operation, expected):
+    assert expected in _generate_packet_operation(operation)
+
+def test_type_operator_wire():
+    """
+    What the error message suggests has to work
+    """
+    def operation(s):
+        a = Wire(Packet)
+        b = Wire(Packet)
+        a <<= Reg(s.a)
+        b <<= Reg(s.b)
+        return a == b
+    assert "assign y = a_1_id == b_1_id;" in _generate_packet_operation(operation)
 
 if __name__ == "__main__":
     #test_select_struct()
