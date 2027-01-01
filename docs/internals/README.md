@@ -4,6 +4,7 @@ These documents are for people who want to change Silicon itself, or who are jus
 
 1. [Overview](overview.md): the way of a design through Silicon, and where to find things in the source code
 2. [Elaboration](elaboration.md): how modules are created and connected, and how every net gets its type
+3. [Names and the netlist](names.md): where names come from, XNets, variants and ranks
 
 The [notes](../notes) directory has older notes about some parts of Silicon. They were written while these parts were being developed: some of them describe ideas that were never implemented, or code that has changed since. If they contradict anything here, don't trust the notes.
 
