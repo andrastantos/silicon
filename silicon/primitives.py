@@ -97,7 +97,7 @@ def _get_and_or_width(value_ports: Iterable[Junction], output_port: Junction) ->
 
 def _zero(output_port: Junction) -> str:
     """The all-0 filler of an and-or select: it must be signed for a signed output, or it makes the whole expression unsigned"""
-    return f"{output_port.get_net_type().length}'{'s' if _is_signed(output_port) else ''}b0"
+    return f"{output_port.get_num_bits()}'{'s' if _is_signed(output_port) else ''}b0"
 
 def _cast_operation(expression: str, precedence: int, output_port: Junction, back_end: 'BackEnd') -> Tuple[str, int]:
     """

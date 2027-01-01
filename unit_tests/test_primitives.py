@@ -6,6 +6,7 @@ sys.path.append(str(Path(__file__).parent / ".."))
 from typing import *
 
 import contextlib
+from itertools import chain
 import pytest
 from silicon import *
 import silicon
@@ -794,6 +795,52 @@ def test_none_with_type():
     _elaborate_with_none(expression).generate(SystemVerilog(rtl))
     assert "assign unknown = 4'hx;" in str(rtl)
     assert "unknown & a" in str(rtl)
+
+@pytest.mark.parametrize("value_count", (2, 3, 8))
+@pytest.mark.parametrize("selector", (Select, SelectOne, SelectFirst))
+def test_select_custom_type(selector, value_count):
+    """
+    Selectors have to work with types that are not derived from Number
+    """
+    class Opaque(silicon.NetType):
+        @classmethod
+        def get_num_bits(cls):
+            return 3
+        @classmethod
+        def result_type(cls, net_types, operation):
+            return cls
+        @classmethod
+        def generate_type_ref(cls, back_end):
+            return "logic [2:0]"
+        @classmethod
+        def generate_net_type_ref(cls, for_junction, back_end):
+            return f"{for_junction.generate_junction_ref(back_end)} {cls.generate_type_ref(back_end)}"
+        @classmethod
+        def get_lhs_name(cls, for_junction, back_end, target_namespace, allow_implicit=True):
+            return target_namespace._impl.netlist.get_xnet_for_junction(for_junction).get_lhs_name(target_namespace, back_end, allow_implicit=allow_implicit)
+        @classmethod
+        def get_rhs_expression(cls, for_junction, back_end, target_namespace, outer_precedence=None, allow_expression=True):
+            xnet = target_namespace._impl.netlist.get_xnet_for_junction(for_junction)
+            return back_end.wrap_expression(*xnet.get_rhs_expression(target_namespace, back_end, allow_expression), outer_precedence)
+
+    class Top(Module):
+        selectors = Input(Unsigned(value_count))
+        a = Input(Opaque)
+        b = Input(Opaque)
+        y = Output()
+        def body(self):
+            values = tuple(self.a if idx % 2 == 0 else self.b for idx in range(value_count))
+            if selector is Select:
+                self.y <<= Select(self.selectors, *values)
+            else:
+                self.y <<= selector(*chain.from_iterable((self.selectors[idx], value) for idx, value in enumerate(values)))
+
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "output logic [2:0] y" in str(rtl)
+    assert "y = " in str(rtl)
 
 if __name__ == "__main__":
     #test_select()
