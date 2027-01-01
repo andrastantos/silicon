@@ -14,7 +14,8 @@ from .auto_input import ClkPort, RstPort
 from .port import Input, Output, Junction, Wire
 from .exceptions import SyntaxErrorException
 from .number import Unsigned
-from .primitives import Reg
+from .primitives import Reg, SelectOne
+from .gates import or_gate
 
 class ApbBaseIf(Interface):
 
@@ -141,3 +142,84 @@ class ApbReg(GenericModule):
         for idx in range(len(self.bitmask), self.apb_bus.prdata.get_net_type().get_num_bits()):
             read_value[idx] <<= 0
         self.apb_bus.prdata <<= read_value
+
+
+class ApbDecoder(GenericModule):
+    """
+    Connects several blocks to an APB bus. Each of them has its own range of addresses:
+
+        decoder = ApbDecoder()
+        decoder.input_port <<= self.apb
+        uart.apb <<= decoder.add_block("uart", base=0x00, size=0x10)
+        timer.apb <<= decoder.add_block("timer", base=0x10, size=0x10)
+
+    Accesses to any other address end right away: writes are ignored and reads return 0. 'decode_error' is 1 for a clock cycle, at the
+    end of such an access.
+
+    There are no registers in this module, so accesses don't take any longer.
+    """
+    input_port = Input()
+    decode_error = Output(logic)
+
+    @dataclass
+    class BlockDesc(object):
+        base: int
+        size: int
+        port: Junction
+
+    def construct(self):
+        self.blocks: Dict[str, 'ApbDecoder.BlockDesc'] = OrderedDict()
+
+    def add_block(self, name: str, base: int, size: int, bus_type: NetType = None) -> Junction:
+        """
+        Creates the port for a block that has the addresses from 'base' to 'base + size - 1', and returns it
+
+        'size' must be a power of two, and 'base' a multiple of it. The block gets the whole address, including the bits that select it.
+
+        If the block was made for shorter addresses, 'bus_type' is the type of its bus. It gets the lower bits in that case.
+        """
+        if name in self.get_ports():
+            raise SyntaxErrorException(f"The decoder already has a port called '{name}'")
+        if size < 1 or size & (size - 1) != 0:
+            raise SyntaxErrorException(f"The size of block '{name}' must be a power of two. It is {size}")
+        if base < 0 or base % size != 0:
+            raise SyntaxErrorException(f"The base address of block '{name}' must be a multiple of its size, 0x{size:x}. It is 0x{base:x}")
+        for other_name, other in self.blocks.items():
+            if base < other.base + other.size and other.base < base + size:
+                raise SyntaxErrorException(f"The addresses of block '{name}' overlap with the ones of block '{other_name}'")
+        port = self.create_named_port(name, port_type=Output, net_type=bus_type)
+        self.blocks[name] = ApbDecoder.BlockDesc(base, size, port)
+        return port
+
+    def body(self):
+        if len(self.blocks) == 0:
+            raise SyntaxErrorException("The decoder has no blocks. Use 'add_block' to add them")
+        bus = self.input_port
+        addr_bits = bus.paddr.get_num_bits()
+        read_data = []
+        ready = []
+        selects = []
+        for name, block in self.blocks.items():
+            if block.base + block.size > 1 << addr_bits:
+                raise SyntaxErrorException(f"The addresses of block '{name}' don't fit into the {addr_bits} address bits of the bus")
+            port = block.port
+            if not port.is_specialized():
+                port.set_net_type(bus.get_net_type())
+            offset_bits = block.size.bit_length() - 1
+            select = bus.paddr[addr_bits-1:offset_bits] == block.base >> offset_bits if offset_bits < addr_bits else 1
+            port_addr_bits = port.paddr.get_num_bits()
+            if port_addr_bits < offset_bits:
+                raise SyntaxErrorException(f"Block '{name}' has 0x{block.size:x} addresses, but its bus only has {port_addr_bits} address bits")
+            port.psel <<= bus.psel & select
+            port.penable <<= bus.penable
+            port.pwrite <<= bus.pwrite
+            port.paddr <<= bus.paddr[port_addr_bits-1:0] if port_addr_bits < addr_bits else bus.paddr
+            port.pwdata <<= bus.pwdata
+            selects.append(select)
+            read_data += (select, port.prdata)
+            ready += (select, port.pready)
+        # The ranges don't overlap, so there's never more than one block selected
+        bus.prdata <<= SelectOne(*read_data, default_port=0)
+        bus.pready <<= SelectOne(*ready, default_port=1)
+        self.decode_error <<= bus.psel & bus.penable & ~or_gate(*selects)
+        del bus, port, select # These would be additional names for the ports in the generated code

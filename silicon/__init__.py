@@ -29,7 +29,7 @@ from .exceptions import IVerilogException
 from .auto_input import AutoInput, ClkPort, ClkEnPort, RstPort, RstValPort
 from .sim_asserts import AssertAlways, AssertOnNegClk, AssertOnClk, AssertOnPosClk
 from .arbiters import RoundRobinArbiter, FixedPriorityArbiter, StickyFixedPriorityArbiter, ArbiterGrantEncoding
-from .apb_bus import ApbIf, ApbBaseIf, ApbReg
+from .apb_bus import ApbIf, ApbBaseIf, ApbReg, ApbDecoder
 from .reg_bank_utils import RegField, RegMapEntry, create_apb_reg_map
 from .one_hot_decode import OneHotDecode
 from . import trivial_adaptor
