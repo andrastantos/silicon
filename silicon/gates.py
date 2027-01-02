@@ -569,6 +569,14 @@ class neg_gate(UnaryGate):
     def get_operation_str(self) -> str:
         return "NEG"
 
+class pos_gate(UnaryGate):
+    """
+    Only needed until the type of the input is known. After that, it's replaced by the operator of the type, or by the input itself.
+    """
+    def get_replacement(self) -> Optional[Callable[[], Any]]:
+        source = self.input_port_0.get_source()
+        return super().get_replacement() or (lambda: source)
+
 class abs_gate(UnaryGate):
     def sim_op(cls, input: Port) -> Any:
         input = _sim_value(input)

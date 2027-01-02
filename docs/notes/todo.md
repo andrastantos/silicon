@@ -26,10 +26,6 @@ class Compare(si.Module):
 
 Always waiting for both types isn't a solution: the result wouldn't have a type in `body` then, so `(vector * (number + 1)).x` wouldn't work anymore.
 
-## Unary plus is ignored if the type isn't known yet
-
-If a type has its own `__pos__`, and the type of `x` isn't known yet, then `+x` is simply `x`. There's no gate for it, so nothing can be replaced later, as it's done for the other operators.
-
 ## The types of most nets could be known earlier
 
 Silicon works out the types after `body` is done. Until then, the result of a `Reg`, a `Select` or any other gate has no type, even if all of its inputs do. Everything that can be turned into a module works anyway, because that learns the type later. But whenever Python itself needs the type during `body`, there's an error: for `si.Reg(pixel).r`, for the methods of a `Struct`, for `len`, or for a loop over a net. The problem with the operators above has the same cause.

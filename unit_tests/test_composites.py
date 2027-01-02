@@ -1955,6 +1955,62 @@ def test_type_operator_without_type_errors(operation, message):
         _simulate_vector_operation(operation, has_type=False)
     assert message in " ".join(str(error.value).split())
 
+class PlusPacket(Struct):
+    """
+    A type with its own unary plus
+    """
+    id = Unsigned(4)
+    age = Unsigned(4)
+    def __pos__(self):
+        return self.id + self.age
+
+def _generate_plus(net_type, operation):
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(net_type)
+        y = Output()
+        def body(self):
+            self.y <<= operation(self.a)
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    return str(rtl).replace("unnamed_wire", "u_output_port") # Only the generated names can be different
+
+def _plus_in_with(a):
+    with Reg(a) as register:
+        return +register
+
+@pytest.mark.parametrize("operation, expected", (
+    (lambda a: +a, "assign y = a_id + a_age;"),
+    (lambda a: +Reg(a), "assign y = u_output_port_id + u_output_port_age;"),
+    (lambda a: ++Reg(a), "assign y = u_output_port_id + u_output_port_age;"), # The second one is for a number
+    (_plus_in_with, "assign y = u_output_port_id + u_output_port_age;"),
+))
+def test_type_operator_unary_plus(operation, expected):
+    assert expected in _generate_plus(PlusPacket, operation)
+
+@pytest.mark.parametrize("net_type", (Unsigned(4), Signed(4), Packet, Array(Unsigned(4), 2)))
+@pytest.mark.parametrize("operation, same", (
+    (lambda a: +a, lambda a: a),
+    (lambda a: +Reg(a), lambda a: Reg(a)),
+    (lambda a: Reg(+Reg(a)), lambda a: Reg(Reg(a))),
+))
+def test_unary_plus_without_operator(net_type, operation, same):
+    """
+    For all other types, it does nothing
+    """
+    assert _generate_plus(net_type, operation) == _generate_plus(net_type, same)
+
+@pytest.mark.parametrize("operation, same", (
+    (lambda a: +a[2:1], lambda a: a[2:1]),
+    (lambda a: +Reg(a)[2:1], lambda a: Reg(a)[2:1]),
+    (lambda a: +(a + 1) + 1, lambda a: (a + 1) + 1),
+    (lambda a: -+Reg(a), lambda a: -Reg(a)),
+))
+def test_unary_plus_expressions(operation, same):
+    assert _generate_plus(Unsigned(4), operation) == _generate_plus(Unsigned(4), same)
+
 def test_type_operator_without_type_names():
     """
     The result can have names, attributes and several sinks, like any other net

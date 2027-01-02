@@ -372,6 +372,12 @@ class JunctionBase(object):
         return self._unary_op(gate, "__neg__")
 
     def __pos__(self) -> Any:
+        from .gates import pos_gate as gate
+        junction = self.get_underlying_junction() if isinstance(self, ScopedPort) else self
+        # Slices aren't junctions, they don't have a type until they are converted to one
+        has_type = isinstance(junction, Junction) and junction.is_specialized()
+        if Context.current() == Context.elaboration and not has_type:
+            return self._unary_op(gate, "__pos__") # The type could have its own version
         return self
 
     def __abs__(self) -> Any:
