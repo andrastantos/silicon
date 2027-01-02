@@ -30,7 +30,7 @@ class GenericAssertOnClk(GenericModule):
                 continue
             if self.clk.get_sim_edge() == self.edge:
                 value = self.input_port.sim_value
-                if not (value == 1): # Not the same as '!= 1': that's not true for X
+                if not value: # Also true for X
                     _fail(self, value, now)
 
 def AssertOnPosClk(assert_wire, message=None):

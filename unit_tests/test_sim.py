@@ -772,6 +772,35 @@ def test_sim_assert_unknown(assert_type, rst, values, fails, expression):
         assert " ".join(str(ex.value).split()).endswith(f"condition failed at {fails}")
 
 @pytest.mark.parametrize("assert_type", (AssertOnClk, AssertOnNegClk, AssertAlways))
+@pytest.mark.parametrize("net_type, value, fails", (
+    (Unsigned(2), 3, False),
+    (Unsigned(2), 0, True),
+    (Signed(1), -1, False),
+    (Number(min_val=0, max_val=3, precision=1), 0.5, False),
+    (Number(min_val=0, max_val=3, precision=1), 0, True),
+))
+def test_sim_assert_wide_condition(assert_type, net_type, value, fails):
+    """Everything is true except for 0, as always in Python"""
+    class top(Module):
+        clk = ClkPort()
+        cond = Input(net_type)
+        out_1 = Output(net_type)
+        def body(self):
+            self.out_1 <<= self.cond
+            assert_type(self.cond, "condition failed")
+        def simulate(self):
+            self.cond <<= value
+            for clk in (0, 1, 0):
+                self.clk <<= clk
+                yield 5
+
+    if fails:
+        with pytest.raises(SimulationException, match="condition failed"):
+            Build.simulation(top, False)
+    else:
+        Build.simulation(top, False)
+
+@pytest.mark.parametrize("assert_type", (AssertOnClk, AssertOnNegClk, AssertAlways))
 def test_sim_assert_location(assert_type):
     """The message has the instance that failed, and the line of the assertion"""
     class Checked(Module):
