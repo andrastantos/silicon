@@ -2,9 +2,9 @@
 
 Problems that we know about, and want to fix.
 
-## Operators of a type can't be used if the type isn't known yet
+## An operator of a type can't use the members of an operand without a type
 
-A net type can have its own operators. They only work if the type of at least one of the operands is known when the operator is called. Inside `body`, that's often not the case: the result of a `Reg`, a `Select` or any gate has no type until later.
+A net type can have its own operators. If no operand has a type when the operator is used in `body`, Silicon calls it later, when the types are known. But if only one of them has a type, the operator is called right away. In this example, `other` has no type, so `other.id` is an error:
 
 ```python
 class Packet(si.Struct):
@@ -21,17 +21,21 @@ class Compare(si.Module):
     same = si.Output()
 
     def body(self):
-        self.same <<= si.Reg(self.a) == si.Reg(self.b)
+        self.same <<= self.a == si.Reg(self.b)
 ```
 
-This is an error, see "Performing an operation" in the chapter about [net types](../internals/types.md#performing-an-operation). (It used to be worse: the normal gate compared `age` as well, without any warning.) You have to use a `Wire` with a type.
-
-Idea, not tried yet: instead of raising an error, the gate could call the operator of the type in its `body`, and pass on the result. `DelayedAdaptor` does the same thing for conversions. Questions to answer first:
-
-- The operator would be called inside the gate, and not in the module of the user. Does a `Reg` in there still find its clock? What happens to the names, and to the generated code?
-- What if the operator returns something that's not a net?
-- This can only solve the problem for operators. Methods and members still need a type.
+Always waiting for both types isn't a solution: the result wouldn't have a type in `body` then, so `(vector * (number + 1)).x` wouldn't work anymore.
 
 ## Unary plus is ignored if the type isn't known yet
 
-The same problem, but without an error: if a type has its own `__pos__`, and the type of `x` isn't known yet, then `+x` is simply `x`. There's no gate for it, so nobody can check it later.
+If a type has its own `__pos__`, and the type of `x` isn't known yet, then `+x` is simply `x`. There's no gate for it, so nothing can be replaced later, as it's done for the other operators.
+
+## The types of most nets could be known earlier
+
+Silicon works out the types after `body` is done. Until then, the result of a `Reg`, a `Select` or any other gate has no type, even if all of its inputs do. Everything that can be turned into a module works anyway, because that learns the type later. But whenever Python itself needs the type during `body`, there's an error: for `si.Reg(pixel).r`, for the methods of a `Struct`, for `len`, or for a loop over a net. The problem with the operators above has the same cause.
+
+Idea, not tried yet: a gate could work out the type of its output as soon as it's created, if the types of its inputs are known. Nets that depend on something that isn't connected yet, such as typeless wires and loops, still wouldn't have a type. Things to look out for:
+
+- This is only possible for gates and primitives. The `body` of a normal module can't be called early, because its parent can still connect more inputs, and `has_driver` would give the wrong answer.
+- Even the ports of a `Reg` can be connected after it was created.
+- The order in which modules are created could change, and with it the names and the order of the lines in the generated code.

@@ -495,6 +495,16 @@ class Module(object):
             return False
         return all(has_exact_width(input, back_end, target_namespace) for input in inputs)
 
+    def get_replacement(self) -> Optional[Callable[[], Any]]:
+        """
+        Called when the types of all inputs are known, before 'body'. Modules with a single output can return a function here, that
+        creates something else to be used instead of them. It's called in the scope of the module that this one is in, and returns what
+        drives the output from then on.
+
+        The default is None: the module is used as it is.
+        """
+        return None
+
     def is_combinational(self) -> bool:
         """
         Returns True if the module is purely combinational, False otherwise
@@ -1275,6 +1285,81 @@ class Module(object):
             # We don't need this anymore, so de-clutter the namespace a little.
             delattr(self, "traced_local_variables")
 
+        def _complete_connections(self, junctions: Sequence[Junction], sub_modules: Sequence['Module']) -> None:
+            """
+            Called after 'junctions' and 'sub_modules' were created in this scope, to take care of everything that's not connected yet
+            """
+            # Go through each junction and make resolve their sources if needed
+            #   This is where we create PhiSlice objects for partial assignments for instance.
+            for junction in junctions:
+                junction.resolve_multiple_sources(self._true_module)
+
+            for sub_module in sub_modules:
+                # handle any pending auto-binds
+                for port in sub_module.get_ports().values():
+                    if port._auto:
+                        port.auto_bind(self._true_module) # If already bound, this is a no-op, so it's safe to call it multiple times
+
+            remaining_local_wires = dict()
+            for wire in self._local_wires.values():
+                # The members of composites can be connected on their own
+                if any(junction.has_sinks() or junction.has_source() for junction in wire.get_all_member_junctions(add_self=True)):
+                    remaining_local_wires[id(wire)] = wire
+                elif not wire.is_member():
+                    # Not needed for the members: either the whole composite is unused, or the other members are the ones that are needed
+                    print(f"WARNING: deleting unused local wire: {wire}")
+            self._local_wires = remaining_local_wires
+
+        _replacement_depth = 0 # How many replacements led to the creation of this module
+
+        def _replace_sub_module(self, old_module: 'Module', replacement: Callable[[], Any], trace: bool) -> Sequence['Module']:
+            """
+            Removes a sub-module, and uses what 'replacement' returns instead of its output. Returns the modules that it has created.
+
+            This happens after our 'body' is done, but the result is the same as if 'replacement' was called there.
+            """
+            MAX_DEPTH = 100
+            depth = old_module._impl._replacement_depth + 1
+            if depth > MAX_DEPTH:
+                raise SyntaxErrorException("An operator of a net type uses itself on nets without a type. This never ends", old_module)
+
+            output = first(old_module.get_outputs().values())
+            for input in old_module.get_inputs().values():
+                input._del_source()
+            old_wires = set(self._local_wires.keys())
+            scope_table = self.netlist.symbol_table[self._true_module]
+            result = None
+            had_name = had_symbol = False
+
+            def replace() -> None:
+                nonlocal result, had_name, had_symbol
+                result = convert_to_junction(replacement())
+                output.turn_into_wire(result, self._true_module)
+                had_name = len(scope_table.get_names(result)) > 0
+                had_symbol = scope_table.exists(result)
+
+            # Collect the new modules on their own, so that they can take the place of the old one
+            old_sub_modules = self._sub_modules
+            self._sub_modules = []
+            self._unordered_sub_modules = []
+            self.call_and_trace(trace, False, replace)
+            self._sub_modules += self._unordered_sub_modules
+            del self._unordered_sub_modules
+            if not had_name and len(scope_table.get_names(output)) > 0:
+                # It's the same net as the output, which has a name already. Another one from the local variables of 'replacement' is too much.
+                scope_table.del_object(result)
+                if had_symbol:
+                    scope_table.add_auto_symbol(result)
+            self._complete_connections(tuple(wire for wire_id, wire in self._local_wires.items() if wire_id not in old_wires), tuple(self._sub_modules))
+
+            new_sub_modules = tuple(self._sub_modules)
+            for sub_module in new_sub_modules:
+                sub_module._impl._replacement_depth = depth
+            idx = first(idx for idx, sub_module in enumerate(old_sub_modules) if sub_module is old_module)
+            self._sub_modules = [*old_sub_modules[:idx], *new_sub_modules, *old_sub_modules[idx + 1:]]
+            self.netlist.unregister_module(old_module)
+            return new_sub_modules
+
         def _elaborate(self, trace: bool) -> None:
             # Recursively go through each new node, add it to the netlist and call its body (which most likely will create more new nodes).
             # The algorithm does a depth-first walk of the netlist hierarchy, eventually resulting in the full network and netlist created
@@ -1302,26 +1387,7 @@ class Module(object):
                         self._sub_modules.append(sub_module)
                     del self._unordered_sub_modules # This will force all subsequent module instantiations (during type-propagation) to directly go to _sub_modules
 
-                    # Go through each junction and make resolve their sources if needed
-                    #   This is where we create PhiSlice objects for partial assignments for instance.
-                    for junction in self.get_junctions():
-                        junction.resolve_multiple_sources(self._true_module)
-
-            for sub_module in self._sub_modules:
-                # handle any pending auto-binds
-                for port in sub_module.get_ports().values():
-                    if port._auto:
-                        port.auto_bind(self._true_module) # If already bound, this is a no-op, so it's safe to call it multiple times
-
-            remaining_local_wires = dict()
-            for wire in self._local_wires.values():
-                # The members of composites can be connected on their own
-                if any(junction.has_sinks() or junction.has_source() for junction in wire.get_all_member_junctions(add_self=True)):
-                    remaining_local_wires[id(wire)] = wire
-                elif not wire.is_member():
-                    # Not needed for the members: either the whole composite is unused, or the other members are the ones that are needed
-                    print(f"WARNING: deleting unused local wire: {wire}")
-            self._local_wires = remaining_local_wires
+                    self._complete_connections(tuple(self.get_junctions()), self._sub_modules)
 
             # Go through each sub-module in a loop, and finalize their interface until everything every Input port type is known
 
@@ -1691,6 +1757,15 @@ class Module(object):
 
                             all_inputs_specialized = all(tuple(input.is_specialized() or input.is_deleted() for input in sub_module._impl.get_input_ports(recursive=True)))
                             if all_inputs_specialized:
+                                replacement = sub_module.get_replacement()
+                                if replacement is not None:
+                                    new_sub_modules = self._replace_sub_module(sub_module, replacement, trace)
+                                    incomplete_sub_modules.remove(sub_module)
+                                    for new_sub_module in new_sub_modules:
+                                        incomplete_sub_modules.add(new_sub_module)
+                                    progress = True
+                                    changes = True
+                                    continue
                                 with Module.Context(sub_module._impl):
                                     print(f"Elaborating {sub_module}")
                                     sub_module._impl._elaborate(trace)

@@ -182,7 +182,7 @@ A method is only a shorter way to write the same expressions: when `body` calls 
 
 The operators work the same way as in any other Python class. `a + b` calls `__add__`, and it's up to you what that means for your type. If you also want to write `3 * vector` and not only `vector * 3`, you need `__rmul__` as well as `__mul__`. And if you define your own `==`, `!=` becomes the opposite of it.
 
-> Side-bar: The [type](types.md) of a net isn't always known inside of `body`. If it's not, Silicon doesn't know about its methods and operators either. The [gotchas](gotchas.md) have a longer explanation, and a few ways around it.
+> Side-bar: The [type](types.md) of a net isn't always known inside of `body`. If it's not, you can't call its methods. Operators are fine in most cases, because Silicon can call them later. The [gotchas](gotchas.md) have a longer explanation, and a few ways around it.
 
 ## Structs in a test-bench
 

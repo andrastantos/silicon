@@ -1723,25 +1723,31 @@ def _generate_packet_operation(operation):
     netlist.generate(SystemVerilog(rtl))
     return str(rtl)
 
-@pytest.mark.parametrize("operation, name", (
-    (lambda s: Reg(s.a) == Reg(s.b), "__eq__"),
-    (lambda s: Reg(s.a) != Reg(s.b), "__ne__"),
-    (lambda s: Reg(s.a) < Reg(s.b), "__lt__"),
-    (lambda s: Reg(s.a) > Reg(s.b), "__lt__"), # Python calls the '<' of the other operand, if it has no '>'
-    (lambda s: s.number + Reg(s.a), "__radd__"),
-    (lambda s: 3 + Reg(s.a), "__radd__"),
-    (lambda s: ~Reg(s.a), "__invert__"),
-    (lambda s: Reg(s.packets)[0] == Reg(s.packets)[1], "__eq__"),
+@pytest.mark.parametrize("operation, expected", (
+    (lambda s, a, b: a == b, "first_id == second_id;"),
+    (lambda s, a, b: a != b, "~ (first_id == second_id);"),
+    (lambda s, a, b: a < b, "first_id < second_id;"),
+    (lambda s, a, b: a > b, "second_id < first_id;"), # Python calls the '<' of the other operand, if it has no '>'
+    (lambda s, a, b: s.number + a, "first_id + number;"),
+    (lambda s, a, b: 3 + a, "first_id + 2'h3;"),
+    (lambda s, a, b: ~a, "~ first_id;"),
+    (lambda s, a, b: Reg(s.packets)[0] == Reg(s.packets)[1], "_output_port_element_0_id == "),
+    (lambda s, a, b: ~(a == b), "~ (first_id == second_id);"),
+    (lambda s, a, b: (a == b) & (b == a), "first_id == second_id & second_id == first_id;"),
+    (lambda s, a, b: Select(a == b, a, b) == b, "== second_id;"),
 ))
-def test_type_operator_without_type(operation, name):
+def test_type_operator_without_type(operation, expected):
     """
-    The operators of a type can't be called if the type isn't known yet. Using the normal gate instead would be wrong.
+    The type of a register isn't known in 'body', so the operators of the type are called later
     """
-    with pytest.raises(SyntaxErrorException) as error:
-        _generate_packet_operation(operation)
-    message = " ".join(str(error.value).split())
-    assert f"Packet has its own '{name}' operator, but it can't be used here" in message
-    assert "'typed_net = Wire(Packet)'" in message
+    def operation_on_registers(s):
+        first = Reg(s.a)
+        second = Reg(s.b)
+        return operation(s, first, second)
+    rtl = _generate_packet_operation(operation_on_registers)
+    assert expected in rtl
+    # That's what the normal gates would compare as well
+    assert "age ==" not in rtl
 
 @pytest.mark.parametrize("operation, expected", (
     (lambda s: s.a == s.b, "a_id == b_id;"),
@@ -1756,6 +1762,48 @@ def test_type_operator_without_type(operation, name):
 ))
 def test_type_operator_with_type(operation, expected):
     assert expected in _generate_packet_operation(operation)
+
+@pytest.mark.parametrize("operation", (
+    lambda a, number: (a * number).x,
+    lambda a, number: (a * Reg(number)).x,
+    lambda a, number: (a * (number + 1)).x,
+    lambda a, number: (Reg(number) * a).x,
+))
+def test_type_operator_with_one_type(operation):
+    """
+    If the type of one operand is known, its operator is called right away, so the result can have a type in 'body' too
+    """
+    class Scalable(Struct):
+        x = Unsigned(4)
+        y = Unsigned(4)
+        def __mul__(self, number):
+            return Scalable((self.x * number)[3:0], (self.y * number)[3:0])
+        def __rmul__(self, number):
+            return self * number
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Scalable)
+        number = Input(Unsigned(4))
+        y = Output()
+        def body(self):
+            self.y <<= operation(self.a, self.number)
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "a_x * " in str(rtl)
+
+@pytest.mark.parametrize("operation", (
+    lambda s: s.a == Reg(s.b),
+    lambda s: Reg(s.a) == s.b,
+))
+def test_type_operator_with_one_type_members(operation):
+    """
+    It's up to the operator if it can work with an operand that has no type yet
+    """
+    with pytest.raises(Exception) as error:
+        _generate_packet_operation(operation)
+    assert "Can't access 'id': the type of this net isn't known yet" in " ".join(str(error.value).split())
 
 def test_type_operator_wire():
     """
@@ -1801,8 +1849,207 @@ def test_type_operator_in_with_without_type():
         with Reg(s.a) as a:
             with Reg(s.b) as b:
                 return a == b
-    with pytest.raises(SyntaxErrorException, match="Packet has its own '__eq__' operator"):
-        _generate_packet_operation(operation)
+    assert "_id == " in _generate_packet_operation(operation)
+
+class Vector(Struct):
+    """
+    A type with operators that are more than a single gate
+    """
+    x = Unsigned(4)
+    y = Unsigned(4)
+    def __add__(self, other):
+        result = Wire(Vector)
+        result.x <<= (self.x + other.x)[3:0]
+        result.y <<= (self.y + other.y)[3:0]
+        return result
+    def __mul__(self, other):
+        product = self.x * other.x + self.y * other.y
+        return Reg(product)
+    def __xor__(self, other):
+        swapped = Wire(Unsigned(4))
+        swapped[1:0] <<= self.x[3:2]
+        swapped[3:2] <<= other.x[1:0]
+        return swapped
+    def __and__(self, other):
+        return self
+    def __or__(self, other):
+        return 1
+    def __lt__(self, other):
+        return self.x + self.y < other.x + other.y
+    def __gt__(self, other):
+        return self.x + other.x # That's not a single bit
+    def __rsub__(self, other):
+        assert type(other) is int
+        return (self.x + other)[3:0]
+    def __rshift__(self, other):
+        return Reg(self) >> Reg(other)
+    def __lshift__(self, other):
+        return (1, 2)
+
+def _simulate_vector_operation(operation, has_type):
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        a = Input(Vector)
+        b = Input(Vector)
+        y = Output()
+        def body(self):
+            if has_type:
+                a = Wire(Vector)
+                b = Wire(Vector)
+                a <<= Reg(self.a)
+                b <<= Reg(self.b)
+            else:
+                a = Reg(self.a)
+                b = Reg(self.b)
+            self.y <<= operation(a, b)
+        def simulate(self):
+            self.rst <<= 1
+            self.clk <<= 0
+            for idx in range(20):
+                self.a <<= (idx * 3 % 16, idx * 7 % 16)
+                self.b <<= (idx * 5 % 16, idx * 11 % 16)
+                yield 5
+                self.clk <<= 1
+                yield 5
+                results.append(repr(self.y.sim_value))
+                self.clk <<= 0
+                self.rst <<= 0
+    results = []
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.generate(SystemVerilog(StrStream()))
+    netlist.simulate(False)
+    return results
+
+@pytest.mark.parametrize("operation", (
+    lambda a, b: a + b,
+    lambda a, b: a + b + a,
+    lambda a, b: a * b, # The register has to find the clock and the reset
+    lambda a, b: (a + b) * (b + a),
+    lambda a, b: a ^ b,
+    lambda a, b: a & b,
+    lambda a, b: a | b,
+    lambda a, b: a < b,
+    lambda a, b: 3 - a,
+    lambda a, b: Select(a < b, a + b, b),
+    lambda a, b: Reg(a + b) + b,
+    lambda a, b: (a ^ b)[3:1],
+))
+def test_type_operator_without_type_simulation(operation):
+    """
+    It makes no difference if the operator is called early or late
+    """
+    results = _simulate_vector_operation(operation, has_type=False)
+    assert results == _simulate_vector_operation(operation, has_type=True)
+    assert results[-1] != "None"
+
+@pytest.mark.parametrize("operation, message", (
+    (lambda a, b: a >> b, "uses itself on nets without a type"),
+    (lambda a, b: a << b, "Don't know how to create Constant from value (1, 2)"),
+    # The result of a comparison is always a single bit
+    (lambda a, b: a > b, "Can't generate adaptor from Number(0...30) to logic"),
+))
+def test_type_operator_without_type_errors(operation, message):
+    with pytest.raises(SyntaxErrorException) as error:
+        _simulate_vector_operation(operation, has_type=False)
+    assert message in " ".join(str(error.value).split())
+
+def test_type_operator_without_type_names():
+    """
+    The result can have names, attributes and several sinks, like any other net
+    """
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Packet)
+        b = Input(Packet)
+        y = Output()
+        z = Output()
+        def body(self):
+            first = Reg(self.a)
+            second = Reg(self.b)
+            same = first == second
+            same.set_rtl_attributes(keep=True)
+            self.is_less = first < second
+            unused = first == first
+            self.y <<= same
+            self.z <<= Reg(same) & self.is_less
+        def simulate(self):
+            self.a <<= (1, 2)
+            self.b <<= (3, 4)
+            self.clk <<= 0
+            yield 5
+            self.clk <<= 1
+            yield 5
+            results.append((self.is_less.sim_value, self.y.sim_value))
+    results = []
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "(* keep *) logic same;" in str(rtl)
+    assert "assign same = first_id == second_id;" in str(rtl)
+    assert "assign is_less = first_id < second_id;" in str(rtl)
+    assert "gate" not in str(rtl)
+    netlist.simulate(False)
+    assert results == [(1, 0)]
+
+def test_type_operator_without_type_generic():
+    """
+    The same module can be used with a type that has its own operators, and with one that doesn't
+    """
+    class Compare(Module):
+        clk = ClkPort()
+        a = Input()
+        b = Input()
+        same = Output()
+        def body(self):
+            self.same <<= Reg(self.a) == Reg(self.b)
+    class Top(Module):
+        clk = ClkPort()
+        a = Input(Packet)
+        b = Input(Packet)
+        c = Input(Unsigned(4))
+        d = Input(Unsigned(4))
+        packets = Output()
+        numbers = Output()
+        def body(self):
+            self.packets <<= Compare(self.a, self.b)
+            self.numbers <<= Compare(self.c, self.d)
+    with Netlist().elaborate() as netlist:
+        Top()
+    rtl = StrStream()
+    netlist.generate(SystemVerilog(rtl))
+    assert "assign same = u_output_port_id == u1_output_port_id;" in str(rtl)
+    assert "assign same = u_output_port == u1_output_port;" in str(rtl)
+
+def test_type_operator_without_type_loop():
+    """
+    An accumulator: the register in the operator breaks the loop
+    """
+    class Top(Module):
+        clk = ClkPort()
+        rst = RstPort()
+        a = Input(Vector)
+        total = Output(Vector)
+        def body(self):
+            self.total <<= Reg(Reg(self.a) + self.total)
+        def simulate(self):
+            self.rst <<= 1
+            self.clk <<= 0
+            self.a <<= (1, 2)
+            for _ in range(6):
+                yield 5
+                self.clk <<= 1
+                yield 5
+                self.clk <<= 0
+                self.rst <<= 0
+            results.append((self.total.x.sim_value, self.total.y.sim_value))
+    results = []
+    with Netlist().elaborate() as netlist:
+        Top()
+    netlist.simulate(False)
+    assert results == [(4, 8)]
 
 if __name__ == "__main__":
     #test_select_struct()

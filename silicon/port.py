@@ -1,6 +1,7 @@
 from abc import abstractmethod
 from typing import Tuple, Dict, Optional, Set, Any, Type, Sequence, Callable, Union
 import inspect
+import operator
 from .net_type import NetType, KeyKind, NetTypeMeta
 from .ordered_set import OrderedSet
 from .exceptions import SyntaxErrorException, SimulationException
@@ -70,6 +71,14 @@ def _get_reflected_name(name: str) -> str:
     """
     return _COMPARISONS.get(name) or f"__r{name[2:]}"
 
+def get_operator_function(name: str) -> Callable:
+    """
+    Returns the function that does the same as the operator. For reflected ones, such as '__radd__', that's the normal one: '+'.
+    """
+    if name not in _BINARY_OPERATORS and name.startswith("__r") and f"__{name[3:]}" in _BINARY_OPERATORS:
+        name = f"__{name[3:]}"
+    return getattr(operator, name)
+
 def _has_type_operator(operand: Any, name: Optional[str]) -> bool:
     """
     Returns True if 'operand' is a net with a known type, and this type has its own version of an operator
@@ -81,14 +90,13 @@ def _has_type_operator(operand: Any, name: Optional[str]) -> bool:
 def _create_operator_gate(gate: type, operands: Sequence[Tuple[Any, Optional[str]]]) -> 'Junction':
     """
     Creates the gate for an operator of a junction. 'operands' has the operands with the name of the operator that they could replace.
+    The name is None if the operand doesn't have one, because it's not a net.
 
-    If the type of an operand isn't known yet, we can't know if it has its own version of the operator. The gate can, later: it has to
-    check the operators in 'unresolved_operators'.
+    If the type of an operand isn't known yet, we can't know if it has its own version of the operator. The gate can, later: see
+    'Gate.get_replacement'.
     """
     output = gate(*(operand for operand, _ in operands))
-    output.get_parent_module().unresolved_operators = tuple(
-        (idx, name) for idx, (operand, name) in enumerate(operands) if not _has_type_operator(operand, name)
-    )
+    output.get_parent_module().replaceable_operands = tuple(operands)
     return output
 
 # The operators of junctions that net types can replace with their own
@@ -765,6 +773,21 @@ class Junction(JunctionBase):
         for cls in inspect.getmro(type(self))[1:]:
             if issubclass(cls, Junction):
                 return cls
+
+    def turn_into_wire(self, source: Any, scope: 'Module') -> None:
+        """
+        Turns the output of a sub-module of 'scope' into a wire of 'scope', driven by 'source'. All of its sinks and names stay the same.
+
+        The sub-module must be removed afterwards: it doesn't have this output anymore.
+        """
+        assert is_output_port(self) and not self.is_composite() and not self.has_source()
+        self.__class__ = create_junction_type(WireJunction, self.get_net_type())
+        self._parent_module = scope
+        scope._impl.register_wire(self)
+        scope_table = scope._impl.netlist.symbol_table[scope]
+        if not scope_table.exists(self):
+            scope_table.add_auto_symbol(self)
+        self.set_source(source, scope)
 
     def set_net_type(self, net_type: Optional[NetType]) -> None:
         # Only allow the net_type to be set if it's not yet set.

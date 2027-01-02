@@ -235,7 +235,7 @@ And these don't:
 - the output of a module that was declared without a type, such as the one that `read` of a memory returns
 - your own typeless outputs and wires
 
-It's not only about members. Without a type, there are no methods and none of the operators that you've defined for a `Struct`. You can't loop over the net or ask for its length, and `get_net_type()` returns `None`. (If you use one of your own operators on a net like that, you get an error message, not the wrong operator.) What always works are connections, slices, and the operators for numbers. Silicon simply works out the details later.
+It's not only about members. Without a type, there are no methods. You can't loop over the net or ask for its length, and `get_net_type()` returns `None`. What always works are connections, slices, and operators. Silicon simply works out the details later. That includes the operators that you've defined for a `Struct`, with one exception: if only one of the operands has a type, your operator is called right away, and it can't use the members of the other one yet.
 
 There are several ways around it. You can often do things in a different order. This works, because `self.pixel` does have a type, and it even saves some flip-flops:
 

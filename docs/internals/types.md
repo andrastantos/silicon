@@ -296,9 +296,10 @@ class Movement(si.Module):
 	);
 ```
 
-Notice that `last_code` has no type yet when `!=` is called. It works anyway, because the type of `self.code` is known, and that's the one that gets asked. The other way around, `last_code != self.code` works too: `last_code` steps back, because `self.code` has an operator of its own. But if neither of them has a type, Silicon can't know about our `==`, and creates the normal gate. This gate remembers which operator it was created for. Later, when it finds out the types in its `body`, it checks if one of them has its own version of that operator (see `check_type_operators` in `gates.py`). If so, that one should've been called, and it's an error:
+Notice that `last_code` has no type yet when `!=` is called. It works anyway, because the type of `self.code` is known, and that's the one that gets asked. The other way around, `last_code != self.code` works too: `last_code` steps back, because `self.code` has an operator of its own.
 
-<!-- error: has its own '__ne__' operator, but it can't be used here -->
+What if neither of them has a type? Then Silicon can't know about our `==`, and creates the normal gate:
+
 ```python
 class SlowMovement(si.Module):
     clk = si.ClkPort()
@@ -311,7 +312,25 @@ class SlowMovement(si.Module):
         self.moved <<= new_code != last_code
 ```
 
-It'd be nicer if the gate could simply call the right operator at this point. That's on the [to-do list](../notes/todo.md). Until then, you need a `Wire` with a type. The user guide has more about this problem in the [gotchas](../guide/gotchas.md#the-type-of-a-net-isnt-always-known-in-body).
+That's the wrong one, so it can't stay. The gate remembers its operands, and the operator that it was created for. When the types of its inputs are known, and before its `body` is called, Silicon asks for its `get_replacement`. If one of the types has its own version of the operator, the gate returns a function that does the operation again, this time with operands that have a type. `_replace_sub_module` in `module.py` calls it, removes the gate, and turns its output into a wire that's driven by the result. Nothing of the gate is left in the generated code:
+
+```verilog
+	GrayEquals u2 (
+		.a(new_code),
+		.b(last_code),
+		.equal(u2_equal)
+	);
+```
+
+The function is called in the scope of `SlowMovement`, and not inside of the gate. So if an operator has a `Reg` in it, that finds the `clk` of `SlowMovement`, the same way as if the operator was called in `body`.
+
+There are a few limits to this:
+
+- Even if the operator is called later, `body` still gets a net without a type. You can't use the members or the methods of the result.
+- The result of a comparison has to be a single bit, because that's what the normal gate has promised already.
+- If only one of the types is known, its operator is called right away, with an operand that has no type. Ours doesn't mind, it only connects it to a `GrayEquals`. But an operator that uses the members of the other operand gives an error. Waiting would solve that, but then the result would never have a type in `body`, even if it has one now.
+
+In these cases, you need a `Wire` with a type. The user guide has more about this problem in the [gotchas](../guide/gotchas.md#the-type-of-a-net-isnt-always-known-in-body).
 
 # Conversions
 

@@ -123,6 +123,19 @@ class ScopeTable(object):
     def del_auto_symbol(self, obj: object) -> None:
         self.auto_symbols.remove(obj)
 
+    def del_object(self, obj: object) -> None:
+        """
+        Removes an object with all of its names
+        """
+        for name in tuple(self.get_hard_names(obj)):
+            self.del_hard_symbol(obj, name)
+        for name in tuple(self.get_soft_names(obj)):
+            self.del_soft_symbol(obj, name)
+        self.hard_names.pop(obj, None)
+        self.soft_names.pop(obj, None)
+        self.auto_symbols.discard(obj)
+        self.named_auto_symbols.discard(obj)
+
     def replace_symbol(self, old_obj: object, new_obj: object) -> None:
         # Replace all mentions of old with new
         if old_obj in self.hard_names:
@@ -330,6 +343,9 @@ class SymbolTable(object):
         except KeyError:
             self.scopes[scope] = ScopeTable()
             return self.scopes[scope]
+
+    def del_scope(self, scope: object) -> None:
+        self.scopes.pop(scope, None)
 
     def make_unique(self, delimiter: Union[str,Callable] = "_") -> None:
         for scope, table in self.scopes.items():

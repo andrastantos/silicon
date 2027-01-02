@@ -1,9 +1,9 @@
 from .module import Module, InlineBlock, InlineExpression
 from typing import Dict, Optional, Tuple, Any, Generator, Union, Callable, Iterable
-from .port import Input, Output, Port, _has_type_operator
+from .port import Input, Output, Port, is_junction_base, get_operator_function, _has_type_operator
 from .number import logic, Number
 from .exceptions import SyntaxErrorException, InvalidPortError
-from .utils import get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits, int_to_str
+from .utils import first, get_common_net_type, check_inputs_have_type, TSimEvent, adjust_precision, NetValue, get_sim_bits, int_to_str
 
 def _is_sim_none(arg: Any) -> bool:
     return arg is None or get_sim_bits(arg.sim_value) is None
@@ -141,7 +141,7 @@ class Gate(Module):
 
     def construct(self):
         self.max_input_cnt = None
-        self.unresolved_operators = () # Index of the input and name of the operator, see '_create_operator_gate'
+        self.replaceable_operands = () # The operands and the names of their operators, see '_create_operator_gate'
     def generate_output_type(self) -> Optional['NumberMeta']:
         from .number import Number
         common_net_type = get_common_net_type(self.get_inputs().values())
@@ -152,23 +152,23 @@ class Gate(Module):
     def get_operation_str(self) -> str:
         raise NotImplementedError
 
-    def check_type_operators(self) -> None:
+    def get_replacement(self) -> Optional[Callable[[], Any]]:
         """
-        Raises an exception if a net type has its own version of the operator that created this gate. It should've been called instead, but
-        that wasn't possible if the type of the operand wasn't known at that time.
+        If a net type has its own version of the operator that created this gate, that should've been called instead. That wasn't
+        possible if the type of the operand wasn't known at that time.
         """
         inputs = tuple(self.get_inputs().values())
-        for idx, name in self.unresolved_operators:
-            if _has_type_operator(inputs[idx], name):
-                type_name = inputs[idx].get_net_type().__name__
-                raise SyntaxErrorException(
-                    f"{type_name} has its own '{name}' operator, but it can't be used here: the type of the net wasn't known yet when the operator "
-                    f"was called. Silicon only works out the types after 'body' is done. Use a net that has a type, such as "
-                    f"'typed_net = Wire({type_name})' with 'typed_net <<= ...'."
-                )
+        if not any(_has_type_operator(input, name) for input, (_, name) in zip(inputs, self.replaceable_operands)):
+            return None
+        operator_function = get_operator_function(first(name for _, name in self.replaceable_operands if name is not None))
+        # Nets come from our inputs, because they have a type by now. Everything else, such as integers, is passed on as it was.
+        operands = tuple(
+            input.get_source() if is_junction_base(operand) else operand
+            for input, (operand, _) in zip(inputs, self.replaceable_operands)
+        )
+        return lambda: operator_function(*operands)
 
     def body(self) -> None:
-        self.check_type_operators()
         check_inputs_have_type(self, self.get_inputs().keys())
         new_net_type = self.generate_output_type()
         assert not self.output_port.is_specialized() or new_net_type is None

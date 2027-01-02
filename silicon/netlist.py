@@ -606,6 +606,14 @@ class Netlist(object):
         self.modules.add(module)
         self.symbol_table[self.get_current_scope()].add_auto_symbol(module)
 
+    def unregister_module(self, module: 'Module'):
+        """
+        Removes a module that turned out to be unnecessary. That's only possible before it's elaborated.
+        """
+        self.modules.remove(module)
+        self.symbol_table[module._impl.parent].del_object(module)
+        self.symbol_table.del_scope(module)
+
     def get_top_level_name(self) -> str:
         """
         Returns the name of the top level module, as decided by elaboration (see 'get_module_class_name')
