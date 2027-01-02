@@ -210,11 +210,13 @@ module GenericRVArbiter (
 	end
 	assign request_progress = output_request_ready & output_request_valid & selector_fifo_input_ready;
 	`ifndef SYNTHESIS
+	`ifndef ALTERA_RESERVED_QIS
 	always @(posedge clk) if (rst === 1'b0) assert (selector_fifo_output_valid |  ~ output_response_valid)
 	`ifndef FORMAL
 		else $fatal(1, "Response FIFO is empty while response is received")
 	`endif
 	;
+	`endif
 	`endif
 	assign binary_requestors = {req4_request_valid, req3_request_valid, req2_request_valid, req1_request_valid};
 	assign req1_response_data = output_response_data;

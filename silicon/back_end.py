@@ -273,6 +273,12 @@ class SystemVerilog(BackEnd):
             value = value.replace(char, escaped)
         return f'"{value}"'
 
+    def _hide_from_synthesis(self, code: str) -> str:
+        """
+        Many synthesis tools define SYNTHESIS. Quartus doesn't, but it has a macro of its own. Gowin has neither, but it ignores assertions.
+        """
+        return f"`ifndef SYNTHESIS\n`ifndef ALTERA_RESERVED_QIS\n{code}`endif\n`endif\n"
+
     def generate_clocked_assert(self, edge: 'EdgeType', clk: str, rst: Optional[str], condition: str, message: str) -> str:
         """
         Returns the code that checks 'condition' at every 'edge' of 'clk', but not during reset, or if it's unknown if we're in reset.
@@ -284,14 +290,12 @@ class SystemVerilog(BackEnd):
         edge_name = {EdgeType.Positive: "posedge", EdgeType.Negative: "negedge"}[edge]
         reset_test = "" if rst is None else f"if ({rst} === 1'b0) "
         message = self.generate_string(message.replace("%", "%%")) # It's a format string
-        return (
-            f"`ifndef SYNTHESIS\n"
+        return self._hide_from_synthesis(
             f"always @({edge_name} {clk}) {reset_test}assert ({condition})\n"
             f"`ifndef FORMAL\n"
             f"\telse $fatal(1, {message})\n"
             f"`endif\n"
             f";\n"
-            f"`endif\n"
         )
 
     def generate_combinational_assert(self, name: str, rst: Optional[str], condition: str, message: str) -> str:
@@ -310,19 +314,17 @@ class SystemVerilog(BackEnd):
         while re.search(rf"\b{net_name}\b", failed) is not None:
             net_name += "_"
         message = self.generate_string(message.replace("%", "%%")) # It's a format string
-        return (
-            f"`ifndef SYNTHESIS\n"
+        return self._hide_from_synthesis(
             f"`ifdef FORMAL\n"
             f"always @(*) {reset_test}assert ({condition});\n"
             f"`else\n"
-            f"if (1) begin : {name}\n"
+            f"generate if (1) begin : {name}\n" # Quartus doesn't accept it without the 'generate'
             f"\tlogic {net_name};\n"
             f"\t/* verilator lint_off COMBDLY */\n" # It's an error otherwise: this is an unusual place for a '<='
             f"\talways_comb {net_name} <= {failed};\n"
             f"\t/* verilator lint_on COMBDLY */\n"
             f"\talways @({net_name}) assert (!{net_name}) else $fatal(1, {message});\n"
-            f"end\n"
-            f"`endif\n"
+            f"end endgenerate\n"
             f"`endif\n"
         )
 

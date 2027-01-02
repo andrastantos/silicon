@@ -217,16 +217,18 @@ def test_assert_always_rtl():
     assert "Generic" not in rtl
     assert """
 `ifndef SYNTHESIS
+`ifndef ALTERA_RESERVED_QIS
 `ifdef FORMAL
 always @(*) if (rst === 1'b0) assert (failed);
 `else
-if (1) begin : u
+generate if (1) begin : u
 logic failed_;
 /* verilator lint_off COMBDLY */
 always_comb failed_ <= rst === 1'b0 && (failed) !== 1'b1;
 /* verilator lint_on COMBDLY */
 always @(failed_) assert (!failed_) else $fatal(1, "first");
-end
+end endgenerate
+`endif
 `endif
 `endif
 """ in rtl.replace("\t", "")
@@ -249,11 +251,13 @@ def test_assert_rtl():
     assert "Generic" not in rtl
     assert """
 `ifndef SYNTHESIS
+`ifndef ALTERA_RESERVED_QIS
 always @(posedge clk) if (rst === 1'b0) assert (level <= 4'ha)
 `ifndef FORMAL
 else $fatal(1, "The level is too high")
 `endif
 ;
+`endif
 `endif
 """ in rtl.replace("\t", "")
     assert "always @(negedge clk) if (rst === 1'b0) assert (a != 2'h3)" in rtl

@@ -384,17 +384,19 @@ The assertions are in the generated code as well. So the assumptions of your mod
 
 ```verilog
 	`ifndef SYNTHESIS
+	`ifndef ALTERA_RESERVED_QIS
 	always @(posedge clk) if (rst === 1'b0) assert (level <= 4'ha)
 	`ifndef FORMAL
 		else $fatal(1, "The level is too high")
 	`endif
 	;
 	`endif
+	`endif
 ```
 
 (`AssertAlways` looks a bit more complicated, because it has to wait until everything that changes at the same time has settled.)
 
-The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The `` `ifndef SYNTHESIS `` hides it from the synthesis tools, as long as they define that macro. Yosys does. If yours doesn't, define it in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
+The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The first two lines hide it from the synthesis tools. Many of them define `SYNTHESIS`, as Yosys does. Quartus doesn't, but it has the other macro. Gowin has neither: it ignores the assertions, with a warning for each of them. If you don't want to see those, or if another tool has a problem with the assertions, define `SYNTHESIS` in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
 
 There are two small differences. Verilator doesn't know about unknown values, so it can't find them. And in Verilog, it's also a falling edge if the clock gets its first value, and that's 0. If there's no reset, `AssertOnNegClk` can fail right at the beginning because of that.
 
