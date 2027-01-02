@@ -396,11 +396,11 @@ The assertions are in the generated code as well. So the assumptions of your mod
 
 (`AssertAlways` looks a bit more complicated, because it has to wait until everything that changes at the same time has settled.)
 
-The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The first two lines hide it from the synthesis tools. Many of them define `SYNTHESIS`, as Yosys does. Quartus doesn't, but it has the other macro. Gowin has neither: it ignores the assertions, with a warning for each of them. If you don't want to see those, or if another tool has a problem with the assertions, define `SYNTHESIS` in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
+The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The first two lines hide it from the synthesis tools. Many of them define `SYNTHESIS`, as Yosys does. Quartus doesn't, but it has the other macro. If your tool has neither, define `SYNTHESIS` in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
 
 There are two small differences. Verilator doesn't know about unknown values, so it can't find them. And in Verilog, it's also a falling edge if the clock gets its first value, and that's 0. If there's no reset, `AssertOnNegClk` can fail right at the beginning because of that.
 
-If you don't want any of this, you can turn it off in the [back-end](rtl.md#synthesis-tools):
+`QuartusSystemVerilog` and `GowinSystemVerilog` leave out the assertions, because these tools have no use for them. You can do the same for every other [back-end](rtl.md#synthesis-tools), or turn them on again with `True`:
 
 ```python
 back_end = si.SystemVerilog()

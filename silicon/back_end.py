@@ -695,6 +695,11 @@ class GowinSystemVerilog(SystemVerilog):
     """
     SystemVerilog with the attributes for GowinSynthesis
     """
+    def __init__(self, stream_class = File):
+        super().__init__(stream_class)
+        # Gowin would ignore them, with a warning for each
+        self.support_asserts = False
+
     def mark_synchronizer(self, net: 'Junction') -> Dict[str, Union[str, int]]:
         return {"syn_preserve": 1}
 
@@ -716,6 +721,8 @@ class QuartusSystemVerilog(SystemVerilog):
     def __init__(self, stream_class = File, *, block_ram: Optional[str] = None):
         super().__init__(stream_class)
         self.block_ram = block_ram
+        # This code is only for Quartus, which wouldn't see them anyway
+        self.support_asserts = False
 
     def mark_memory_style(self, memory: 'Memory', style: MemoryStyle) -> Dict[str, Union[str, int]]:
         name = "romstyle" if memory.is_rom() else "ramstyle"

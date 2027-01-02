@@ -20,8 +20,8 @@ X = None
 
 requires_iverilog = pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="needs Icarus Verilog")
 
-def _generate(top_class, **switches):
-    back_end = SystemVerilog(StrStream())
+def _generate(top_class, back_end_type=SystemVerilog, **switches):
+    back_end = back_end_type(StrStream())
     for name, value in switches.items():
         setattr(back_end, name, value)
     with Netlist().elaborate() as netlist:
@@ -279,6 +279,30 @@ def test_assert_rtl_switch():
                     AssertAlways(self.a <= 10)
         return top
     assert _generate(create(True), support_asserts=False) == _generate(create(False))
+
+@pytest.mark.parametrize("back_end_type, has_asserts", (
+    (SystemVerilog, True),
+    (YosysSystemVerilog, True),
+    (VivadoSystemVerilog, True),
+    (QuartusSystemVerilog, False),
+    (GowinSystemVerilog, False),
+))
+def test_assert_rtl_back_ends(back_end_type, has_asserts):
+    """
+    Some of the synthesis tools don't do anything with assertions, but it's still possible to turn them on
+    """
+    class top(Module):
+        clk = ClkPort()
+        a = Input(Unsigned(4))
+        y = Output(Unsigned(4))
+        def body(self):
+            self.y <<= Reg(self.a)
+            AssertOnClk(self.a <= 10)
+            AssertAlways(self.a <= 10)
+    def generate(**switches):
+        return _generate(top, back_end_type, **switches).count("assert (")
+    assert generate() == (3 if has_asserts else 0) # 'AssertAlways' has two versions
+    assert generate(support_asserts=True) == 3
 
 def test_assert_rtl_only():
     """
