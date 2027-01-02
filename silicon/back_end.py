@@ -196,6 +196,7 @@ class SystemVerilog(BackEnd):
         self.support_always_ff = True
         self.support_unique_case = True
         self.support_cast = True
+        self.support_asserts = True
         self.yosys_fix = False
         self.indent_level = 0
 
@@ -260,14 +261,38 @@ class SystemVerilog(BackEnd):
             if value is True:
                 return name
             if isinstance(value, str):
-                for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n")):
-                    value = value.replace(char, escaped)
-                return f'{name} = "{value}"'
+                return f"{name} = {self.generate_string(value)}"
             return f"{name} = {int(value)}"
 
         if len(attributes) == 0:
             return ""
         return f"(* {', '.join(generate_attribute(name, value) for name, value in attributes.items())} *) "
+
+    def generate_string(self, value: str) -> str:
+        for char, escaped in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n")):
+            value = value.replace(char, escaped)
+        return f'"{value}"'
+
+    def generate_clocked_assert(self, edge: 'EdgeType', clk: str, rst: Optional[str], condition: str, message: str) -> str:
+        """
+        Returns the code that checks 'condition' at every 'edge' of 'clk', but not during reset, or if it's unknown if we're in reset.
+
+        This isn't an 'assert property', because neither Icarus nor Yosys supports that. Synthesis tools shouldn't see any of it. Yosys
+        understands the assert if it's used for formal verification, but not the 'else'.
+        """
+        from .port import EdgeType
+        edge_name = {EdgeType.Positive: "posedge", EdgeType.Negative: "negedge"}[edge]
+        reset_test = "" if rst is None else f"if ({rst} === 1'b0) "
+        message = self.generate_string(message.replace("%", "%%")) # It's a format string
+        return (
+            f"`ifndef SYNTHESIS\n"
+            f"always @({edge_name} {clk}) {reset_test}assert ({condition})\n"
+            f"`ifndef FORMAL\n"
+            f"\telse $fatal(1, {message})\n"
+            f"`endif\n"
+            f";\n"
+            f"`endif\n"
+        )
 
     def signed_cast(self, expression: str) -> str:
         return f"$signed({expression})"

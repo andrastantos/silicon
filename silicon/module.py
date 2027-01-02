@@ -101,7 +101,7 @@ class InlineStatement(InlineBlock):
     def get_inline_assignments(self, back_end: 'BackEnd') -> str:
         return self.statement
     def inline(self, scope: 'Module', netlist: 'Netlist', back_end: 'BackEnd') -> Optional[str]:
-        return self.statement
+        return self.statement if self.statement != "" else None
 
 class InlineComposite(InlineBlock):
     def __init__(self, target_port: Port, member_inlines: Sequence[InlineBlock] = []):

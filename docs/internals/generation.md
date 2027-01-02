@@ -129,7 +129,7 @@ There are three modules in this line: the two gates and the `InlineParity`.
 | Class              | What it is                                                                                             |
 |--------------------|--------------------------------------------------------------------------------------------------------|
 | `InlineExpression` | an expression without an assignment. Others can use it in their own expressions. Most gates do this     |
-| `InlineStatement`  | complete code with an assignment, such as the `always_ff` of a `Reg`, or the `case` of a large `Select` |
+| `InlineStatement`  | complete code, such as the `always_ff` of a `Reg`, the `case` of a large `Select`, or an assertion     |
 | `InlineComposite`  | a collection of the other two, for the members of a composite                                          |
 
 If it yields nothing, the module can't be inlined. That's what the normal `Module` does.
@@ -232,7 +232,7 @@ None of these are theoretical: if you leave out any of the three corrections, a 
 
 The back-end is passed to every method in this chapter. There's one for each of the synthesis tools, and all of them are derived from `SystemVerilog`, which has the default for everything.
 
-They have two ways to change the code. The first one is a set of switches, such as `support_always_ff`, `support_unique_case` or `support_enum`. The primitives ask them before they write something that not every tool understands. You can set these for any back-end:
+They have two ways to change the code. The first one is a set of switches, such as `support_always_ff`, `support_unique_case`, `support_asserts` or `support_enum`. The primitives ask them before they write something that not every tool understands. You can set these for any back-end:
 
 ```python
 def generate(top_class, back_end_class, **switches):

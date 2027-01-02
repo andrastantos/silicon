@@ -380,7 +380,31 @@ silicon.exceptions.SimulationException: GenericAssertOnClk instance VolumeTest.u
 
 The level was already too high at the first clock edge, at 5 ns. Nothing happened there, because the reset was still active.
 
-The assertions are for Silicon's own simulator. In the generated code, each of them is an instance of an empty module, which the synthesis tools remove.
+`AssertOnClk` and `AssertOnNegClk` are in the generated code as well. So the assumptions of your module are checked even if it's a part of somebody else's Verilog design:
+
+```verilog
+	`ifndef SYNTHESIS
+	always @(posedge clk) if (rst === 1'b0) assert (level <= 4'ha)
+	`ifndef FORMAL
+		else $fatal(1, "The level is too high")
+	`endif
+	;
+	`endif
+```
+
+The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The `` `ifndef SYNTHESIS `` hides it from the synthesis tools, as long as they define that macro. Yosys does. If yours doesn't, define it in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
+
+There are two small differences. Verilator doesn't know about unknown values, so it can't find them. And in Verilog, it's also a falling edge if the clock gets its first value, and that's 0. If there's no reset, `AssertOnNegClk` can fail right at the beginning because of that.
+
+If you don't want any of this, you can turn it off in the [back-end](rtl.md#synthesis-tools):
+
+```python
+back_end = si.SystemVerilog()
+back_end.support_asserts = False
+si.Build.generate_rtl(Volume, "volume.sv", back_end=back_end)
+```
+
+`AssertAlways` only works in Silicon's own simulator for now. In the generated code, it's an instance of an empty module, which the synthesis tools remove.
 
 # Models of other hardware
 

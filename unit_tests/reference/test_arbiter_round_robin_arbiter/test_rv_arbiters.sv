@@ -210,6 +210,13 @@ module GenericRVArbiter (
 			default: output_response_ready = 1'hx;
 		endcase
 	end
+	`ifndef SYNTHESIS
+	always @(posedge clk) if (rst === 1'b0) assert (selector_fifo_output_valid |  ~ output_response_valid)
+	`ifndef FORMAL
+		else $fatal(1, "Response FIFO is empty while response is received")
+	`endif
+	;
+	`endif
 	assign binary_requestors = {req4_request_valid, req3_request_valid, req2_request_valid, req1_request_valid};
 	assign req1_response_data = output_response_data;
 	assign req2_response_data = output_response_data;
@@ -239,12 +246,6 @@ module GenericRVArbiter (
 		.restart(u61_output_port)
 	);
 
-	GenericAssertOnClk u52 (
-		.clk(clk),
-		.rst(rst),
-		.input_port(selector_fifo_output_valid |  ~ output_response_valid)
-	);
-
 	assign selector_fifo_output_ready = response_progress;
 	assign req_port_ready = req4_request_ready;
 	assign rsp_port_valid = req4_response_valid;
@@ -254,18 +255,6 @@ module GenericRVArbiter (
 	assign grant = selected_port;
 	assign selector_fifo_input_data = selected_port;
 	assign u61_output_port = 1'h0;
-endmodule
-
-
-////////////////////////////////////////////////////////////////////////////////
-// GenericAssertOnClk
-////////////////////////////////////////////////////////////////////////////////
-module GenericAssertOnClk (
-	input logic clk,
-	input logic rst,
-	input logic input_port
-);
-
 endmodule
 
 
