@@ -545,6 +545,8 @@ si.Build.simulation(PeakLog, False)
 
 The second number is called the *delta*. Several things can happen one after the other at the same time. It tells you which round it was.
 
+If there are more than 10,000 rounds without any time passing, the simulation ends with an error. Most of the time, that's a loop that never settles. But if your test-bench tries all the values of a 16-bit input with a `yield 0` after each of them, there's nothing wrong with it. In this case, set `max_deltas` to a higher number for `Build.simulation` or `simulate`, or simply `yield 1`.
+
 # Summary
 
 1. `simulate` is a generator. `yield` a number to wait for some time, or one or more nets to wait for a change.

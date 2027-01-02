@@ -140,7 +140,7 @@ si.Build.simulation(SlowShortcut, False)
    10:2 5 + 6
 ```
 
-Now everything has rank 0, and `Sum` runs twice every time. At 10, it calculates `5 + 2` first, and that's wrong. The result is still right in the end, but we've lost more than some time: nothing would find a combinational loop through these modules. If such a loop never settles, the simulation hangs. Time stands still, and the values change forever.
+Now everything has rank 0, and `Sum` runs twice every time. At 10, it calculates `5 + 2` first, and that's wrong. The result is still right in the end, but we've lost more than some time: nothing would find a combinational loop through these modules. If such a loop never settles, time stands still, and the values change forever. The simulator gives up after 10,000 rounds (`max_deltas`) at the same point in time, and raises an exception with the names of the nets that are still changing.
 
 So if you forget `is_combinational` in a primitive, you won't get an error. It just gets slower, and you lose the check for loops.
 

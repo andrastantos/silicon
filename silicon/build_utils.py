@@ -57,19 +57,19 @@ class Build:
         return netlist
 
     @staticmethod
-    def simulation(top_class: Callable, vcd_filename: Union[str, Path, None, Literal[False]] = None, *, add_unnamed_scopes: bool = False, compiled: bool = True):
+    def simulation(top_class: Callable, vcd_filename: Union[str, Path, None, Literal[False]] = None, *, add_unnamed_scopes: bool = False, compiled: bool = True, max_deltas: Optional[int] = 10000):
         """
         Elaborates and simulates 'top_class'.
 
         The waveform is saved into 'vcd_filename'. The default is the lower-case name of the class. If it's False, no waveform is saved,
-        which makes the simulation faster.
+        which makes the simulation faster. See 'Netlist.simulate' for the other parameters.
         """
         if vcd_filename is None:
             vcd_filename = top_class.__name__.lower()
         Build.clear()
         with Netlist().elaborate() as netlist:
             top = top_class()
-        netlist.simulate(vcd_filename, add_unnamed_scopes=add_unnamed_scopes, compiled=compiled)
+        netlist.simulate(vcd_filename, add_unnamed_scopes=add_unnamed_scopes, compiled=compiled, max_deltas=max_deltas)
 
     @staticmethod
     def clear():

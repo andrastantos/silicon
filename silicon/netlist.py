@@ -810,7 +810,8 @@ class Netlist(object):
         timescale='1ns',
         signal_pattern: str = ".",
         add_unnamed_scopes: bool = False,
-        compiled: bool = True
+        compiled: bool = True,
+        max_deltas: Optional[int] = 10000
     ) -> int:
         """
         Simulates the netlist.
@@ -820,9 +821,12 @@ class Netlist(object):
 
         If 'compiled' is set, modules that have a 'get_sim_expressions' method are simulated by a function that is generated from that.
         This is a lot faster than their 'simulate' method, with the same results. Turn it off to debug the 'simulate' method of such modules.
+
+        If there are more than 'max_deltas' deltas at the same point in time, the simulation ends with an exception: this is most likely a
+        loop that never settles. None means that there's no limit.
         """
         from .simulator import Simulator
-        with Simulator(self, str(vcd_file_name) if vcd_file_name is not False else False, timescale, compiled) as context:
+        with Simulator(self, str(vcd_file_name) if vcd_file_name is not False else False, timescale, compiled, max_deltas) as context:
             context.dump_signals(signal_pattern=signal_pattern, add_unnamed_scopes=add_unnamed_scopes)
             return context.simulate(end_time)
 

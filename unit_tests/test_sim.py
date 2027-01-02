@@ -1083,6 +1083,114 @@ def test_sim_zero_delay_in_primitive(is_combinational):
         netlist.simulate(False, compiled=compiled)
         assert results == [0, 1, 0]
 
+class _LoopInverter(Module):
+    """Doesn't say that it's combinational, so nobody finds the loop during elaboration"""
+    a = Input(logic)
+    y = Output(logic)
+
+    def body(self):
+        pass
+
+    def simulate(self):
+        self.y <<= 0
+        while True:
+            yield self.a
+            self.y <<= None if self.a.sim_value is None else 1 - self.a.sim_value
+
+def _simulate(top_class, **kwargs):
+    with Netlist().elaborate() as netlist:
+        top_class()
+    netlist.simulate(False, **kwargs)
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_sim_endless_loop(compiled):
+    class top(Module):
+        start = Input(logic)
+        settled = Output(logic)
+
+        def body(self):
+            feedback = Wire(logic)
+            first = _LoopInverter(feedback)
+            feedback <<= Select(self.start, 0, first)
+            self.settled <<= ~self.start
+
+        def simulate(self):
+            self.start <<= 0
+            yield 10
+            self.start <<= 1
+            yield 10
+            assert False, "The simulation should never get here"
+
+    with pytest.raises(SimulationException) as error:
+        _simulate(top, compiled=compiled)
+    message = " ".join(str(error.value).split())
+    assert "doesn't get any further than 10: there were more than 10000 deltas" in message
+    assert "These nets are still changing: top.first, top.feedback." in message
+
+def test_sim_endless_loop_many_nets():
+    class top(Module):
+        y = Output(logic)
+
+        def body(self):
+            nets = [_LoopInverter() for _ in range(15)]
+            for net in nets:
+                net.a <<= net.y
+            self.y <<= nets[0].y
+
+    with pytest.raises(SimulationException) as error:
+        _simulate(top)
+    assert "and 5 more." in " ".join(str(error.value).split())
+
+def test_sim_endless_yield():
+    class top(Module):
+        a = Input(logic)
+
+        def simulate(self):
+            self.a <<= 1
+            while True:
+                yield 0
+
+    with pytest.raises(SimulationException) as error:
+        _simulate(top)
+    message = " ".join(str(error.value).split())
+    assert "No net is changing anymore, but these still yield 0:" in message
+    assert "top.simulate." in message
+
+def test_sim_max_deltas():
+    class top(Module):
+        a = Input(Unsigned(16))
+
+        def simulate(self, simulator):
+            for value in range(20000):
+                self.a <<= value
+                yield 0
+                assert self.a == value
+            finished.append(simulator.delta)
+
+    finished = []
+    with pytest.raises(SimulationException, match=r"more\s+than\s+10000\s+deltas"):
+        _simulate(top)
+    with pytest.raises(SimulationException, match=r"more\s+than\s+19998\s+deltas"):
+        _simulate(top, max_deltas=19998)
+    assert finished == []
+    _simulate(top, max_deltas=19999) # The first one is still delta 0
+    _simulate(top, max_deltas=None)
+    Build.simulation(top, False, max_deltas=None)
+    assert finished == [19999] * 3
+
+def test_sim_max_deltas_restarts():
+    """Only the deltas at the same point in time count"""
+    class top(Module):
+        a = Input(logic)
+
+        def simulate(self):
+            for _ in range(10):
+                for _ in range(8):
+                    yield 0
+                yield 1
+
+    _simulate(top, max_deltas=10)
+
 @pytest.mark.parametrize("wait_for", ("time", "net", "sequence", "edge"))
 def test_sim_order_at_same_time(wait_for):
     """Modules that run at the same time always do so in the order in which they started to wait, which is the order of their creation here"""

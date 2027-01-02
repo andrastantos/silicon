@@ -346,9 +346,35 @@ class Simulator(object):
                 if not self.generators:
                     break
                 sim_context.inc_delta()
+                if sim_context.simulator.max_deltas is not None and sim_context.delta > sim_context.simulator.max_deltas:
+                    raise self._too_many_deltas(sim_context, now)
                 self.current_rank = -1
                 self.next_ranks = sorted(self.generators.keys()) # A sorted list is a valid heap
             assert len(self.generators) == 0
+
+        def _too_many_deltas(self, sim_context: 'SimulatorContext', now: int) -> SimulationException:
+            MAX_NAMES = 10
+
+            def join_names(names: Sequence[str]) -> str:
+                return ", ".join(names[:MAX_NAMES]) + (f" and {len(names) - MAX_NAMES} more" if len(names) > MAX_NAMES else "")
+
+            # Nets that have only changed at the beginning don't belong to the loop
+            netlist = sim_context.simulator.netlist
+            changing_nets = OrderedDict() # Several nets can share the same state
+            for xnet in netlist.xnets:
+                state = xnet.sim_state
+                if state._last_changed == now and state._last_changed_delta > sim_context.delta // 2:
+                    changing_nets.setdefault(id(state), xnet)
+            if changing_nets:
+                reason = f"These nets are still changing: {join_names([xnet.get_diagnostic_name(netlist) for xnet in changing_nets.values()])}."
+            else:
+                generators = (generator for generators in self.generators.values() for generator in generators)
+                names = tuple(OrderedDict.fromkeys(generator.gi_code.co_qualname for generator in generators))
+                reason = f"No net is changing anymore, but these still yield 0: {join_names(names)}."
+            return SimulationException(
+                f"The simulation doesn't get any further than {now}: there were more than {sim_context.simulator.max_deltas} deltas at this time. "
+                f"{reason} If this is not an endless loop, set 'max_deltas' to a higher value, or to None for no limit."
+            )
 
     class SimulatorContext(object):
         def __init__(self, simulator: 'Simulator', vcd_stream: Optional[IO], timescale: str):
@@ -551,13 +577,14 @@ class Simulator(object):
                 # All value changes are already recorded. What's missing is the end of the simulation, if nothing changed at that time.
                 self.vcd_writer.close(self.now)
 
-    def __init__(self, netlist: Netlist, vcd_file: Union[IO, str, Path, Literal[False]], timescale='1ns', compiled: bool = True):
+    def __init__(self, netlist: Netlist, vcd_file: Union[IO, str, Path, Literal[False]], timescale='1ns', compiled: bool = True, max_deltas: Optional[int] = 10000):
         self.timeline: List['Simulator.Event'] = []
         self.current_event: Optional[Simulator.Event] = None
 
         self.vcd_file = vcd_file if vcd_file is not False else None # No waveform
         self.timescale = timescale
         self.compiled = compiled # See sim_compiler.py
+        self.max_deltas = max_deltas # None, if there's no limit
         self.context = None
         self.top_level = netlist.top_level
         self.netlist = netlist
