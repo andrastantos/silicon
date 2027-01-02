@@ -506,7 +506,6 @@ class Netlist(object):
         from .module import Module
         rank_map: Dict[Module, int] = OrderedDict()
         rank_list: List[Set[Module]] = []
-        xnet_trace: List[XNet] = []
 
         def get_sourced_xnets(module: Module) -> Set[XNet]:
             xnets = OrderedSet()
@@ -527,45 +526,44 @@ class Netlist(object):
                         xnets.add(xnet)
             return xnets
 
-        def _rank_module(module: Module, xnet: Optional[XNet] = None, iter_level: int = 0) -> int:
-            assert module is not None
-            if xnet is not None:
-                xnet_trace.append(xnet)
-            assert iter_level < 100
-            if module in rank_map:
-                if xnet is not None: xnet_trace.pop()
-                return rank_map[module]
-            # Check for loops (i.e. if graph truly is a DAG)
-            if module in visited_modules:
-                def xnet_trace_names():
-                    return "\n    ".join(xnet.get_diagnostic_name(self) for xnet in xnet_trace)
-                raise SyntaxErrorException(f"Combinational loop found:\n    {xnet_trace_names()}")
-            visited_modules.add(module)
+        def get_drivers(module: Module) -> Sequence[Tuple[Module, XNet]]:
+            """
+            Returns the modules that must have a lower rank than 'module', and the nets they are connected through
+            """
             if not module.is_combinational():
-                rank = 0
-            else:
-                source_xnets = get_sinked_xnets(module)
-                if len(source_xnets) == 0:
-                    rank = 0
-                else:
-                    sources = OrderedSet((source_xnet.get_source(), source_xnet) for source_xnet in source_xnets if source_xnet.get_source() is not None)
-                    source_modules = OrderedSet((source[0].get_parent_module(), source[1]) for source in sources if source[0].get_parent_module() is not None)
-                    if len(source_modules) == 0:
-                        rank = 0
-                    else:
-                        assert None not in source_modules
-                        rank = max(_rank_module(source_module[0], source_module[1], iter_level + 1) + 1 for source_module in source_modules)
-            rank_map[module] = rank
-            while len(rank_list) <= rank:
-                rank_list.append(OrderedSet())
-            rank_list[rank].add(module)
-            if xnet is not None: xnet_trace.pop()
-            visited_modules.remove(module)
-            return rank
+                return ()
+            sources = tuple((xnet.get_source(), xnet) for xnet in get_sinked_xnets(module))
+            return tuple((source.get_parent_module(), xnet) for source, xnet in sources if source is not None and source.get_parent_module() is not None)
 
-        for module in self.modules:
-            visited_modules = set()
-            _rank_module(module)
+        # This walks the drivers depth-first. It's not recursive, because Python would run out of stack in a long chain of logic.
+        for start_module in self.modules:
+            if start_module in rank_map:
+                continue
+            # The modules on the way from 'start_module', the net we arrived through, the drivers, and the drivers that are still to be visited
+            drivers = get_drivers(start_module)
+            path = [(start_module, None, drivers, iter(drivers))]
+            modules_in_path = {start_module}
+            while path:
+                module, _, drivers, remaining_drivers = path[-1]
+                driver, xnet = next(((driver, xnet) for driver, xnet in remaining_drivers if driver not in rank_map), (None, None))
+                if driver is None:
+                    # All the drivers have their rank
+                    rank = max((rank_map[driver] + 1 for driver, _ in drivers), default=0)
+                    rank_map[module] = rank
+                    while len(rank_list) <= rank:
+                        rank_list.append(OrderedSet())
+                    rank_list[rank].add(module)
+                    modules_in_path.remove(module)
+                    path.pop()
+                    continue
+                if driver in modules_in_path:
+                    # The graph is not a DAG
+                    xnets = [path_xnet for _, path_xnet, _, _ in path[1:]] + [xnet]
+                    xnet_trace_names = "\n    ".join(xnet.get_diagnostic_name(self) for xnet in xnets)
+                    raise SyntaxErrorException(f"Combinational loop found:\n    {xnet_trace_names}")
+                drivers = get_drivers(driver)
+                path.append((driver, xnet, drivers, iter(drivers)))
+                modules_in_path.add(driver)
         for module in self.modules:
             assert module in rank_map
 

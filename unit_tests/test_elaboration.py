@@ -1527,3 +1527,43 @@ def test_net_has_bool_value_in_simulation():
         top()
     netlist.simulate(False)
     assert results == [(False, 0, False), (True, 1, False), (True, 0, True)]
+
+def _inverter_chain(length: int, backwards: bool, is_loop: bool = False):
+    class top(Module):
+        a = Input(logic)
+        y = Output(logic)
+
+        def body(self):
+            nets = [Wire(logic) for _ in range(length + 1)]
+            order = range(length)
+            for idx in reversed(order) if backwards else order:
+                nets[idx + 1] <<= ~nets[idx]
+            nets[0] <<= nets[length] if is_loop else self.a
+            self.y <<= nets[length]
+
+        def simulate(self):
+            for value in (0, 1):
+                self.a <<= value
+                yield 1
+                assert self.y == (value if length % 2 == 0 else 1 - value)
+
+    return top
+
+@pytest.mark.parametrize("backwards", (False, True))
+@pytest.mark.parametrize("length", (99, 150, 1501))
+def test_long_combinational_chain(length, backwards):
+    """The length is not limited, not even by the recursion limit of Python, and the order of creation doesn't matter"""
+    with Netlist().elaborate() as netlist:
+        _inverter_chain(length, backwards)()
+    assert len(netlist.rank_list) == length + 1
+    netlist.simulate(False)
+
+@pytest.mark.parametrize("backwards", (False, True))
+@pytest.mark.parametrize("length", (1, 3, 150))
+def test_combinational_loop(length, backwards):
+    with pytest.raises(SyntaxErrorException, match="Combinational loop found") as error:
+        with Netlist().elaborate():
+            _inverter_chain(length, backwards, is_loop=True)()
+    # All the nets in the loop are listed. There can be more, if a net is split up by an adaptor.
+    nets = str(error.value).split("Combinational loop found:")[1].split()
+    assert len(set(nets)) >= length
