@@ -294,6 +294,38 @@ class SystemVerilog(BackEnd):
             f"`endif\n"
         )
 
+    def generate_combinational_assert(self, name: str, rst: Optional[str], condition: str, message: str) -> str:
+        """
+        Returns the code that checks 'condition' whenever it changes, but not during reset, or if it's unknown if we're in reset.
+
+        If several nets change at the same time, the condition can be wrong for a moment. A simple 'assert' would already fail then. The
+        assignment to 'failed' only happens when everything else is done, and only its last value counts. Deferred assertions were made for
+        this, but Icarus doesn't support them.
+        """
+        reset_test = "" if rst is None else f"if ({rst} === 1'b0) "
+        # Without a reset, everything is unknown in the beginning: that's only a failure if it was known before. 'failed' stays X until then
+        failed = f"!({condition})" if rst is None else f"{rst} === 1'b0 && ({condition}) !== 1'b1"
+        # The condition mustn't see our net instead of one with the same name in the module
+        net_name = "failed"
+        while re.search(rf"\b{net_name}\b", failed) is not None:
+            net_name += "_"
+        message = self.generate_string(message.replace("%", "%%")) # It's a format string
+        return (
+            f"`ifndef SYNTHESIS\n"
+            f"`ifdef FORMAL\n"
+            f"always @(*) {reset_test}assert ({condition});\n"
+            f"`else\n"
+            f"if (1) begin : {name}\n"
+            f"\tlogic {net_name};\n"
+            f"\t/* verilator lint_off COMBDLY */\n" # It's an error otherwise: this is an unusual place for a '<='
+            f"\talways_comb {net_name} <= {failed};\n"
+            f"\t/* verilator lint_on COMBDLY */\n"
+            f"\talways @({net_name}) assert (!{net_name}) else $fatal(1, {message});\n"
+            f"end\n"
+            f"`endif\n"
+            f"`endif\n"
+        )
+
     def signed_cast(self, expression: str) -> str:
         return f"$signed({expression})"
     def unsigned_cast(self, expression: str) -> str:

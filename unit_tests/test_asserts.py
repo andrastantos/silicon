@@ -156,13 +156,83 @@ def test_assert_matches_simulation(tmp_path, assert_type, rst):
     (Unsigned(2), lambda s: s.a[1]),
     (Unsigned(2), lambda s: Select(s.a[0], s.b, s.a)),
 ))
-def test_assert_conditions(tmp_path, net_type, operation):
+@pytest.mark.parametrize("assert_type", (AssertOnClk, AssertAlways))
+def test_assert_conditions(tmp_path, net_type, operation, assert_type):
     """
     The condition is true if it isn't 0, even if it has more than one bit
     """
     values = range(net_type.min_val, net_type.max_val + 1)
     all_steps = [((0, 0, a, b), (1, 0, a, b)) for a, b in itertools.product(values, values)]
-    assert set(_compare(tmp_path, AssertOnClk, net_type, False, operation, all_steps)) == {None, 5}
+    assert set(_compare(tmp_path, assert_type, net_type, False, operation, all_steps)) == {None, 5 if assert_type is AssertOnClk else 0}
+
+@requires_iverilog
+@pytest.mark.parametrize("has_reset", (False, True))
+def test_assert_always_matches_simulation(tmp_path, has_reset):
+    """
+    Goes through all combinations of 0, 1 and X for the condition and the reset
+    """
+    resets = tuple(itertools.product((0, 1, X), repeat=3)) if has_reset else ((0, 0, 0), )
+    all_steps = [
+        tuple((0, rst, value, 0) for rst, value in zip(rsts, values))
+        for rsts in resets for values in itertools.product((0, 1, X), repeat=3)
+    ]
+    failures = _compare(tmp_path, AssertAlways, logic, has_reset, lambda s: s.a, all_steps)
+    assert set(failures) == {None, 0, 5, 10}
+
+@requires_iverilog
+@pytest.mark.parametrize("operation", (
+    # Always true, but the two sides don't change at the same time
+    lambda s: s.a | (((s.a + 1)[0] ^ 1) ^ 1),
+    lambda s: Select(s.rst, s.a, 1) | (((Select(s.rst, s.a, 1) + 1)[0] ^ 1) ^ 1),
+    lambda s: (s.a ^ s.b) == (s.b ^ s.a),
+))
+def test_assert_always_glitches(tmp_path, operation):
+    """
+    Only the final value counts
+    """
+    def named_operation(s):
+        # Every named net is an assignment of its own, so the changes take a few steps
+        inverted = s.a ^ 1
+        twice = inverted ^ 1
+        condition = operation(s)
+        return condition & ((twice == s.a) | 0)
+    all_steps = [
+        tuple((0, rst, value, other) for rst, value, other in zip((1, 0, 0), values, values[1:] + values[:1]))
+        for values in itertools.product((0, 1), repeat=3)
+    ]
+    assert set(_compare(tmp_path, AssertAlways, logic, True, named_operation, all_steps)) == {None}
+
+def test_assert_always_rtl():
+    class top(Module):
+        rst = RstPort()
+        failed = Input(logic)
+        other = Input(logic)
+        y = Output(logic)
+        def body(self):
+            self.y <<= self.failed
+            AssertAlways(self.failed, "first")
+            AssertAlways(self.failed | self.other, "second")
+            AssertAlways(self.other)
+    rtl = _generate(top)
+    assert "Generic" not in rtl
+    assert """
+`ifndef SYNTHESIS
+`ifdef FORMAL
+always @(*) if (rst === 1'b0) assert (failed);
+`else
+if (1) begin : u
+logic failed_;
+/* verilator lint_off COMBDLY */
+always_comb failed_ <= rst === 1'b0 && (failed) !== 1'b1;
+/* verilator lint_on COMBDLY */
+always @(failed_) assert (!failed_) else $fatal(1, "first");
+end
+`endif
+`endif
+""" in rtl.replace("\t", "")
+    assert re.search(r'"AssertAlways failed at test_asserts.py:\d+"', rtl)
+    block_names = re.findall(r"begin : (\w+)", rtl)
+    assert len(block_names) == 3 and len(set(block_names)) == 3
 
 def test_assert_rtl():
     class top(Module):
@@ -202,6 +272,7 @@ def test_assert_rtl_switch():
                 self.y <<= Reg(self.a)
                 if has_assert:
                     AssertOnClk(self.a <= 10)
+                    AssertAlways(self.a <= 10)
         return top
     assert _generate(create(True), support_asserts=False) == _generate(create(False))
 
@@ -246,3 +317,59 @@ def test_assert_default_message():
     assert re.search(r'"AssertOnPosClk failed at test_asserts.py:\d+"', rtl)
     assert re.search(r'"AssertOnNegClk failed at test_asserts.py:\d+"', rtl)
     assert str(Path(__file__).parent) not in rtl
+
+@pytest.mark.parametrize("used_names, expected", (
+    (("a", "b"), "failed"),
+    (("_failed", "failed_2"), "failed"), # These are different names
+    (("failed", "b"), "failed_"),
+    (("failed_", "b"), "failed"),
+    (("failed", "_failed"), "failed_"),
+    (("failed", "failed_"), "failed__"),
+))
+@pytest.mark.parametrize("use_reset", (False, True))
+def test_assert_always_net_name(used_names, expected, use_reset):
+    """
+    The extra net can't have the same name as any of the nets in the condition or the reset, otherwise it'd be used instead of those
+    """
+    def body(self):
+        first, second = (getattr(self, name) for name in used_names)
+        self.y <<= first
+        if use_reset:
+            GenericAssertAlways("It failed")(first, rst=second)
+        else:
+            AssertAlways(first | second)
+    from silicon.sim_asserts import GenericAssertAlways
+    top = type("top", (Module, ), {**{name: Input(logic) for name in used_names}, "y": Output(logic), "body": body})
+    rtl = _generate(top)
+    assert re.findall(r"logic (\w+);", rtl) == [expected]
+    for name in used_names:
+        assert re.search(rf"<= .*\b{name}\b", rtl)
+
+def test_assert_always_block_names():
+    """
+    The names of the blocks are different from everything else in the module, even if that has names like the generated ones
+    """
+    class Inverter(Module):
+        a = Input(logic)
+        y = Output(logic)
+        def body(self):
+            self.y <<= ~self.a
+    class top(Module):
+        u = Input(logic)
+        u1 = Input(logic)
+        y = Output()
+        def body(self):
+            for _ in range(5):
+                AssertAlways(self.u | self.u1)
+            u2 = self.u ^ self.u1
+            u3 = Inverter(a=u2)
+            u5 = Reg(u2, clock_port=self.u1)
+            self.y <<= u3 & u5
+            AssertAlways(u5)
+    rtl = _generate(top)
+    block_names = re.findall(r"begin : (\w+)", rtl)
+    assert len(block_names) == 6
+    used_names = block_names + ["u", "u1", "u2", "u3", "u5"]
+    assert len(set(used_names)) == len(used_names)
+    for name in ("u2", "u3", "u5"):
+        assert re.search(rf"\blogic {name};|Inverter {name} \(", rtl)

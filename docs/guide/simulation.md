@@ -380,7 +380,7 @@ silicon.exceptions.SimulationException: GenericAssertOnClk instance VolumeTest.u
 
 The level was already too high at the first clock edge, at 5 ns. Nothing happened there, because the reset was still active.
 
-`AssertOnClk` and `AssertOnNegClk` are in the generated code as well. So the assumptions of your module are checked even if it's a part of somebody else's Verilog design:
+The assertions are in the generated code as well. So the assumptions of your module are checked even if it's a part of somebody else's Verilog design:
 
 ```verilog
 	`ifndef SYNTHESIS
@@ -391,6 +391,8 @@ The level was already too high at the first clock edge, at 5 ns. Nothing happene
 	;
 	`endif
 ```
+
+(`AssertAlways` looks a bit more complicated, because it has to wait until everything that changes at the same time has settled.)
 
 The rules are the same: it's only checked outside of reset, and the simulation stops with your message. The `` `ifndef SYNTHESIS `` hides it from the synthesis tools, as long as they define that macro. Yosys does. If yours doesn't, define it in the settings of your project. If you define `FORMAL` instead, Yosys can use the assertion to prove that the condition is always true.
 
@@ -403,8 +405,6 @@ back_end = si.SystemVerilog()
 back_end.support_asserts = False
 si.Build.generate_rtl(Volume, "volume.sv", back_end=back_end)
 ```
-
-`AssertAlways` only works in Silicon's own simulator for now. In the generated code, it's an instance of an empty module, which the synthesis tools remove.
 
 # Models of other hardware
 
