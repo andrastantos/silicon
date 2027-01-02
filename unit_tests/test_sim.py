@@ -1029,6 +1029,47 @@ def test_sim_zero_delay():
         top()
     netlist.simulate(os.devnull)
 
+@pytest.mark.parametrize("wait_for", ("time", "net", "sequence", "edge"))
+def test_sim_order_at_same_time(wait_for):
+    """Modules that run at the same time always do so in the order in which they started to wait, which is the order of their creation here"""
+    COUNT = 50
+    order = []
+
+    class Listener(GenericModule):
+        clk = Input(logic)
+
+        def construct(self, idx: int):
+            self.idx = idx
+
+        def body(self):
+            pass
+
+        def simulate(self):
+            sensitivity = {"time": 10, "net": self.clk, "sequence": (self.clk, ), "edge": (EdgeTrigger(self.clk, EdgeType.Positive), )}[wait_for]
+            for _ in range(3):
+                yield sensitivity
+                order.append(self.idx)
+
+    class top(Module):
+        clk = Input(logic)
+
+        def body(self):
+            for idx in range(COUNT):
+                listener = Listener(idx)
+                listener.clk <<= self.clk
+
+        def simulate(self):
+            for _ in range(4):
+                self.clk <<= 0
+                yield 5
+                self.clk <<= 1
+                yield 5
+
+    with Netlist().elaborate() as netlist:
+        top()
+    netlist.simulate(False)
+    assert order == list(range(COUNT)) * 3
+
 def test_sim_parameter_name():
     """The first parameter of 'simulate' can have any name, and it can return a generator that belongs to something else"""
     values = []

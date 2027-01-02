@@ -44,7 +44,9 @@ class SimXNetState(object):
     def __init__(self, sim_context: 'Simulator.SimulatorContext', parent_xnet: XNet):
         # All the modules that registered to get call-backs on value-change of this port
         # NOTE: never replace this set with another one, only change its content: it's cached in SimulatorContext.sensitivity_lists
-        self.listeners: Set[Generator] = set()
+        # NOTE: sets of generators must be ordered. Generators that run at the same time must always do so in the same order: they can
+        #       print messages or share Python objects.
+        self.listeners: Set[Generator] = OrderedSet()
         # The same for the ones that only want to know about one of the edges (see EdgeTrigger). Most nets have none of these.
         self.edge_listeners: Dict[EdgeType, Set[Generator]] = {}
         # The compiled modules that use this net. These never stop listening. See sim_compiler.py
@@ -96,7 +98,7 @@ class SimXNetState(object):
         return self._condition
 
     def get_edge_listeners(self, edge: EdgeType) -> Set[Generator]:
-        return self.edge_listeners.setdefault(edge, set())
+        return self.edge_listeners.setdefault(edge, OrderedSet())
 
     def set_value(self, new_value: Any, now: int, delta: int) -> None:
         #print(f"--- at {self.sim_context.now} {self.parent_xnet.get_diagnostic_name(self.sim_context.netlist)} setting value from {self.previous_value} to {new_value}, last changed at {self._last_changed}")
@@ -273,7 +275,7 @@ class Simulator(object):
             try:
                 self.generators[module_rank].add(generator)
             except KeyError:
-                generators_in_rank = self.generators[module_rank] = set()
+                generators_in_rank = self.generators[module_rank] = OrderedSet()
                 generators_in_rank.add(generator)
                 if module_rank > self.current_rank:
                     heappush(self.next_ranks, module_rank)

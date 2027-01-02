@@ -190,7 +190,7 @@ Later: 7 7
 
 All the registers have rank 0, so at a clock edge, they all run in the same round. Each of them sees the value that the others had before the edge, no matter which one goes first. The test-bench is in rank 0 as well. After `yield 0`, it runs in the same round as the registers, so it also sees what they see: the values before the edge.
 
-The order of the generators within the same rank is not defined. It doesn't matter for the values, but if two test-benches print something at the same time, or use the same Python list, don't rely on one of them being first.
+The generators within the same rank run in the order in which they were added. It doesn't matter for the values, but if two test-benches print something at the same time, or use the same Python list, the result has to be the same every time. That's why the simulator keeps them in an `OrderedSet`: a normal `set` is sorted by the addresses of the objects, and those can be different each time you run Python. Still, it's better not to depend on one of them being first. If you change your design, the order can change as well.
 
 A combinational module in the path of a clock isn't a problem. It runs in the same round in which the clock changes, so the registers behind it don't wake up any later than the others.
 
