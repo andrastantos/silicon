@@ -8,6 +8,7 @@ These documents are for people who want to change Silicon itself, or who are jus
 4. [Net types](types.md): what a type has to know, and how to create a new one
 5. [Generating code](generation.md): how modules become readable SystemVerilog, and the back-ends
 6. [The simulator](simulator.md): values and events, the order of things, and the compiled functions
+7. [Working on Silicon](working.md): the tests, adding things, and the rules that we try to follow
 
 The [notes](../notes) directory has older notes about some parts of Silicon. They were written while these parts were being developed: some of them describe ideas that were never implemented, or code that has changed since. If they contradict anything here, don't trust the notes. The exception is the [to-do list](../notes/todo.md), which has the problems that we know about.
 
