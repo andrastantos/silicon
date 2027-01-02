@@ -1029,6 +1029,60 @@ def test_sim_zero_delay():
         top()
     netlist.simulate(os.devnull)
 
+@pytest.mark.parametrize("is_combinational", (False, True))
+def test_sim_zero_delay_in_primitive(is_combinational):
+    """The same for a module that has a higher rank"""
+    class Delay(Module):
+        a = Input(logic)
+        y = Output(logic)
+
+        def body(self):
+            pass
+
+        def simulate(self, simulator):
+            while True:
+                yield self.a
+                deltas = [simulator.delta]
+                for _ in range(2):
+                    yield 0
+                    deltas.append(simulator.delta)
+                assert deltas == [deltas[0], deltas[0] + 1, deltas[0] + 2]
+                self.y <<= self.a
+
+        def is_combinational(self):
+            return is_combinational
+
+    class top(Module):
+        a = Input(logic)
+        y = Output()
+        inverted = Output()
+
+        def body(self):
+            self.y <<= Delay(~self.a)
+            self.inverted <<= ~self.y
+
+        def simulate(self, simulator):
+            for a in (0, 1, 0):
+                start = simulator.now
+                self.a <<= a
+                while True:
+                    now = yield self.inverted
+                    if self.inverted.sim_value is not None:
+                        break
+                # Everything has happened without any time passing
+                assert now == start
+                assert self.y == 1 - a
+                assert self.inverted == a
+                results.append(a)
+                yield 10
+
+    for compiled in (False, True):
+        results = []
+        with Netlist().elaborate() as netlist:
+            top()
+        netlist.simulate(False, compiled=compiled)
+        assert results == [0, 1, 0]
+
 @pytest.mark.parametrize("wait_for", ("time", "net", "sequence", "edge"))
 def test_sim_order_at_same_time(wait_for):
     """Modules that run at the same time always do so in the order in which they started to wait, which is the order of their creation here"""

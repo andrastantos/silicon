@@ -151,7 +151,7 @@ The numbers in front of the messages are the time and the *delta*. `Event.trigge
 1. Apply the value changes that are already there. Everything that listens to these nets has to run now.
 2. Take the lowest rank that has something to do. Run all of its generators, and *then* apply the value changes that they've made. This gives the higher ranks more work.
 3. Repeat that until there's nothing left in the higher ranks.
-4. If something in rank 0 was woken up on the way, the round is over, and the next one starts from there. If not, we're done with this point in time.
+4. If something in rank 0 was woken up on the way, or if somebody has yielded 0, the round is over, and the next one starts with these. If not, we're done with this point in time.
 
 Look at the second step again: the values only change after *all* generators of the same rank have run. It's the reason for the rule that an assignment has no effect until the next `yield`. It's also what makes registers work:
 

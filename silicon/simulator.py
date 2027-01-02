@@ -342,7 +342,8 @@ class Simulator(object):
                         for xnet, value in self.value_changes.items():
                             xnet.sim_state.set_value(value, now, sim_context.delta+1)
                         self.value_changes = OrderedDict()
-                if 0 not in self.generators:
+                # What's left are the ones in rank 0, and every other one that yielded 0: these continue in the next delta
+                if not self.generators:
                     break
                 sim_context.inc_delta()
                 self.current_rank = -1
