@@ -79,8 +79,24 @@ The average of 255 and 255 is 255
 - **Structs, arrays and interfaces** that work with registers and selectors as a whole.
 - **Generic modules** with all the power of Python: loops, functions, classes, and parameters of any kind.
 - **A library** with memories, FIFOs, arbiters, state machines, clock domain crossings, and registers for an APB bus.
-- **A simulator** that writes waveforms as VCD files.
+- **A simulator** that writes waveforms as VCD files. Your test-benches can use `pytest`, or any other Python library.
+- **Assertions** in your design that are checked by the simulator, and become assertions in the generated code.
 - **Readable SystemVerilog**, with the attributes for Vivado, Quartus, Gowin and Yosys if you need them.
+
+# Status
+
+Silicon works, but there's no official release yet. What's in the repository is the latest version, and details of it can still change. If you start a larger project, it's a good idea to stay with one version, and only update when you want to.
+
+Every change has to pass more than 3000 tests. Many of them run the generated code in Icarus Verilog, and compare the results with Silicon's own simulator.
+
+Some things are still missing. These are the ones that you're the most likely to run into:
+
+- The only output is SystemVerilog. There's no VHDL.
+- The reset of a register is synchronous.
+- Memories don't have byte enables.
+- You can use existing Verilog modules, but you can't set their parameters without a small wrapper.
+
+If you find a bug, please open an [issue](https://github.com/andrastantos/silicon/issues).
 
 # Getting started
 
